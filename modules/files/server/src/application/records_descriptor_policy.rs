@@ -27,23 +27,24 @@ use crate::domain::records_descriptor_policy::{
     RecordsActor, RecordsDescriptorFacts, RecordsDescriptorScope, RecordsTargetKind,
     field_files_native_required, records_descriptor_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Records-group descriptor fact read (TypeScript `readDescriptor`
 /// for the four kinds). The implementation binds `(target_id,
 /// company_id)` (and the kind, via its own dispatch) and returns
 /// `None` when the row is not found in that Company; a returned
 /// row is data, not a grant.
-pub trait RecordsDescriptorFactsPort: Sync {
+pub type RecordsDescriptorFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait RecordsDescriptorFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_records_descriptor<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         kind: RecordsTargetKind,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<RecordsDescriptorFacts>, BusinessError>;
+    ) -> RecordsDescriptorFactsReadFuture<'a, Option<RecordsDescriptorFacts>, E>;
 }
 
 /// Authorize one records-group attachment target, mirroring the
@@ -54,16 +55,17 @@ pub trait RecordsDescriptorFactsPort: Sync {
 /// fall through to the next branch. Owner read errors propagate
 /// unchanged and domain denials keep their exact codes/messages.
 /// Owner source/purchase hooks stay composition's responsibility.
-pub async fn authorize_records_descriptor_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_records_descriptor_attachment_target<E, F>(
+    facts: &mut F,
     actor: &RecordsActor,
     target_type: &str,
     operation: Operation,
     target_id: &str,
-) -> Result<Option<RecordsDescriptorScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<RecordsDescriptorScope>, E>
 where
-    F: RecordsDescriptorFactsPort,
+    E: From<BusinessError>,
+    F: RecordsDescriptorFactsReadPort<E>,
+
 {
     let Some(kind) = target_kind(target_type) else {
         return Ok(None);
@@ -72,7 +74,7 @@ where
         return Err(field_files_native_required().into());
     }
     let row = facts
-        .read_records_descriptor(c, kind, target_id, &actor.company_id)
+        .read_records_descriptor(kind, target_id, &actor.company_id)
         .await?;
     Ok(Some(records_descriptor_scope(
         actor,

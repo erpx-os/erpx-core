@@ -755,6 +755,36 @@ async fn seed(
     source_state: &str,
     created_at: i64,
 ) {
+    seed_with(
+        pool,
+        prefix,
+        company,
+        company,
+        target,
+        purpose,
+        set_state,
+        link_state,
+        creator,
+        source_state,
+        created_at,
+    )
+    .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn seed_with(
+    pool: &DatabasePool,
+    prefix: &str,
+    company: &str,
+    source_company: &str,
+    target: &str,
+    purpose: &str,
+    set_state: &str,
+    link_state: &str,
+    creator: &str,
+    source_state: &str,
+    created_at: i64,
+) {
     let attachment = format!("source-{prefix}");
     let upload = format!("upload-{prefix}");
     let set = format!("set-{prefix}");
@@ -768,7 +798,7 @@ async fn seed(
         .bind(creator)
         .bind(created_at + 10_000)
         .bind(created_at)
-        .bind(company)
+        .bind(source_company)
         .execute(pool.raw())
         .await
         .unwrap();
@@ -781,7 +811,7 @@ async fn seed(
         .bind("a".repeat(64))
         .bind(creator)
         .bind(created_at)
-        .bind(company)
+        .bind(source_company)
         .bind(source_state)
         .bind(format!("preview/{prefix}"))
         .execute(pool.raw())
@@ -1876,11 +1906,7 @@ async fn content_reads_reject_wrong_company_and_foreign_source_rows() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
         seed(&pool, "content-isolation", "company", "asset-1", "manual", "bound", "bound", "actor", "available", 1_000).await;
-        seed(&pool, "content-foreign-source", "company", "asset-1", "manual", "bound", "bound", "actor", "available", 1_100).await;
-        sqlx::query("UPDATE attachments SET company_id='foreign' WHERE id='source-content-foreign-source'")
-            .execute(pool.raw())
-            .await
-            .unwrap();
+        seed_with(&pool, "content-foreign-source", "company", "foreign", "asset-1", "manual", "bound", "bound", "actor", "available", 1_100).await;
         let authority_calls = Arc::new(AtomicUsize::new(0));
         let store_calls = Arc::new(AtomicUsize::new(0));
         let ports = PgContentPorts::new(AllowAll(authority_calls.clone()));

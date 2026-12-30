@@ -7,9 +7,11 @@
 //! Post-scope purchase witnesses stay composition duties after a
 //! scope returns (see the application module docs).
 
+pub use crate::adapters::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
+};
 pub use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
-    authorize_attachment_target,
+    AttachmentDispatchActor, DispatchedAttachmentScope,
 };
 
 #[cfg(test)]
@@ -22,8 +24,9 @@ mod tests {
     use crate::adapters::portal_attachment_authority::UnavailableFacts;
     use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
     use crate::application::portal_collaboration_policy::{
-        PortalBindingFactsPort, PortalBindingQuery,
+        PortalBindingQuery,
     };
+use crate::public::portal_collaboration_policy::{PortalBindingFactsPort};
     use crate::domain::current_attachment_actor::{
         AttachmentActorView, CurrentAssignmentFacts, effective_attachment_actor,
     };
@@ -71,7 +74,7 @@ mod tests {
     struct FakePorts {
         current: FakeCurrent,
         binding: FakeBinding,
-        support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+        support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
         unavailable: UnavailableFacts,
     }
 
@@ -133,7 +136,7 @@ mod tests {
         unavailable_port!(CrmAccount, crm_account);
         unavailable_port!(CrmOpportunity, crm_opportunity);
         unavailable_port!(Marketing, marketing);
-        type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+        type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
         fn support(&self) -> &Self::Support {
             &self.support
         }
@@ -158,7 +161,7 @@ mod tests {
                     calls: Arc::clone(&calls),
                 },
                 binding: FakeBinding,
-                support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+                support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
                 unavailable: UnavailableFacts,
             },
             calls,

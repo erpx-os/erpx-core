@@ -18,9 +18,8 @@
 use crate::domain::staff_task_policy::{
     Operation, StaffTaskActor, StaffTaskOwnerFacts, StaffTaskScope, staff_task_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Staff-task owner read (TypeScript `taskOwner`). The implementation
 /// must retain the Operations visibility, purchase and readable-post
@@ -28,13 +27,15 @@ use sqlx::PgConnection;
 /// the task is unavailable to this actor; that owner error propagates
 /// unchanged. A returned value carries the scope row fields plus the
 /// computed `can_attach` verdict; it is data, not a grant.
-pub trait StaffTaskOwnerPort: Sync {
+pub type StaffTaskOwnerReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait StaffTaskOwnerReadPort<E>: Send where E: From<BusinessError> {
     fn staff_task_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a StaffTaskActor,
         target_id: &'a str,
-    ) -> PgWorkFuture<'a, StaffTaskOwnerFacts, BusinessError>;
+    ) -> StaffTaskOwnerReadFuture<'a, StaffTaskOwnerFacts, E>;
 }
 
 /// Authorize one Staff-task attachment target, mirroring the
@@ -46,22 +47,23 @@ pub trait StaffTaskOwnerPort: Sync {
 /// keeps its exact code/message. `purpose_key` is not consulted:
 /// the branch is purpose-independent (the caller has already
 /// validated the registered Files policy entry).
-pub async fn authorize_staff_task_attachment_target<P>(
-    c: &mut PgConnection,
-    owner_port: &P,
+pub async fn authorize_staff_task_attachment_target<E, P>(
+    owner_port: &mut P,
     actor: &StaffTaskActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<StaffTaskScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<StaffTaskScope>, E>
 where
-    P: StaffTaskOwnerPort,
+    E: From<BusinessError>,
+    P: StaffTaskOwnerReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
-    let owner = owner_port.staff_task_owner(c, actor, target_id).await?;
+    let owner = owner_port.staff_task_owner(actor, target_id).await?;
     Ok(Some(staff_task_scope(operation, &owner)?))
 }
 
@@ -72,6 +74,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::staff_task_policy::{StaffTaskOwnerPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use erpx_platform_shared_server::public::FailureKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -148,30 +153,26 @@ mod tests {
 
             // Outside the family: falls through without any read.
             let stub = Stub::new(true);
-            let scope = authorize_staff_task_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_staff_task_attachment_target(&mut stub.bind_staff_task_owner(&mut connection),
                 &actor(),
                 "project",
                 "deliverable",
                 "task-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
             assert_eq!(stub.reads.load(Ordering::SeqCst), 0);
 
             // Reads allow even when the task accepts no more evidence.
-            let scope = authorize_staff_task_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_staff_task_attachment_target(&mut stub.bind_staff_task_owner(&mut connection),
                 &actor(),
                 "staff_task",
                 "task_evidence",
                 "task-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -182,15 +183,13 @@ mod tests {
 
             // Writes deny after the owner read when can_attach is false.
             let denying = Stub::new(false);
-            let error = authorize_staff_task_attachment_target(
-                &mut connection,
-                &denying,
+            let error = authorize_staff_task_attachment_target(&mut denying.bind_staff_task_owner(&mut connection),
                 &actor(),
                 "staff_task",
                 "task_evidence",
                 "task-1",
                 Operation::Write,
-            )
+                )
             .await
             .unwrap_err();
             match error {
@@ -209,15 +208,13 @@ mod tests {
             assert_eq!(denying.reads.load(Ordering::SeqCst), 1);
 
             // Writes allow when can_attach is true.
-            let scope = authorize_staff_task_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_staff_task_attachment_target(&mut stub.bind_staff_task_owner(&mut connection),
                 &actor(),
                 "staff_task",
                 "task_evidence",
                 "task-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap()
             .unwrap();

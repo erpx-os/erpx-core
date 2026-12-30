@@ -32,8 +32,10 @@ use crate::adapters::postgres_attachment_scan_settlement::{
     fail_current_attachment_scan, retain_current_attachment_scan,
 };
 use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
-    authorize_attachment_target,
+    AttachmentDispatchActor, DispatchedAttachmentScope,
+};
+use crate::public::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
 };
 use crate::application::attachment_scan::{
     AttachmentSanitizationProvider, AttachmentScanComputeError, AttachmentScanSettlement,
@@ -44,7 +46,7 @@ use crate::application::attachment_upload::{
     GenericUploadTarget,
 };
 use crate::application::finance_attachment_command::FinanceAttachmentVersionPort;
-use crate::application::generic_attachment_bind::{
+use crate::adapters::generic_attachment_bind::{
     GenericBindAuthorizePort, GenericBindVersionPort,
 };
 use crate::domain::attachment_read::{AttachmentReader, AttachmentTarget, AttachmentTargetScope};

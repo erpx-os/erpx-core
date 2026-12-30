@@ -16,21 +16,22 @@ use crate::domain::inventory_transit_policy::{
     InventoryTransitActor, InventoryTransitFacts, InventoryTransitScope, Operation,
     inventory_transit_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Inventory-transit fact read (TypeScript `readTransit`). The
 /// implementation binds `(target_id, company_id)` and returns `None`
 /// when the transit is not found in that Company; a returned row is
 /// data, not a grant.
-pub trait InventoryTransitFactsPort: Sync {
+pub type InventoryTransitFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait InventoryTransitFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_inventory_transit<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<InventoryTransitFacts>, BusinessError>;
+    ) -> InventoryTransitFactsReadFuture<'a, Option<InventoryTransitFacts>, E>;
 }
 
 /// Authorize one inventory-transit attachment target, mirroring the
@@ -41,23 +42,24 @@ pub trait InventoryTransitFactsPort: Sync {
 /// TypeScript branch reads it; owner read errors propagate unchanged
 /// and domain denials keep their exact codes/messages.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_inventory_transit_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_inventory_transit_attachment_target<E, F>(
+    facts: &mut F,
     actor: &InventoryTransitActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<InventoryTransitScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<InventoryTransitScope>, E>
 where
-    F: InventoryTransitFactsPort,
+    E: From<BusinessError>,
+    F: InventoryTransitFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let row = facts
-        .read_inventory_transit(c, target_id, &actor.company_id)
+        .read_inventory_transit(target_id, &actor.company_id)
         .await?;
     Ok(Some(inventory_transit_scope(
         actor,

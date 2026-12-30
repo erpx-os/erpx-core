@@ -64,9 +64,8 @@ use crate::domain::social_draft_policy::{
     Operation, SocialDraftActor, SocialDraftFacts, SocialDraftScope, social_draft_editable,
     social_draft_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Owner query for the Social upload guard, mirroring the TypeScript
 /// `socialUploadOwner(actor, id, editable)` inputs the Files branch
@@ -116,12 +115,14 @@ pub fn social_draft_query(
 /// the owner's exact denial unchanged. There is no
 /// missing-row/`None` outcome: the owner fn throws instead of
 /// returning null, and the port mirrors that.
-pub trait SocialDraftFactsPort: Sync {
+pub type SocialDraftFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait SocialDraftFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_social_upload_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a SocialDraftQuery,
-    ) -> PgWorkFuture<'a, SocialDraftFacts, BusinessError>;
+    ) -> SocialDraftFactsReadFuture<'a, SocialDraftFacts, E>;
 }
 
 /// Authorize one social-draft attachment target, mirroring the
@@ -131,23 +132,24 @@ pub trait SocialDraftFactsPort: Sync {
 /// owner upload guard runs first and its denials propagate unchanged;
 /// on allow the proven draft row projects onto the Files scope.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_social_draft_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_social_draft_attachment_target<E, F>(
+    facts: &mut F,
     actor: &SocialDraftActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<SocialDraftScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<SocialDraftScope>, E>
 where
-    F: SocialDraftFactsPort,
+    E: From<BusinessError>,
+    F: SocialDraftFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let query = social_draft_query(actor, target_id, purpose_key, operation);
-    let row = facts.read_social_upload_owner(c, &query).await?;
+    let row = facts.read_social_upload_owner(&query).await?;
     Ok(Some(social_draft_scope(operation, &row)))
 }
 
@@ -158,6 +160,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::social_draft_policy::{SocialDraftFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use crate::domain::social_draft_policy::SocialDraftFacts;
     use erpx_platform_shared_server::public::FailureKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -259,15 +264,13 @@ mod tests {
             // Outside the family: falls through without any read. The
             // portal-collaboration `social_post` target in particular
             // must never be widened into this branch.
-            let scope = authorize_social_draft_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_social_draft_attachment_target(&mut stub.bind_social_draft_facts(&mut connection),
                 &actor(),
                 "social_post",
                 "post_image",
                 "draft-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
@@ -275,15 +278,13 @@ mod tests {
 
             // Happy read: query carries editable=false (asserted in
             // the stub), scope echoes the proven draft row.
-            let scope = authorize_social_draft_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_social_draft_attachment_target(&mut stub.bind_social_draft_facts(&mut connection),
                 &actor(),
                 "social_draft",
                 "post_image",
                 "draft-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -298,15 +299,13 @@ mod tests {
                 row: Err(denied("DRAFT_LOCKED")),
                 reads: AtomicUsize::new(0),
             };
-            let error = authorize_social_draft_attachment_target(
-                &mut connection,
-                &stub,
+            let error = authorize_social_draft_attachment_target(&mut stub.bind_social_draft_facts(&mut connection),
                 &actor(),
                 "social_draft",
                 "post_image",
                 "draft-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap_err();
             match error {

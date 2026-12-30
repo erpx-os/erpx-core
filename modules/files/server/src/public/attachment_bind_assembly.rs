@@ -11,8 +11,11 @@
 //! record version step) and the finance direct-bind path
 //! (`finance_version_target` skips generic guard staging).
 
+pub use crate::adapters::attachment_bind_assembly::{
+    AttachmentBindPorts, NoAttachmentBindPorts, authorize_attachment_bind,
+};
 pub use crate::application::attachment_bind_assembly::{
-    AttachmentBindInput, AttachmentBindPlan, AttachmentBindPorts, BindGuardStatement,
-    BindManifestItem, BindPreparePlan, BindPrepareQuery, NoAttachmentBindPorts, StageGuard,
-    authorize_attachment_bind, is_brand_publication_target, is_finance_version_target,
+    AttachmentBindInput, AttachmentBindPlan, BindGuardStatement, BindManifestItem,
+    BindPreparePlan, BindPrepareQuery, StageGuard, is_brand_publication_target,
+    is_finance_version_target,
 };

@@ -17,22 +17,23 @@ use crate::domain::commerce_order_delivery_policy::{
     CommerceOrderDeliveryActor, CommerceOrderDeliveryFacts, CommerceOrderDeliveryScope, Operation,
     commerce_order_delivery_precheck, commerce_order_delivery_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Sales-delivery fact read (TypeScript `readSalesDelivery`). The
 /// implementation binds `(target_id, company_id)` against the
 /// registered `RD_POLICY_SALES_DELIVERY` plan and returns `None`
 /// when the sales order is not found in that Company; a returned
 /// row is data, not a grant.
-pub trait CommerceOrderDeliveryFactsPort: Sync {
+pub type CommerceOrderDeliveryFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait CommerceOrderDeliveryFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_sales_delivery<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<CommerceOrderDeliveryFacts>, BusinessError>;
+    ) -> CommerceOrderDeliveryFactsReadFuture<'a, Option<CommerceOrderDeliveryFacts>, E>;
 }
 
 /// Authorize one commerce-order-delivery attachment target,
@@ -44,23 +45,24 @@ pub trait CommerceOrderDeliveryFactsPort: Sync {
 /// checks it; owner read errors propagate unchanged and domain
 /// denials keep their exact codes/messages.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_commerce_order_delivery_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_commerce_order_delivery_attachment_target<E, F>(
+    facts: &mut F,
     actor: &CommerceOrderDeliveryActor,
     target_type: &str,
     operation: Operation,
     target_id: &str,
-) -> Result<Option<CommerceOrderDeliveryScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<CommerceOrderDeliveryScope>, E>
 where
-    F: CommerceOrderDeliveryFactsPort,
+    E: From<BusinessError>,
+    F: CommerceOrderDeliveryFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     commerce_order_delivery_precheck(actor, operation)?;
     let row = facts
-        .read_sales_delivery(c, target_id, &actor.company_id)
+        .read_sales_delivery(target_id, &actor.company_id)
         .await?;
     Ok(Some(commerce_order_delivery_scope(
         actor,

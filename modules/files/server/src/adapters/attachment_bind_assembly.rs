@@ -1,12 +1,10 @@
-use super::brand::is_brand_publication_target;
-use super::finance_version::is_finance_version_target;
-use super::{
-    AttachmentBindInput, AttachmentBindPlan, AttachmentBindPorts, BindPrepareQuery, StageGuard,
-    unavailable,
+use crate::adapters::attachment_dispatcher::{AttachmentDispatcherPorts, PgDispatchContext};
+use crate::application::attachment_bind_assembly::{
+    AttachmentBindInput, AttachmentBindPlan, BindGuardStatement, BindPreparePlan,
+    BindPrepareQuery, StageGuard,
+    is_brand_publication_target, is_finance_version_target, unavailable,
 };
-use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, authorize_attachment_target,
-};
+use crate::application::attachment_dispatcher::AttachmentDispatchActor;
 use crate::domain::attachment_features::{
     AttachmentEnvironment, require_attachment_uploads_not_frozen_binding, require_attachments_v2,
 };
@@ -91,19 +89,21 @@ where
         }
 
         // 4. Authorize through the dispatcher (bind operation).
-        let scope = authorize_attachment_target(
-            c,
-            ports,
-            actor,
-            &input.target_type,
-            &input.purpose_key,
-            &input.target_id,
-            Operation::Bind,
-            now,
-            catalogue,
-            role_modules,
-        )
-        .await?;
+        let scope = {
+            let mut ctx = PgDispatchContext::new(ports, c);
+            crate::application::attachment_dispatcher::authorize_attachment_target(
+                &mut ctx,
+                actor,
+                &input.target_type,
+                &input.purpose_key,
+                &input.target_id,
+                Operation::Bind,
+                now,
+                catalogue,
+                role_modules,
+            )
+            .await?
+        };
 
         // 5. Binding freeze — after authorization, before any guard
         // staging (retained prepare position).
@@ -189,4 +189,75 @@ where
             step_statements: prepared.step_statements,
         })
     })
+}
+
+/// Owner version-guard / version-step / prepare staging port.
+/// Composition resolves the retained per-family guard chain
+/// (specials first, then owner facts) and stages the files-owned
+/// prepare statements; `None` from a guard lookup mirrors the
+/// retained terminal refusals in the assembly. Fails loud until
+/// bound ([`NoAttachmentBindPorts`]).
+pub trait AttachmentBindPorts: Send + Sync {
+    fn stage_version_guard<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        command_id: &'a str,
+        call: StageGuard<'a>,
+    ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError>;
+
+    fn stage_version_step<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        target_type: &'a str,
+        target_id: &'a str,
+        expected_version: i64,
+        now: i64,
+    ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError>;
+
+    fn stage_prepare<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        query: &'a BindPrepareQuery,
+    ) -> PgWorkFuture<'a, BindPreparePlan, BusinessError>;
+}
+
+/// Fail-loud bind ports for unbound compositions.
+pub struct NoAttachmentBindPorts;
+
+fn bind_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "ATTACHMENT_BIND_PORT_UNAVAILABLE",
+        "The attachment bind staging ports are unavailable.",
+    )
+}
+
+impl AttachmentBindPorts for NoAttachmentBindPorts {
+    fn stage_version_guard<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _command_id: &'a str,
+        _call: StageGuard<'a>,
+    ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError> {
+        Box::pin(async move { Err(bind_unavailable().into()) })
+    }
+
+    fn stage_version_step<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _target_type: &'a str,
+        _target_id: &'a str,
+        _expected_version: i64,
+        _now: i64,
+    ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError> {
+        Box::pin(async move { Err(bind_unavailable().into()) })
+    }
+
+    fn stage_prepare<'a>(
+        &'a self,
+        _c: &'a mut PgConnection,
+        _query: &'a BindPrepareQuery,
+    ) -> PgWorkFuture<'a, BindPreparePlan, BusinessError> {
+        Box::pin(async move { Err(bind_unavailable().into()) })
+    }
 }

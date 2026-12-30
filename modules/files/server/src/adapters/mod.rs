@@ -1,4 +1,7 @@
 pub(crate) mod business_evidence;
+pub mod attachment_bind_assembly;
+pub mod attachment_dispatcher;
+pub mod current_attachment_actor;
 pub mod clamav;
 pub(crate) mod clearance_evidence;
 pub(crate) mod count_history_attachment_sources;

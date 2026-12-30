@@ -13,33 +13,25 @@ use crate::domain::quality_hold_policy::{
     Operation, QualityHoldActor, QualityHoldFacts, QualityHoldScope, quality_hold_scope,
     target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Quality-hold fact read (TypeScript `readQualityHold`). The
 /// implementation binds `(target_id, company_id)` and returns `None`
 /// when the hold is not found in that Company; a returned row is
 /// data, not a grant.
-pub trait QualityHoldFactsPort: Sync {
+pub type QualityHoldFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait QualityHoldFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_quality_hold<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<QualityHoldFacts>, BusinessError>;
-
-    /// Acquire the Quality owner source fence on the caller's unit
-    /// before the descriptor row is read. The default is a no-op so
-    /// existing facts ports keep their current behavior; the staff
-    /// composition port overrides it with the Quality owner's SHARE
-    /// table lock. Errors propagate fail-closed.
+    ) -> QualityHoldFactsReadFuture<'a, Option<QualityHoldFacts>, E>;
     fn lock_quality_hold_sources<'a>(
-        &'a self,
-        _c: &'a mut PgConnection,
-    ) -> PgWorkFuture<'a, (), BusinessError> {
-        Box::pin(async move { Ok(()) })
-    }
+        &'a mut self,
+    ) -> QualityHoldFactsReadFuture<'a, (), E>;
 }
 
 /// Authorize one Quality-hold attachment target, mirroring the
@@ -52,24 +44,25 @@ pub trait QualityHoldFactsPort: Sync {
 /// purchase witness (`authorizeQualityAttachmentPurchase` in the
 /// TypeScript adapter) stays composition's responsibility.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_quality_hold_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_quality_hold_attachment_target<E, F>(
+    facts: &mut F,
     actor: &QualityHoldActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<QualityHoldScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<QualityHoldScope>, E>
 where
-    F: QualityHoldFactsPort,
+    E: From<BusinessError>,
+    F: QualityHoldFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
-    facts.lock_quality_hold_sources(c).await?;
+    facts.lock_quality_hold_sources().await?;
     let row = facts
-        .read_quality_hold(c, target_id, &actor.company_id)
+        .read_quality_hold(target_id, &actor.company_id)
         .await?;
     Ok(Some(quality_hold_scope(
         actor,

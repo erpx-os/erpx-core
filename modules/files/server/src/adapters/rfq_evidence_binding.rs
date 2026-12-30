@@ -42,7 +42,7 @@
 //!   with `bound_command_id = binding.command_id` (SR_020), then
 //!   the `set.bound` manifest event (SR_021) whose manifest
 //!   accumulates across sets in binding order.
-use crate::application::generic_descriptor_policy::GenericDescriptorFactsPort;
+use crate::public::generic_descriptor_policy::GenericDescriptorFactsPort;
 use crate::domain::generic_descriptor_policy::{
     GenericDescriptorActor, GenericDescriptorFacts, GenericDescriptorTargetKind,
     generic_descriptor_scope, target_kind,

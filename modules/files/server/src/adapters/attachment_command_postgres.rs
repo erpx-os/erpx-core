@@ -17,12 +17,13 @@ use crate::application::attachment_command::{
 };
 use crate::application::attachment_dispatcher::AttachmentDispatchActor;
 use crate::application::finance_attachment_command::FinanceAttachmentVersionPort;
-use crate::application::generic_attachment_bind::{
-    GenericBindAuthorizePort, GenericBindResult, GenericBindVersionPort,
+use crate::adapters::generic_attachment_bind::{
+    GenericBindAuthorizePort, GenericBindVersionPort,
 };
-use crate::application::portal_collaboration_policy::PortalCollaborationVersionPort;
-use crate::application::remaining_operational_policy::RemainingOperationalVersionPort;
-use crate::application::sensitive_policy::SensitiveVersionPort;
+use crate::application::generic_attachment_bind::GenericBindResult;
+use crate::public::portal_collaboration_policy::PortalCollaborationVersionPort;
+use crate::public::remaining_operational_policy::RemainingOperationalVersionPort;
+use crate::public::sensitive_policy::SensitiveVersionPort;
 use crate::domain::attachment_command::{
     WithdrawalDecision, has_native_owner_command, normalize_withdrawal_reason, valid_command_key,
     withdrawal_event_id,

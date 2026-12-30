@@ -25,8 +25,10 @@ use crate::adapters::attachment_create_set_use_cases::AttachmentIntakeReadiness;
 use crate::adapters::attachment_link_postgres::AttachmentLinkAuthority;
 use crate::adapters::portal_attachment_authority::{AttachmentIntakeProbe, system_clock};
 use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
-    authorize_attachment_target,
+    AttachmentDispatchActor, DispatchedAttachmentScope,
+};
+use crate::public::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
 };
 use crate::domain::attachment_read::{
     AttachmentReader, AttachmentTarget, AttachmentTargetScope,
@@ -495,13 +497,15 @@ mod tests {
     use super::*;
     use crate::adapters::portal_attachment_authority::UnavailableFacts;
     use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
-    use crate::application::leave_request_policy::{LeaveRequestFactsPort, LeaveRequestQuery};
+    use crate::application::leave_request_policy::{LeaveRequestQuery};
+use crate::public::leave_request_policy::{LeaveRequestFactsPort};
     use crate::application::portal_attachment_commands::{
         PORTAL_COMPONENT_KIND, PORTAL_PURPOSE_KEY, PORTAL_TARGET_TYPE,
     };
     use crate::application::portal_collaboration_policy::{
-        PortalBindingFactsPort, PortalBindingQuery,
+        PortalBindingQuery,
     };
+use crate::public::portal_collaboration_policy::{PortalBindingFactsPort};
     use crate::domain::portal_collaboration_policy::PortalBindingFacts;
     use crate::domain::current_attachment_actor::{
         AttachmentActorView, CurrentAssignmentFacts,
@@ -576,7 +580,7 @@ mod tests {
         current: FakeCurrent,
         binding: FakeBinding,
         leave: FakeLeave,
-        support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+        support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
         unavailable: UnavailableFacts,
     }
 
@@ -641,7 +645,7 @@ mod tests {
         unavailable_port!(CrmAccount, crm_account);
         unavailable_port!(CrmOpportunity, crm_opportunity);
         unavailable_port!(Marketing, marketing);
-        type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+        type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
         fn support(&self) -> &Self::Support {
             &self.support
         }

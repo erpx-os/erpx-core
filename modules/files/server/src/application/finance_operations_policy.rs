@@ -24,9 +24,8 @@ use crate::domain::finance_operations_policy::{
     pms_property_precheck, pms_property_scope, pos_precheck, pos_scope, target_kind,
     time_entry_scope,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Fact-read identity handed to every owner port, mirroring the TypeScript
 /// `{ companyId, targetId, targetType, purposeKey }` facts object. Owner
@@ -61,40 +60,44 @@ pub fn finance_operations_owner_query(
 /// target is not found in the actor's Company; a returned row is data,
 /// not a grant. The implementation must project `party_id` (SQL NULL as
 /// `None`) and `status` for the tax-identity and lock rules.
-pub trait FinanceOwnerFactsPort: Sync {
+pub type FinanceOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait FinanceOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_finance_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> FinanceOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// POS fact read (TypeScript `readOwner2`; `readOwner3` is the same read
 /// and unused by the authorize branch). Returns `None` when not found in
 /// the Company.
-pub trait PosOwnerFactsPort: Sync {
+pub type PosOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait PosOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_pos_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> PosOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// Hospitality fact reads (TypeScript `readOwner4` kind families and
 /// `readOwner5` property). Both return `None` when not found in the
 /// Company; the kind check runs in the domain layer.
-pub trait PmsOwnerFactsPort: Sync {
-    fn read_pms_kind_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+pub type PmsOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-    fn read_pms_property_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+pub trait PmsOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
+    fn read_pms_kind_owner<'a>(
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> PmsOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
+    fn read_pms_property_owner<'a>(
+        &'a mut self,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> PmsOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// Overtime detail read (TypeScript `db.overtime(actor, targetId)`, the
@@ -102,80 +105,92 @@ pub trait PmsOwnerFactsPort: Sync {
 /// visibility decision: it answers with the requester identity and
 /// approval eligibility, or an error — never a fallback row — and that
 /// error propagates unchanged.
-pub trait OvertimeFactsPort: Sync {
+pub type OvertimeFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait OvertimeFactsReadPort<E>: Send where E: From<BusinessError> {
     fn overtime<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a FinanceOperationsActor,
         target_id: &'a str,
-    ) -> PgWorkFuture<'a, OvertimeFacts, BusinessError>;
+    ) -> OvertimeFactsReadFuture<'a, OvertimeFacts, E>;
 }
 
 /// Time-entry fact read (TypeScript `readOwner6`). Returns `None` when
 /// not found in the Company.
-pub trait TimeEntryOwnerFactsPort: Sync {
+pub type TimeEntryOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait TimeEntryOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_time_entry_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> TimeEntryOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// Organization fact reads (TypeScript `readOwner7` node and `readOwner8`
 /// change). Both return `None` when not found in the Company.
-pub trait OrganizationOwnerFactsPort: Sync {
-    fn read_organization_node<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+pub type OrganizationOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-    fn read_organization_change<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+pub trait OrganizationOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
+    fn read_organization_node<'a>(
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> OrganizationOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
+    fn read_organization_change<'a>(
+        &'a mut self,
+        query: &'a FinanceOperationsOwnerQuery,
+    ) -> OrganizationOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// IAM fact read (TypeScript `readOwner9`, `iam_review` and
 /// `iam_migration` versions). Returns `None` when not found in the
 /// Company.
-pub trait IamEvidenceOwnerFactsPort: Sync {
+pub type IamEvidenceOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait IamEvidenceOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_iam_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> IamEvidenceOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// Company-release fact read (TypeScript `readOwner10`). Returns `None`
 /// when not found in the Company.
-pub trait CompanyReleaseOwnerFactsPort: Sync {
+pub type CompanyReleaseOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait CompanyReleaseOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_company_release_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> CompanyReleaseOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// People-provisioning fact read (TypeScript `readOwner11`). Returns
 /// `None` when not found in the Company.
-pub trait PeopleProvisionOwnerFactsPort: Sync {
+pub type PeopleProvisionOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait PeopleProvisionOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_people_provision_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> PeopleProvisionOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// Company-provisioning fact read (TypeScript `readOwner12`). Returns
 /// `None` when not found in the Company.
-pub trait CompanyProvisioningOwnerFactsPort: Sync {
+pub type CompanyProvisioningOwnerFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait CompanyProvisioningOwnerFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_company_provisioning_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a FinanceOperationsOwnerQuery,
-    ) -> PgWorkFuture<'a, Option<FinanceOperationsOwnerFacts>, BusinessError>;
+    ) -> CompanyProvisioningOwnerFactsReadFuture<'a, Option<FinanceOperationsOwnerFacts>, E>;
 }
 
 /// Authorize one finance-operations attachment target, mirroring
@@ -188,35 +203,27 @@ pub trait CompanyProvisioningOwnerFactsPort: Sync {
 /// Finance purchase witness (`authorizeFinanceAttachmentPurchase` in the
 /// TypeScript adapter) stays composition's responsibility.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_finance_operations_attachment_target<F, P, M, O, T, G, I, R, V, C>(
-    c: &mut PgConnection,
-    finance: &F,
-    pos: &P,
-    pms: &M,
-    overtime: &O,
-    time_entry: &T,
-    organization: &G,
-    iam: &I,
-    release: &R,
-    provision: &V,
-    provisioning: &C,
+pub async fn authorize_finance_operations_attachment_target<E, C>(
+    ctx: &mut C,
     actor: &FinanceOperationsActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<FinanceOperationsScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<FinanceOperationsScope>, E>
 where
-    F: FinanceOwnerFactsPort,
-    P: PosOwnerFactsPort,
-    M: PmsOwnerFactsPort,
-    O: OvertimeFactsPort,
-    T: TimeEntryOwnerFactsPort,
-    G: OrganizationOwnerFactsPort,
-    I: IamEvidenceOwnerFactsPort,
-    R: CompanyReleaseOwnerFactsPort,
-    V: PeopleProvisionOwnerFactsPort,
-    C: CompanyProvisioningOwnerFactsPort,
+    E: From<BusinessError>,
+    C: FinanceOwnerFactsReadPort<E> +
+        PosOwnerFactsReadPort<E> +
+        PmsOwnerFactsReadPort<E> +
+        OvertimeFactsReadPort<E> +
+        TimeEntryOwnerFactsReadPort<E> +
+        OrganizationOwnerFactsReadPort<E> +
+        IamEvidenceOwnerFactsReadPort<E> +
+        CompanyReleaseOwnerFactsReadPort<E> +
+        PeopleProvisionOwnerFactsReadPort<E> +
+        CompanyProvisioningOwnerFactsReadPort<E>,
+
 {
     let kind = match target_kind(target_type) {
         None => return Ok(None),
@@ -226,7 +233,7 @@ where
     match kind {
         FinanceOperationsTargetKind::Finance(record) => {
             finance_precheck(actor, record, purpose_key, operation)?;
-            let row = finance.read_finance_owner(c, &query).await?;
+            let row = ctx.read_finance_owner(&query).await?;
             Ok(Some(finance_scope(
                 actor,
                 record,
@@ -237,12 +244,12 @@ where
         }
         FinanceOperationsTargetKind::Pos(target) => {
             pos_precheck(actor, target, operation)?;
-            let row = pos.read_pos_owner(c, &query).await?;
+            let row = ctx.read_pos_owner(&query).await?;
             Ok(Some(pos_scope(actor, operation, row.as_ref())?))
         }
         FinanceOperationsTargetKind::PmsKind(target) => {
             pms_kind_precheck(actor, target, purpose_key, operation)?;
-            let row = pms.read_pms_kind_owner(c, &query).await?;
+            let row = ctx.read_pms_kind_owner(&query).await?;
             Ok(Some(pms_kind_scope(
                 actor,
                 target,
@@ -252,20 +259,20 @@ where
         }
         FinanceOperationsTargetKind::PmsProperty => {
             pms_property_precheck(actor, purpose_key, operation)?;
-            let row = pms.read_pms_property_owner(c, &query).await?;
+            let row = ctx.read_pms_property_owner(&query).await?;
             Ok(Some(pms_property_scope(actor, operation, row.as_ref())?))
         }
         FinanceOperationsTargetKind::OvertimeRequest => {
-            let detail = overtime.overtime(c, actor, target_id).await?;
+            let detail = ctx.overtime(actor, target_id).await?;
             Ok(Some(overtime_scope(actor, operation, &detail)?))
         }
         FinanceOperationsTargetKind::TimeEntry => {
-            let row = time_entry.read_time_entry_owner(c, &query).await?;
+            let row = ctx.read_time_entry_owner(&query).await?;
             Ok(Some(time_entry_scope(actor, operation, row.as_ref())?))
         }
         FinanceOperationsTargetKind::OrganizationNode => {
             organization_node_precheck(actor, operation)?;
-            let row = organization.read_organization_node(c, &query).await?;
+            let row = ctx.read_organization_node(&query).await?;
             Ok(Some(organization_node_scope(
                 actor,
                 purpose_key,
@@ -275,7 +282,7 @@ where
         }
         FinanceOperationsTargetKind::OrganizationChange => {
             organization_change_precheck(actor)?;
-            let row = organization.read_organization_change(c, &query).await?;
+            let row = ctx.read_organization_change(&query).await?;
             Ok(Some(organization_change_scope(
                 actor,
                 operation,
@@ -284,17 +291,17 @@ where
         }
         FinanceOperationsTargetKind::IamEvidence(_target) => {
             iam_evidence_precheck(actor)?;
-            let row = iam.read_iam_owner(c, &query).await?;
+            let row = ctx.read_iam_owner(&query).await?;
             Ok(Some(iam_evidence_scope(actor, operation, row.as_ref())?))
         }
         FinanceOperationsTargetKind::CompanyReleaseAcceptance => {
             company_release_precheck(actor, operation)?;
-            let row = release.read_company_release_owner(c, &query).await?;
+            let row = ctx.read_company_release_owner(&query).await?;
             Ok(Some(company_release_scope(actor, operation, row.as_ref())?))
         }
         FinanceOperationsTargetKind::PeopleProvisionOperation => {
             people_provision_precheck(actor, operation)?;
-            let row = provision.read_people_provision_owner(c, &query).await?;
+            let row = ctx.read_people_provision_owner(&query).await?;
             Ok(Some(people_provision_scope(
                 actor,
                 operation,
@@ -303,8 +310,8 @@ where
         }
         FinanceOperationsTargetKind::CompanyProvisioning => {
             company_provisioning_precheck(actor)?;
-            let row = provisioning
-                .read_company_provisioning_owner(c, &query)
+            let row = ctx
+                .read_company_provisioning_owner(&query)
                 .await?;
             Ok(Some(company_provisioning_scope(
                 actor,

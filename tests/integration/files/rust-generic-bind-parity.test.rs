@@ -17,7 +17,7 @@ use erpx_commercial_server::public::purchases::{
     lock_purchase_read_sources,
 };
 use erpx_files_server::public::staff_task_policy::{
-    StaffTaskActor as FilesStaffTaskActor, StaffTaskOperation, StaffTaskScope,
+    StaffTaskActor as FilesStaffTaskActor, StaffTaskOperation, StaffTaskOwnerPort, StaffTaskScope,
     authorize_staff_task_attachment_target,
 };
 use erpx_identity_access_server::public::effective_authority::{
@@ -952,8 +952,7 @@ async fn staff_task_owner_scope(
                         expires_at: current.expires_at(),
                     };
                     authorize_staff_task_attachment_target(
-                        c,
-                        &StaffTaskFilesOwnerBind,
+                        &mut StaffTaskFilesOwnerBind.bind_staff_task_owner(c),
                         &actor,
                         "staff_task",
                         "task_evidence",
@@ -962,14 +961,16 @@ async fn staff_task_owner_scope(
                     )
                     .await
                     .map_err(|error| match error {
-                        PgTransactionError::Business(business) =>
-                            PgTransactionError::Business(business),
-                        PgTransactionError::Persistence(persistence) =>
+                        PgTransactionError::Business(business) => {
+                            PgTransactionError::Business(business)
+                        }
+                        PgTransactionError::Persistence(persistence) => {
                             PgTransactionError::Business(BusinessError::new(
                                 erpx_platform_shared_server::public::FailureKind::Unavailable,
                                 persistence.code,
                                 "Staff Task owner read failed.",
-                            )),
+                            ))
+                        }
                     })
                 })
             },

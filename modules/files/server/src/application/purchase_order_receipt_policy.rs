@@ -26,21 +26,22 @@ use crate::domain::purchase_order_receipt_policy::{
     purchase_order_receipt_scope, target_kind,
 };
 use crate::domain::quality_hold_policy::Operation;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Purchase-order fact read (TypeScript `readPurchaseOrder`). The
 /// implementation binds `(target_id, company_id)` and returns
 /// `None` when no purchase order is found in that Company; a
 /// returned row is data, not a grant.
-pub trait PurchaseOrderReceiptFactsPort: Sync {
+pub type PurchaseOrderReceiptFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait PurchaseOrderReceiptFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_purchase_order<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<PurchaseOrderReceiptFacts>, BusinessError>;
+    ) -> PurchaseOrderReceiptFactsReadFuture<'a, Option<PurchaseOrderReceiptFacts>, E>;
 }
 
 /// Authorize one dedicated receipt-branch attachment target,
@@ -53,23 +54,24 @@ pub trait PurchaseOrderReceiptFactsPort: Sync {
 /// reads it; owner read errors propagate unchanged and domain
 /// denials keep their exact codes/messages. Commerce
 /// source/purchase hooks stay composition's responsibility.
-pub async fn authorize_purchase_order_receipt_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_purchase_order_receipt_attachment_target<E, F>(
+    facts: &mut F,
     actor: &PurchaseOrderReceiptActor,
     target_type: &str,
     purpose_key: &str,
     operation: Operation,
     target_id: &str,
-) -> Result<Option<PurchaseOrderReceiptScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<PurchaseOrderReceiptScope>, E>
 where
-    F: PurchaseOrderReceiptFactsPort,
+    E: From<BusinessError>,
+    F: PurchaseOrderReceiptFactsReadPort<E>,
+
 {
     if target_kind(target_type, purpose_key).is_none() {
         return Ok(None);
     }
     let row = facts
-        .read_purchase_order(c, target_id, &actor.company_id)
+        .read_purchase_order(target_id, &actor.company_id)
         .await?;
     Ok(Some(purchase_order_receipt_scope(
         actor,

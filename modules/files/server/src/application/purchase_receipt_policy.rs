@@ -19,21 +19,22 @@ use crate::domain::purchase_receipt_policy::{
     Operation, PurchaseReceiptActor, PurchaseReceiptFacts, PurchaseReceiptScope,
     purchase_receipt_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Purchase-receipt fact read (TypeScript `readPurchaseReceipt`). The
 /// implementation binds `(target_id, company_id)` and returns `None`
 /// when no purchase order is found in that Company; a returned row is
 /// data, not a grant.
-pub trait PurchaseReceiptFactsPort: Sync {
+pub type PurchaseReceiptFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait PurchaseReceiptFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_purchase_receipt<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<PurchaseReceiptFacts>, BusinessError>;
+    ) -> PurchaseReceiptFactsReadFuture<'a, Option<PurchaseReceiptFacts>, E>;
 }
 
 /// Authorize one purchase-receipt attachment target, mirroring the
@@ -46,23 +47,24 @@ pub trait PurchaseReceiptFactsPort: Sync {
 /// purpose-independent, so `purpose_key` is accepted only to keep the
 /// dispatcher call shape uniform across families.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_purchase_receipt_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_purchase_receipt_attachment_target<E, F>(
+    facts: &mut F,
     actor: &PurchaseReceiptActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<PurchaseReceiptScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<PurchaseReceiptScope>, E>
 where
-    F: PurchaseReceiptFactsPort,
+    E: From<BusinessError>,
+    F: PurchaseReceiptFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let row = facts
-        .read_purchase_receipt(c, target_id, &actor.company_id)
+        .read_purchase_receipt(target_id, &actor.company_id)
         .await?;
     Ok(Some(purchase_receipt_scope(
         actor,

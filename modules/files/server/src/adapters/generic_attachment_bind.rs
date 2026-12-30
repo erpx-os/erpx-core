@@ -28,13 +28,14 @@
 use crate::adapters::field_visit_bind::{CurrentGenericBindSet, read_generic_bind_set};
 use crate::adapters::finance_attachment_command::bind_finance_attachment;
 use crate::application::attachment_bind_assembly::is_finance_version_target;
-use crate::application::attachment_dispatcher::AttachmentDispatchActor;
+use crate::application::attachment_dispatcher::{
+    AttachmentDispatchActor, DispatchedAttachmentScope,
+};
 use crate::application::finance_attachment_command::{
     FinanceAttachmentActor, FinanceAttachmentCommand, FinanceAttachmentVersionPort,
 };
 use crate::application::generic_attachment_bind::{
-    GenericBindAuthorizePort, GenericBindResult, GenericBindVersionPort, changed, command_input,
-    require_generic_bind_write,
+    GenericBindResult, changed, command_input, require_generic_bind_write,
 };
 use crate::domain::attachment_command::GenericRecordBindKind;
 use crate::domain::attachment_features::{
@@ -53,6 +54,38 @@ use erpx_workflow_server::public::commands::{
     WorkflowRecordIdentity, WorkflowRequest, validate_key,
 };
 use sqlx::PgConnection;
+use crate::adapters::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
+};
+
+impl<P: AttachmentDispatcherPorts> GenericBindAuthorizePort for P {
+    #[allow(clippy::too_many_arguments)]
+    fn authorize<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        target_type: &'a str,
+        purpose_key: &'a str,
+        target_id: &'a str,
+        operation: Operation,
+        now: i64,
+        catalogue: &'a [&'a str],
+        role_modules: &'a [String],
+    ) -> PgWorkFuture<'a, DispatchedAttachmentScope, BusinessError> {
+        Box::pin(authorize_attachment_target(
+            c,
+            self,
+            actor,
+            target_type,
+            purpose_key,
+            target_id,
+            operation,
+            now,
+            catalogue,
+            role_modules,
+        ))
+    }
+}
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -454,6 +487,125 @@ where
     })
 }
 
+/// Target authorization for one generic bind (retained
+/// `authorizeTarget`): policy-registry purpose/permission checks,
+/// current assignment scope, and owning-record existence/version.
+/// Composition supplies the dispatcher facts ports; the blanket
+/// impl makes every `AttachmentDispatcherPorts` composition an
+/// authorize port without a second trait to implement.
+pub trait GenericBindAuthorizePort: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    fn authorize<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        target_type: &'a str,
+        purpose_key: &'a str,
+        target_id: &'a str,
+        operation: Operation,
+        now: i64,
+        catalogue: &'a [&'a str],
+        role_modules: &'a [String],
+    ) -> PgWorkFuture<'a, DispatchedAttachmentScope, BusinessError>;
+}
+
+/// Owner version guard/step execution for generic record binds
+/// (retained `ownerVersionGuard` / `ownerVersionStep` chain).
+/// Every method borrows the caller's connection inside its
+/// serializable unit. `assert_version` is the atomic freshness
+/// guard evaluated after preparation; `bump_version` is the single
+/// record version step (skipped for publication sources, whose
+/// owner version never changes); `retain_version` re-verifies the
+/// stepped version after the Files writes commit in-unit. An
+/// implementation must fail closed on a target type it does not
+/// own instead of no-oping.
+pub trait GenericBindVersionPort: Send + Sync {
+    fn assert_version<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        expected_version: i64,
+        command_id: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError>;
+
+    #[allow(clippy::too_many_arguments)]
+    fn bump_version<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        expected_version: i64,
+        next_version: i64,
+        now: i64,
+        command_id: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError>;
+
+    fn retain_version<'a>(
+        &'a self,
+        c: &'a mut PgConnection,
+        actor: &'a AttachmentDispatchActor,
+        set: &'a FieldBindSet,
+        version: i64,
+    ) -> PgWorkFuture<'a, (), BusinessError>;
+}
+
+fn guard_unavailable() -> BusinessError {
+    BusinessError::invalid(
+        "ATTACHMENT_TARGET_UNSUPPORTED",
+        "This file target has no atomic version guard.",
+    )
+}
+
+fn step_unavailable() -> BusinessError {
+    BusinessError::invalid(
+        "RECORD_ATTACHMENT_BIND_UNSUPPORTED",
+        "This record does not support standalone document binding.",
+    )
+}
+
+/// Fail-closed version port for unbound compositions. The codes
+/// mirror the retained terminal refusals when a target has no
+/// atomic version guard / standalone record bind step.
+pub struct NoGenericBindVersionPort;
+
+impl GenericBindVersionPort for NoGenericBindVersionPort {
+    fn assert_version<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a AttachmentDispatchActor,
+        _: &'a FieldBindSet,
+        _: i64,
+        _: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(guard_unavailable().into()) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bump_version<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a AttachmentDispatchActor,
+        _: &'a FieldBindSet,
+        _: i64,
+        _: i64,
+        _: i64,
+        _: &'a str,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(step_unavailable().into()) })
+    }
+
+    fn retain_version<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: &'a AttachmentDispatchActor,
+        _: &'a FieldBindSet,
+        _: i64,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move { Err(guard_unavailable().into()) })
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../../../tests/support/rust-postgres.rs"]
 mod fixture;
@@ -461,6 +613,27 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unbound_version_port_fails_closed_with_retained_terminals() {
+        // The fail-closed port carries the exact retained codes and
+        // messages; a bound composition replaces it per family.
+        assert_eq!(guard_unavailable().code, "ATTACHMENT_TARGET_UNSUPPORTED");
+        assert_eq!(
+            guard_unavailable().message,
+            "This file target has no atomic version guard."
+        );
+        assert_eq!(guard_unavailable().kind, FailureKind::InvalidInput);
+        assert_eq!(
+            step_unavailable().code,
+            "RECORD_ATTACHMENT_BIND_UNSUPPORTED"
+        );
+        assert_eq!(
+            step_unavailable().message,
+            "This record does not support standalone document binding."
+        );
+        assert_eq!(step_unavailable().kind, FailureKind::InvalidInput);
+    }
     use crate::application::finance_attachment_command::{BumpVersion, FinanceVersionStep};
     use erpx_platform_runtime_server::public::postgres::{
         DatabasePool, MigrationTrack, PersistenceError, PgUnitOfWork, PgWorkFuture,

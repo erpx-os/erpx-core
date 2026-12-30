@@ -55,15 +55,18 @@
 //! answer is always not-ready.
 use crate::adapters::attachment_create_set_use_cases::AttachmentIntakeReadiness;
 use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
-    authorize_attachment_target,
+    AttachmentDispatchActor, DispatchedAttachmentScope,
+};
+use crate::public::attachment_dispatcher::{
+    AttachmentDispatcherPorts, authorize_attachment_target,
 };
 use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
 use crate::application::portal_attachment_commands::{
     PORTAL_COMPONENT_KIND, PORTAL_PURPOSE_KEY, PORTAL_TARGET_TYPE, PortalAttachmentAuthority,
     PortalAttachmentTargetFacts, PortalAttachmentWorkActor, PortalWithdrawFacts, valid_work_actor,
 };
-use crate::application::portal_collaboration_policy::{PortalBindingFactsPort, PortalBindingQuery};
+use crate::application::portal_collaboration_policy::{PortalBindingQuery};
+use crate::public::portal_collaboration_policy::{PortalBindingFactsPort};
 use crate::domain::attachment_read::AttachmentTargetScope;
 use crate::domain::current_attachment_actor::{AttachmentActorView, CurrentAssignmentFacts};
 use crate::domain::portal_collaboration_policy::PortalBindingFacts;
@@ -619,7 +622,7 @@ pub struct UnavailableFacts;
 
 // Fail-closed impls for every non-portal family port: each refuses
 // with `facts_unavailable()` and never returns fabricated facts.
-impl crate::application::portal_collaboration_policy::ReadableSocialPostPort for UnavailableFacts {
+impl crate::public::portal_collaboration_policy::ReadableSocialPostPort for UnavailableFacts {
     fn readable_post<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -632,7 +635,7 @@ impl crate::application::portal_collaboration_policy::ReadableSocialPostPort for
     }
 }
 
-impl crate::application::portal_collaboration_policy::SupportIncidentFactsPort
+impl crate::public::portal_collaboration_policy::SupportIncidentFactsPort
     for UnavailableFacts
 {
     fn support_incident<'a>(
@@ -649,7 +652,7 @@ impl crate::application::portal_collaboration_policy::SupportIncidentFactsPort
     }
 }
 
-impl crate::application::sensitive_policy::PeoplePayrollSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::PeoplePayrollSensitiveFactsPort for UnavailableFacts {
     fn read_employee_person<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -708,7 +711,7 @@ impl crate::application::sensitive_policy::PeoplePayrollSensitiveFactsPort for U
     }
 }
 
-impl crate::application::sensitive_policy::TalentSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::TalentSensitiveFactsPort for UnavailableFacts {
     fn read_talent_candidate<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -730,7 +733,7 @@ impl crate::application::sensitive_policy::TalentSensitiveFactsPort for Unavaila
     }
 }
 
-impl crate::application::sensitive_policy::LearningSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::LearningSensitiveFactsPort for UnavailableFacts {
     fn read_learning_course<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -752,7 +755,7 @@ impl crate::application::sensitive_policy::LearningSensitiveFactsPort for Unavai
     }
 }
 
-impl crate::application::sensitive_policy::BenefitsSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::BenefitsSensitiveFactsPort for UnavailableFacts {
     fn read_benefit_dependent<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -777,7 +780,7 @@ impl crate::application::sensitive_policy::BenefitsSensitiveFactsPort for Unavai
     }
 }
 
-impl crate::application::sensitive_policy::EvaluationSensitiveFactsPort for UnavailableFacts {
+impl crate::public::sensitive_policy::EvaluationSensitiveFactsPort for UnavailableFacts {
     fn evaluation_authority<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -807,7 +810,7 @@ impl crate::application::sensitive_policy::EvaluationSensitiveFactsPort for Unav
     }
 }
 
-impl crate::application::finance_operations_policy::FinanceOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::FinanceOwnerFactsPort for UnavailableFacts {
     fn read_finance_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -821,7 +824,7 @@ impl crate::application::finance_operations_policy::FinanceOwnerFactsPort for Un
     }
 }
 
-impl crate::application::finance_operations_policy::PosOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::PosOwnerFactsPort for UnavailableFacts {
     fn read_pos_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -835,7 +838,7 @@ impl crate::application::finance_operations_policy::PosOwnerFactsPort for Unavai
     }
 }
 
-impl crate::application::finance_operations_policy::PmsOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::PmsOwnerFactsPort for UnavailableFacts {
     fn read_pms_kind_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -860,7 +863,7 @@ impl crate::application::finance_operations_policy::PmsOwnerFactsPort for Unavai
     }
 }
 
-impl crate::application::finance_operations_policy::OvertimeFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::OvertimeFactsPort for UnavailableFacts {
     fn overtime<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -872,7 +875,7 @@ impl crate::application::finance_operations_policy::OvertimeFactsPort for Unavai
     }
 }
 
-impl crate::application::finance_operations_policy::TimeEntryOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::TimeEntryOwnerFactsPort for UnavailableFacts {
     fn read_time_entry_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -886,7 +889,7 @@ impl crate::application::finance_operations_policy::TimeEntryOwnerFactsPort for 
     }
 }
 
-impl crate::application::finance_operations_policy::OrganizationOwnerFactsPort
+impl crate::public::finance_operations_policy::OrganizationOwnerFactsPort
     for UnavailableFacts
 {
     fn read_organization_node<'a>(
@@ -913,7 +916,7 @@ impl crate::application::finance_operations_policy::OrganizationOwnerFactsPort
     }
 }
 
-impl crate::application::finance_operations_policy::IamEvidenceOwnerFactsPort for UnavailableFacts {
+impl crate::public::finance_operations_policy::IamEvidenceOwnerFactsPort for UnavailableFacts {
     fn read_iam_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -927,7 +930,7 @@ impl crate::application::finance_operations_policy::IamEvidenceOwnerFactsPort fo
     }
 }
 
-impl crate::application::finance_operations_policy::CompanyReleaseOwnerFactsPort
+impl crate::public::finance_operations_policy::CompanyReleaseOwnerFactsPort
     for UnavailableFacts
 {
     fn read_company_release_owner<'a>(
@@ -943,7 +946,7 @@ impl crate::application::finance_operations_policy::CompanyReleaseOwnerFactsPort
     }
 }
 
-impl crate::application::finance_operations_policy::PeopleProvisionOwnerFactsPort
+impl crate::public::finance_operations_policy::PeopleProvisionOwnerFactsPort
     for UnavailableFacts
 {
     fn read_people_provision_owner<'a>(
@@ -959,7 +962,7 @@ impl crate::application::finance_operations_policy::PeopleProvisionOwnerFactsPor
     }
 }
 
-impl crate::application::finance_operations_policy::CompanyProvisioningOwnerFactsPort
+impl crate::public::finance_operations_policy::CompanyProvisioningOwnerFactsPort
     for UnavailableFacts
 {
     fn read_company_provisioning_owner<'a>(
@@ -975,7 +978,7 @@ impl crate::application::finance_operations_policy::CompanyProvisioningOwnerFact
     }
 }
 
-impl crate::application::remaining_operational_policy::InventoryTransferFactsPort
+impl crate::public::remaining_operational_policy::InventoryTransferFactsPort
     for UnavailableFacts
 {
     fn read_inventory_transfer<'a>(
@@ -992,7 +995,7 @@ impl crate::application::remaining_operational_policy::InventoryTransferFactsPor
     }
 }
 
-impl crate::application::remaining_operational_policy::ModuleScopedFactsPort for UnavailableFacts {
+impl crate::public::remaining_operational_policy::ModuleScopedFactsPort for UnavailableFacts {
     fn read_module_scoped<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1008,7 +1011,7 @@ impl crate::application::remaining_operational_policy::ModuleScopedFactsPort for
     }
 }
 
-impl crate::application::remaining_operational_policy::CommerceOrderFactsPort for UnavailableFacts {
+impl crate::public::remaining_operational_policy::CommerceOrderFactsPort for UnavailableFacts {
     fn read_purchase_order<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1035,7 +1038,7 @@ impl crate::application::remaining_operational_policy::CommerceOrderFactsPort fo
     }
 }
 
-impl crate::application::remaining_operational_policy::SupplierBillMatchFactsPort
+impl crate::public::remaining_operational_policy::SupplierBillMatchFactsPort
     for UnavailableFacts
 {
     fn read_supplier_bill_match<'a>(
@@ -1052,7 +1055,7 @@ impl crate::application::remaining_operational_policy::SupplierBillMatchFactsPor
     }
 }
 
-impl crate::application::remaining_operational_policy::InventoryQualitySpecFactsPort
+impl crate::public::remaining_operational_policy::InventoryQualitySpecFactsPort
     for UnavailableFacts
 {
     fn read_inventory_quality_spec<'a>(
@@ -1069,7 +1072,7 @@ impl crate::application::remaining_operational_policy::InventoryQualitySpecFacts
     }
 }
 
-impl crate::application::remaining_operational_policy::EcommerceListingFactsPort
+impl crate::public::remaining_operational_policy::EcommerceListingFactsPort
     for UnavailableFacts
 {
     fn read_ecommerce_listing<'a>(
@@ -1086,7 +1089,7 @@ impl crate::application::remaining_operational_policy::EcommerceListingFactsPort
     }
 }
 
-impl crate::application::remaining_operational_policy::MarketingAssetFactsPort
+impl crate::public::remaining_operational_policy::MarketingAssetFactsPort
     for UnavailableFacts
 {
     fn read_marketing_asset<'a>(
@@ -1103,7 +1106,7 @@ impl crate::application::remaining_operational_policy::MarketingAssetFactsPort
     }
 }
 
-impl crate::application::remaining_operational_policy::ManufacturingSpecFactsPort
+impl crate::public::remaining_operational_policy::ManufacturingSpecFactsPort
     for UnavailableFacts
 {
     fn read_manufacturing_spec<'a>(
@@ -1120,7 +1123,7 @@ impl crate::application::remaining_operational_policy::ManufacturingSpecFactsPor
     }
 }
 
-impl crate::application::messaging_room_policy::MessagingRoomFactsPort for UnavailableFacts {
+impl crate::public::messaging_room_policy::MessagingRoomFactsPort for UnavailableFacts {
     fn read_messaging_room<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1131,7 +1134,7 @@ impl crate::application::messaging_room_policy::MessagingRoomFactsPort for Unava
     }
 }
 
-impl crate::application::legal_item_policy::LegalItemFactsPort for UnavailableFacts {
+impl crate::public::legal_item_policy::LegalItemFactsPort for UnavailableFacts {
     fn read_legal_item<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1141,7 +1144,7 @@ impl crate::application::legal_item_policy::LegalItemFactsPort for UnavailableFa
     }
 }
 
-impl crate::application::leave_request_policy::LeaveRequestFactsPort for UnavailableFacts {
+impl crate::public::leave_request_policy::LeaveRequestFactsPort for UnavailableFacts {
     fn read_leave_access<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1152,7 +1155,7 @@ impl crate::application::leave_request_policy::LeaveRequestFactsPort for Unavail
     }
 }
 
-impl crate::application::pos_product_image_policy::PosProductImageFactsPort for UnavailableFacts {
+impl crate::public::pos_product_image_policy::PosProductImageFactsPort for UnavailableFacts {
     fn read_pos_product<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1166,7 +1169,7 @@ impl crate::application::pos_product_image_policy::PosProductImageFactsPort for 
     }
 }
 
-impl crate::application::commerce_order_delivery_policy::CommerceOrderDeliveryFactsPort
+impl crate::public::commerce_order_delivery_policy::CommerceOrderDeliveryFactsPort
     for UnavailableFacts
 {
     fn read_sales_delivery<'a>(
@@ -1183,7 +1186,7 @@ impl crate::application::commerce_order_delivery_policy::CommerceOrderDeliveryFa
     }
 }
 
-impl crate::application::purchase_receipt_policy::PurchaseReceiptFactsPort for UnavailableFacts {
+impl crate::public::purchase_receipt_policy::PurchaseReceiptFactsPort for UnavailableFacts {
     fn read_purchase_receipt<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1198,7 +1201,7 @@ impl crate::application::purchase_receipt_policy::PurchaseReceiptFactsPort for U
     }
 }
 
-impl crate::application::commerce_fulfillment_policy::CommerceFulfillmentFactsPort
+impl crate::public::commerce_fulfillment_policy::CommerceFulfillmentFactsPort
     for UnavailableFacts
 {
     fn read_fulfillment<'a>(
@@ -1215,7 +1218,7 @@ impl crate::application::commerce_fulfillment_policy::CommerceFulfillmentFactsPo
     }
 }
 
-impl crate::application::purchase_order_receipt_policy::PurchaseOrderReceiptFactsPort
+impl crate::public::purchase_order_receipt_policy::PurchaseOrderReceiptFactsPort
     for UnavailableFacts
 {
     fn read_purchase_order<'a>(
@@ -1232,7 +1235,7 @@ impl crate::application::purchase_order_receipt_policy::PurchaseOrderReceiptFact
     }
 }
 
-impl crate::application::quality_hold_policy::QualityHoldFactsPort for UnavailableFacts {
+impl crate::public::quality_hold_policy::QualityHoldFactsPort for UnavailableFacts {
     fn read_quality_hold<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1244,7 +1247,7 @@ impl crate::application::quality_hold_policy::QualityHoldFactsPort for Unavailab
     }
 }
 
-impl crate::application::inventory_transit_policy::InventoryTransitFactsPort for UnavailableFacts {
+impl crate::public::inventory_transit_policy::InventoryTransitFactsPort for UnavailableFacts {
     fn read_inventory_transit<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1259,7 +1262,7 @@ impl crate::application::inventory_transit_policy::InventoryTransitFactsPort for
     }
 }
 
-impl crate::application::product_policy::ProductFactsPort for UnavailableFacts {
+impl crate::public::product_policy::ProductFactsPort for UnavailableFacts {
     fn read_product<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1270,7 +1273,7 @@ impl crate::application::product_policy::ProductFactsPort for UnavailableFacts {
     }
 }
 
-impl crate::application::project_policy::ProjectFactsPort for UnavailableFacts {
+impl crate::public::project_policy::ProjectFactsPort for UnavailableFacts {
     fn read_project<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1282,7 +1285,7 @@ impl crate::application::project_policy::ProjectFactsPort for UnavailableFacts {
     }
 }
 
-impl crate::application::crm_policy::CrmAccountFactsPort for UnavailableFacts {
+impl crate::public::crm_policy::CrmAccountFactsPort for UnavailableFacts {
     fn read_crm_account<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1296,7 +1299,7 @@ impl crate::application::crm_policy::CrmAccountFactsPort for UnavailableFacts {
     }
 }
 
-impl crate::application::crm_policy::CrmOpportunityFactsPort for UnavailableFacts {
+impl crate::public::crm_policy::CrmOpportunityFactsPort for UnavailableFacts {
     fn read_crm_opportunity<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1310,7 +1313,7 @@ impl crate::application::crm_policy::CrmOpportunityFactsPort for UnavailableFact
     }
 }
 
-impl crate::application::marketing_campaign_policy::MarketingCampaignFactsPort
+impl crate::public::marketing_campaign_policy::MarketingCampaignFactsPort
     for UnavailableFacts
 {
     fn read_marketing_campaign<'a>(
@@ -1327,7 +1330,7 @@ impl crate::application::marketing_campaign_policy::MarketingCampaignFactsPort
     }
 }
 
-impl crate::application::employee_request_policy::EmployeeRequestFactsPort for UnavailableFacts {
+impl crate::public::employee_request_policy::EmployeeRequestFactsPort for UnavailableFacts {
     fn read_employee_request<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1345,7 +1348,7 @@ impl crate::application::employee_request_policy::EmployeeRequestFactsPort for U
     }
 }
 
-impl crate::application::expense_claim_policy::ExpenseClaimFactsPort for UnavailableFacts {
+impl crate::public::expense_claim_policy::ExpenseClaimFactsPort for UnavailableFacts {
     fn read_expense_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1357,7 +1360,7 @@ impl crate::application::expense_claim_policy::ExpenseClaimFactsPort for Unavail
     }
 }
 
-impl crate::application::expense_payment_policy::ExpensePaymentFactsPort for UnavailableFacts {
+impl crate::public::expense_payment_policy::ExpensePaymentFactsPort for UnavailableFacts {
     fn read_expense_payment_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1371,7 +1374,7 @@ impl crate::application::expense_payment_policy::ExpensePaymentFactsPort for Una
     }
 }
 
-impl crate::application::invoice_payment_policy::InvoicePaymentFactsPort for UnavailableFacts {
+impl crate::public::invoice_payment_policy::InvoicePaymentFactsPort for UnavailableFacts {
     fn read_invoice_payment_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1387,7 +1390,7 @@ impl crate::application::invoice_payment_policy::InvoicePaymentFactsPort for Una
     }
 }
 
-impl crate::application::staff_task_policy::StaffTaskOwnerPort for UnavailableFacts {
+impl crate::public::staff_task_policy::StaffTaskOwnerPort for UnavailableFacts {
     fn staff_task_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1399,7 +1402,7 @@ impl crate::application::staff_task_policy::StaffTaskOwnerPort for UnavailableFa
     }
 }
 
-impl crate::application::social_draft_policy::SocialDraftFactsPort for UnavailableFacts {
+impl crate::public::social_draft_policy::SocialDraftFactsPort for UnavailableFacts {
     fn read_social_upload_owner<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1409,7 +1412,7 @@ impl crate::application::social_draft_policy::SocialDraftFactsPort for Unavailab
     }
 }
 
-impl crate::application::brand_policy::BrandFactsPort for UnavailableFacts {
+impl crate::public::brand_policy::BrandFactsPort for UnavailableFacts {
     fn read_active_branch<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1427,7 +1430,7 @@ impl crate::application::brand_policy::BrandFactsPort for UnavailableFacts {
     }
 }
 
-impl crate::application::asset_descriptor_policy::AssetDescriptorFactsPort for UnavailableFacts {
+impl crate::public::asset_descriptor_policy::AssetDescriptorFactsPort for UnavailableFacts {
     fn read_asset_descriptor<'a>(
         &'a self,
         _c: &'a mut PgConnection,
@@ -1442,7 +1445,7 @@ impl crate::application::asset_descriptor_policy::AssetDescriptorFactsPort for U
     }
 }
 
-impl crate::application::records_descriptor_policy::RecordsDescriptorFactsPort
+impl crate::public::records_descriptor_policy::RecordsDescriptorFactsPort
     for UnavailableFacts
 {
     fn read_records_descriptor<'a>(
@@ -1460,7 +1463,7 @@ impl crate::application::records_descriptor_policy::RecordsDescriptorFactsPort
     }
 }
 
-impl crate::application::generic_descriptor_policy::GenericDescriptorFactsPort
+impl crate::public::generic_descriptor_policy::GenericDescriptorFactsPort
     for UnavailableFacts
 {
     fn read_generic_descriptor<'a>(
@@ -1500,7 +1503,7 @@ pub struct PortalDispatcherPorts {
     // `SUPPORT_TICKET_FILES_CONTEXT_UNRESOLVED`), not the generic
     // portal stub — the staff dispatcher delegates here through
     // its inner aggregate until composition mounts the real bind.
-    support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+    support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
     unavailable: UnavailableFacts,
 }
 
@@ -1509,7 +1512,7 @@ impl PortalDispatcherPorts {
         Self {
             current: PgCurrentAssignmentFacts,
             portal_binding: PgPortalBindingFacts::new(mode),
-            support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+            support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
             unavailable: UnavailableFacts,
         }
     }
@@ -1522,7 +1525,7 @@ impl PortalDispatcherPorts {
         Self {
             current,
             portal_binding,
-            support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+            support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
             unavailable: UnavailableFacts,
         }
     }
@@ -1577,7 +1580,7 @@ impl AttachmentDispatcherPorts for PortalDispatcherPorts {
     unavailable_port!(CrmAccount, crm_account);
     unavailable_port!(CrmOpportunity, crm_opportunity);
     unavailable_port!(Marketing, marketing);
-    type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+    type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
     fn support(&self) -> &Self::Support {
         &self.support
     }
@@ -1599,7 +1602,7 @@ pub struct DelegatedDispatcherPorts<
 > {
     current: DelegatedCurrentAssignmentFacts<C>,
     portal_binding: DelegatedPortalBindingFacts<B>,
-    support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+    support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
     unavailable: UnavailableFacts,
 }
 
@@ -1610,7 +1613,7 @@ impl<B: DelegatedPortalBindingPort, C: DelegatedCurrentAssignmentPort>
         Self {
             current: DelegatedCurrentAssignmentFacts::new(current),
             portal_binding: DelegatedPortalBindingFacts::new(binding),
-            support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+            support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
             unavailable: UnavailableFacts,
         }
     }
@@ -1667,7 +1670,7 @@ impl<B: DelegatedPortalBindingPort, C: DelegatedCurrentAssignmentPort> Attachmen
     unavailable_port!(CrmAccount, crm_account);
     unavailable_port!(CrmOpportunity, crm_opportunity);
     unavailable_port!(Marketing, marketing);
-    type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+    type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
     fn support(&self) -> &Self::Support {
         &self.support
     }
@@ -2083,7 +2086,7 @@ mod tests {
     struct FakePorts {
         current: FakeCurrent,
         binding: FakeBinding,
-        support: crate::application::support_ticket_policy::UnresolvedSupportTicketFacts,
+        support: crate::public::support_ticket_policy::UnresolvedSupportTicketFacts,
         unavailable: UnavailableFacts,
     }
 
@@ -2136,7 +2139,7 @@ mod tests {
         unavailable_port!(CrmAccount, crm_account);
         unavailable_port!(CrmOpportunity, crm_opportunity);
         unavailable_port!(Marketing, marketing);
-        type Support = crate::application::support_ticket_policy::UnresolvedSupportTicketFacts;
+        type Support = crate::public::support_ticket_policy::UnresolvedSupportTicketFacts;
         fn support(&self) -> &Self::Support {
             &self.support
         }

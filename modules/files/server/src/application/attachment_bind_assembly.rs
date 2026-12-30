@@ -18,20 +18,15 @@
 //! stay composition/owner execution behind the prepare port; this
 //! module stages and orders, it never writes.
 use crate::application::attachment_dispatcher::DispatchedAttachmentScope;
-use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use sqlx::PgConnection;
 
 #[path = "commands/attachment_bind/brand.rs"]
 mod brand;
 #[path = "commands/attachment_bind/finance_version.rs"]
 mod finance_version;
-#[path = "commands/attachment_bind/record.rs"]
-mod record;
 
 pub use brand::is_brand_publication_target;
 pub use finance_version::is_finance_version_target;
-pub use record::authorize_attachment_bind;
 
 /// One staged guard/step statement supplied by composition
 /// (owner-family version guard or record version step). The SQL
@@ -108,78 +103,7 @@ pub struct StageGuard<'a> {
     pub index: usize,
 }
 
-/// Owner version-guard / version-step / prepare staging port.
-/// Composition resolves the retained per-family guard chain
-/// (specials first, then owner facts) and stages the files-owned
-/// prepare statements; `None` from a guard lookup mirrors the
-/// retained terminal refusals in the assembly. Fails loud until
-/// bound ([`NoAttachmentBindPorts`]).
-pub trait AttachmentBindPorts: Send + Sync {
-    fn stage_version_guard<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        command_id: &'a str,
-        call: StageGuard<'a>,
-    ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError>;
-
-    fn stage_version_step<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        target_type: &'a str,
-        target_id: &'a str,
-        expected_version: i64,
-        now: i64,
-    ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError>;
-
-    fn stage_prepare<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
-        query: &'a BindPrepareQuery,
-    ) -> PgWorkFuture<'a, BindPreparePlan, BusinessError>;
-}
-
-/// Fail-loud bind ports for unbound compositions.
-pub struct NoAttachmentBindPorts;
-
-fn bind_unavailable() -> BusinessError {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "ATTACHMENT_BIND_PORT_UNAVAILABLE",
-        "The attachment bind staging ports are unavailable.",
-    )
-}
-
-impl AttachmentBindPorts for NoAttachmentBindPorts {
-    fn stage_version_guard<'a>(
-        &'a self,
-        _c: &'a mut PgConnection,
-        _command_id: &'a str,
-        _call: StageGuard<'a>,
-    ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError> {
-        Box::pin(async move { Err(bind_unavailable().into()) })
-    }
-
-    fn stage_version_step<'a>(
-        &'a self,
-        _c: &'a mut PgConnection,
-        _target_type: &'a str,
-        _target_id: &'a str,
-        _expected_version: i64,
-        _now: i64,
-    ) -> PgWorkFuture<'a, Option<BindGuardStatement>, BusinessError> {
-        Box::pin(async move { Err(bind_unavailable().into()) })
-    }
-
-    fn stage_prepare<'a>(
-        &'a self,
-        _c: &'a mut PgConnection,
-        _query: &'a BindPrepareQuery,
-    ) -> PgWorkFuture<'a, BindPreparePlan, BusinessError> {
-        Box::pin(async move { Err(bind_unavailable().into()) })
-    }
-}
-
-fn unavailable(kind: FailureKind, code: &'static str, message: &'static str) -> BusinessError {
+pub(crate) fn unavailable(kind: FailureKind, code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(kind, code, message)
 }
 
@@ -208,11 +132,12 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::attachment_dispatcher::{
-        AttachmentDispatchActor, AttachmentDispatcherPorts,
-    };
-    use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-    impl crate::application::portal_collaboration_policy::ReadableSocialPostPort for StubBind {
+    use crate::application::attachment_dispatcher::AttachmentDispatchActor;
+    use crate::public::attachment_bind_assembly::authorize_attachment_bind;
+    use crate::public::attachment_dispatcher::AttachmentDispatcherPorts;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+    use sqlx::PgConnection;
+    impl crate::public::portal_collaboration_policy::ReadableSocialPostPort for StubBind {
         fn readable_post<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -228,7 +153,7 @@ mod tests {
         }
     }
 
-    impl crate::application::portal_collaboration_policy::SupportIncidentFactsPort for StubBind {
+    impl crate::public::portal_collaboration_policy::SupportIncidentFactsPort for StubBind {
         fn support_incident<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -243,7 +168,7 @@ mod tests {
         }
     }
 
-    impl crate::application::sensitive_policy::PeoplePayrollSensitiveFactsPort for StubBind {
+    impl crate::public::sensitive_policy::PeoplePayrollSensitiveFactsPort for StubBind {
         fn read_employee_person<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -320,7 +245,7 @@ mod tests {
         }
     }
 
-    impl crate::application::sensitive_policy::TalentSensitiveFactsPort for StubBind {
+    impl crate::public::sensitive_policy::TalentSensitiveFactsPort for StubBind {
         fn read_talent_candidate<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -345,7 +270,7 @@ mod tests {
         }
     }
 
-    impl crate::application::sensitive_policy::LearningSensitiveFactsPort for StubBind {
+    impl crate::public::sensitive_policy::LearningSensitiveFactsPort for StubBind {
         fn read_learning_course<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -370,7 +295,7 @@ mod tests {
         }
     }
 
-    impl crate::application::sensitive_policy::BenefitsSensitiveFactsPort for StubBind {
+    impl crate::public::sensitive_policy::BenefitsSensitiveFactsPort for StubBind {
         fn read_benefit_dependent<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -395,7 +320,7 @@ mod tests {
         }
     }
 
-    impl crate::application::sensitive_policy::EvaluationSensitiveFactsPort for StubBind {
+    impl crate::public::sensitive_policy::EvaluationSensitiveFactsPort for StubBind {
         fn evaluation_authority<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -432,7 +357,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::FinanceOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::FinanceOwnerFactsPort for StubBind {
         fn read_finance_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -446,7 +371,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::PosOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::PosOwnerFactsPort for StubBind {
         fn read_pos_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -460,7 +385,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::PmsOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::PmsOwnerFactsPort for StubBind {
         fn read_pms_kind_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -485,7 +410,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::OvertimeFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::OvertimeFactsPort for StubBind {
         fn overtime<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -497,7 +422,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::TimeEntryOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::TimeEntryOwnerFactsPort for StubBind {
         fn read_time_entry_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -511,7 +436,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::OrganizationOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::OrganizationOwnerFactsPort for StubBind {
         fn read_organization_node<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -536,7 +461,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::IamEvidenceOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::IamEvidenceOwnerFactsPort for StubBind {
         fn read_iam_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -550,7 +475,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::CompanyReleaseOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::CompanyReleaseOwnerFactsPort for StubBind {
         fn read_company_release_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -564,7 +489,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::PeopleProvisionOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::PeopleProvisionOwnerFactsPort for StubBind {
         fn read_people_provision_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -578,7 +503,7 @@ mod tests {
         }
     }
 
-    impl crate::application::finance_operations_policy::CompanyProvisioningOwnerFactsPort for StubBind {
+    impl crate::public::finance_operations_policy::CompanyProvisioningOwnerFactsPort for StubBind {
         fn read_company_provisioning_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -592,7 +517,7 @@ mod tests {
         }
     }
 
-    impl crate::application::remaining_operational_policy::InventoryTransferFactsPort for StubBind {
+    impl crate::public::remaining_operational_policy::InventoryTransferFactsPort for StubBind {
         fn read_inventory_transfer<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -607,7 +532,7 @@ mod tests {
         }
     }
 
-    impl crate::application::remaining_operational_policy::ModuleScopedFactsPort for StubBind {
+    impl crate::public::remaining_operational_policy::ModuleScopedFactsPort for StubBind {
         fn read_module_scoped<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -623,7 +548,7 @@ mod tests {
         }
     }
 
-    impl crate::application::remaining_operational_policy::CommerceOrderFactsPort for StubBind {
+    impl crate::public::remaining_operational_policy::CommerceOrderFactsPort for StubBind {
         fn read_purchase_order<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -650,7 +575,7 @@ mod tests {
         }
     }
 
-    impl crate::application::remaining_operational_policy::SupplierBillMatchFactsPort for StubBind {
+    impl crate::public::remaining_operational_policy::SupplierBillMatchFactsPort for StubBind {
         fn read_supplier_bill_match<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -665,7 +590,7 @@ mod tests {
         }
     }
 
-    impl crate::application::remaining_operational_policy::InventoryQualitySpecFactsPort for StubBind {
+    impl crate::public::remaining_operational_policy::InventoryQualitySpecFactsPort for StubBind {
         fn read_inventory_quality_spec<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -680,7 +605,7 @@ mod tests {
         }
     }
 
-    impl crate::application::remaining_operational_policy::EcommerceListingFactsPort for StubBind {
+    impl crate::public::remaining_operational_policy::EcommerceListingFactsPort for StubBind {
         fn read_ecommerce_listing<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -695,7 +620,7 @@ mod tests {
         }
     }
 
-    impl crate::application::remaining_operational_policy::MarketingAssetFactsPort for StubBind {
+    impl crate::public::remaining_operational_policy::MarketingAssetFactsPort for StubBind {
         fn read_marketing_asset<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -710,7 +635,7 @@ mod tests {
         }
     }
 
-    impl crate::application::remaining_operational_policy::ManufacturingSpecFactsPort for StubBind {
+    impl crate::public::remaining_operational_policy::ManufacturingSpecFactsPort for StubBind {
         fn read_manufacturing_spec<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -725,7 +650,7 @@ mod tests {
         }
     }
 
-    impl crate::application::messaging_room_policy::MessagingRoomFactsPort for StubBind {
+    impl crate::public::messaging_room_policy::MessagingRoomFactsPort for StubBind {
         fn read_messaging_room<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -736,7 +661,7 @@ mod tests {
         }
     }
 
-    impl crate::application::legal_item_policy::LegalItemFactsPort for StubBind {
+    impl crate::public::legal_item_policy::LegalItemFactsPort for StubBind {
         fn read_legal_item<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -747,7 +672,7 @@ mod tests {
         }
     }
 
-    impl crate::application::leave_request_policy::LeaveRequestFactsPort for StubBind {
+    impl crate::public::leave_request_policy::LeaveRequestFactsPort for StubBind {
         fn read_leave_access<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -758,7 +683,7 @@ mod tests {
         }
     }
 
-    impl crate::application::pos_product_image_policy::PosProductImageFactsPort for StubBind {
+    impl crate::public::pos_product_image_policy::PosProductImageFactsPort for StubBind {
         fn read_pos_product<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -772,7 +697,7 @@ mod tests {
         }
     }
 
-    impl crate::application::commerce_order_delivery_policy::CommerceOrderDeliveryFactsPort
+    impl crate::public::commerce_order_delivery_policy::CommerceOrderDeliveryFactsPort
         for StubBind
     {
         fn read_sales_delivery<'a>(
@@ -789,7 +714,7 @@ mod tests {
         }
     }
 
-    impl crate::application::purchase_receipt_policy::PurchaseReceiptFactsPort for StubBind {
+    impl crate::public::purchase_receipt_policy::PurchaseReceiptFactsPort for StubBind {
         fn read_purchase_receipt<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -804,7 +729,7 @@ mod tests {
         }
     }
 
-    impl crate::application::commerce_fulfillment_policy::CommerceFulfillmentFactsPort for StubBind {
+    impl crate::public::commerce_fulfillment_policy::CommerceFulfillmentFactsPort for StubBind {
         fn read_fulfillment<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -819,7 +744,7 @@ mod tests {
         }
     }
 
-    impl crate::application::purchase_order_receipt_policy::PurchaseOrderReceiptFactsPort for StubBind {
+    impl crate::public::purchase_order_receipt_policy::PurchaseOrderReceiptFactsPort for StubBind {
         fn read_purchase_order<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -834,7 +759,7 @@ mod tests {
         }
     }
 
-    impl crate::application::inventory_transit_policy::InventoryTransitFactsPort for StubBind {
+    impl crate::public::inventory_transit_policy::InventoryTransitFactsPort for StubBind {
         fn read_inventory_transit<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -849,7 +774,7 @@ mod tests {
         }
     }
 
-    impl crate::application::product_policy::ProductFactsPort for StubBind {
+    impl crate::public::product_policy::ProductFactsPort for StubBind {
         fn read_product<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -861,7 +786,7 @@ mod tests {
         }
     }
 
-    impl crate::application::project_policy::ProjectFactsPort for StubBind {
+    impl crate::public::project_policy::ProjectFactsPort for StubBind {
         fn read_project<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -874,7 +799,7 @@ mod tests {
         }
     }
 
-    impl crate::application::crm_policy::CrmAccountFactsPort for StubBind {
+    impl crate::public::crm_policy::CrmAccountFactsPort for StubBind {
         fn read_crm_account<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -889,7 +814,7 @@ mod tests {
         }
     }
 
-    impl crate::application::crm_policy::CrmOpportunityFactsPort for StubBind {
+    impl crate::public::crm_policy::CrmOpportunityFactsPort for StubBind {
         fn read_crm_opportunity<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -903,7 +828,7 @@ mod tests {
         }
     }
 
-    impl crate::application::marketing_campaign_policy::MarketingCampaignFactsPort for StubBind {
+    impl crate::public::marketing_campaign_policy::MarketingCampaignFactsPort for StubBind {
         fn read_marketing_campaign<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -918,7 +843,7 @@ mod tests {
         }
     }
 
-    impl crate::application::support_ticket_policy::SupportTicketFactsPort for StubBind {
+    impl crate::public::support_ticket_policy::SupportTicketFactsPort for StubBind {
         fn read_ticket<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -952,7 +877,7 @@ mod tests {
         }
     }
 
-    impl crate::application::employee_request_policy::EmployeeRequestFactsPort for StubBind {
+    impl crate::public::employee_request_policy::EmployeeRequestFactsPort for StubBind {
         fn read_employee_request<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -973,7 +898,7 @@ mod tests {
         }
     }
 
-    impl crate::application::expense_claim_policy::ExpenseClaimFactsPort for StubBind {
+    impl crate::public::expense_claim_policy::ExpenseClaimFactsPort for StubBind {
         fn read_expense_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -988,7 +913,7 @@ mod tests {
         }
     }
 
-    impl crate::application::expense_payment_policy::ExpensePaymentFactsPort for StubBind {
+    impl crate::public::expense_payment_policy::ExpensePaymentFactsPort for StubBind {
         fn read_expense_payment_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -1002,7 +927,7 @@ mod tests {
         }
     }
 
-    impl crate::application::invoice_payment_policy::InvoicePaymentFactsPort for StubBind {
+    impl crate::public::invoice_payment_policy::InvoicePaymentFactsPort for StubBind {
         fn read_invoice_payment_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -1018,7 +943,7 @@ mod tests {
         }
     }
 
-    impl crate::application::staff_task_policy::StaffTaskOwnerPort for StubBind {
+    impl crate::public::staff_task_policy::StaffTaskOwnerPort for StubBind {
         fn staff_task_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -1030,7 +955,7 @@ mod tests {
         }
     }
 
-    impl crate::application::social_draft_policy::SocialDraftFactsPort for StubBind {
+    impl crate::public::social_draft_policy::SocialDraftFactsPort for StubBind {
         fn read_social_upload_owner<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -1041,7 +966,7 @@ mod tests {
         }
     }
 
-    impl crate::application::brand_policy::BrandFactsPort for StubBind {
+    impl crate::public::brand_policy::BrandFactsPort for StubBind {
         fn read_active_branch<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -1059,7 +984,7 @@ mod tests {
         }
     }
 
-    impl crate::application::asset_descriptor_policy::AssetDescriptorFactsPort for StubBind {
+    impl crate::public::asset_descriptor_policy::AssetDescriptorFactsPort for StubBind {
         fn read_asset_descriptor<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -1074,7 +999,7 @@ mod tests {
         }
     }
 
-    impl crate::application::records_descriptor_policy::RecordsDescriptorFactsPort for StubBind {
+    impl crate::public::records_descriptor_policy::RecordsDescriptorFactsPort for StubBind {
         fn read_records_descriptor<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -1090,7 +1015,7 @@ mod tests {
         }
     }
 
-    impl crate::application::generic_descriptor_policy::GenericDescriptorFactsPort for StubBind {
+    impl crate::public::generic_descriptor_policy::GenericDescriptorFactsPort for StubBind {
         fn read_generic_descriptor<'a>(
             &'a self,
             _c: &'a mut PgConnection,
@@ -1107,10 +1032,9 @@ mod tests {
     }
 
     use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
-    use crate::application::portal_collaboration_policy::PortalBindingFactsPort;
-    use crate::application::quality_hold_policy::QualityHoldFactsPort;
+    use crate::public::portal_collaboration_policy::PortalBindingFactsPort;
+    use crate::public::quality_hold_policy::QualityHoldFactsPort;
     use crate::domain::current_attachment_actor::CurrentAssignmentFacts;
-    use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
     use std::sync::{Arc, Mutex};
 
     fn unavailable() -> BusinessError {
@@ -1206,7 +1130,7 @@ mod tests {
         }
     }
 
-    impl AttachmentBindPorts for StubBind {
+    impl crate::adapters::attachment_bind_assembly::AttachmentBindPorts for StubBind {
         fn stage_version_guard<'a>(
             &'a self,
             _c: &'a mut PgConnection,

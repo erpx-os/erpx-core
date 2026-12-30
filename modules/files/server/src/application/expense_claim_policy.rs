@@ -29,9 +29,8 @@ use crate::domain::expense_claim_policy::{
     ExpenseClaimActor, ExpenseClaimOwnerFacts, ExpenseClaimScope, Operation, expense_claim_scope,
     target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Expense-owner outcome read (TypeScript `expenseOwner`). The
 /// implementation proves claim visibility for the actor in the
@@ -39,13 +38,15 @@ use sqlx::PgConnection;
 /// invisible — propagated, never mapped to `None` here) and returns
 /// the row scope facts with the full `canEditExpense` outcome; a
 /// returned fact set is data, not a grant.
-pub trait ExpenseClaimFactsPort: Sync {
+pub type ExpenseClaimFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait ExpenseClaimFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_expense_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a ExpenseClaimActor,
         target_id: &'a str,
-    ) -> PgWorkFuture<'a, ExpenseClaimOwnerFacts, BusinessError>;
+    ) -> ExpenseClaimFactsReadFuture<'a, ExpenseClaimOwnerFacts, E>;
 }
 
 /// Authorize one expense-claim attachment target, mirroring the
@@ -59,21 +60,22 @@ pub trait ExpenseClaimFactsPort: Sync {
 /// `purpose_key` is accepted only to keep the dispatcher call shape
 /// uniform across families.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_expense_claim_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_expense_claim_attachment_target<E, F>(
+    facts: &mut F,
     actor: &ExpenseClaimActor,
     target_type: &str,
     _purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<ExpenseClaimScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<ExpenseClaimScope>, E>
 where
-    F: ExpenseClaimFactsPort,
+    E: From<BusinessError>,
+    F: ExpenseClaimFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
-    let owner = facts.read_expense_owner(c, actor, target_id).await?;
+    let owner = facts.read_expense_owner(actor, target_id).await?;
     Ok(Some(expense_claim_scope(operation, &owner)?))
 }

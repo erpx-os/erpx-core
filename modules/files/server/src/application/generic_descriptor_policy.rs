@@ -25,22 +25,23 @@ use crate::domain::generic_descriptor_policy::{
     generic_descriptor_precheck, generic_descriptor_scope, target_kind,
 };
 use crate::domain::quality_hold_policy::Operation;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Generic descriptor fact read (TypeScript `readDescriptor`). The
 /// implementation binds `(target_id, company_id)` for the owner
 /// selected by `target_type` and returns `None` when the target is
 /// not found in that Company; a returned row is data, not a grant.
-pub trait GenericDescriptorFactsPort: Sync {
+pub type GenericDescriptorFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait GenericDescriptorFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_generic_descriptor<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         target_type: &'a str,
         target_id: &'a str,
         company_id: &'a str,
-    ) -> PgWorkFuture<'a, Option<GenericDescriptorFacts>, BusinessError>;
+    ) -> GenericDescriptorFactsReadFuture<'a, Option<GenericDescriptorFacts>, E>;
 }
 
 /// Authorize one generic-fallback attachment target, mirroring the
@@ -54,24 +55,25 @@ pub trait GenericDescriptorFactsPort: Sync {
 /// denials keep their exact codes/messages. Owner source/purchase
 /// witnesses stay composition's responsibility.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_generic_descriptor_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_generic_descriptor_attachment_target<E, F>(
+    facts: &mut F,
     actor: &GenericDescriptorActor,
     target_type: &str,
     purpose_key: &str,
     operation: Operation,
     target_id: &str,
-) -> Result<Option<GenericDescriptorScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<GenericDescriptorScope>, E>
 where
-    F: GenericDescriptorFactsPort,
+    E: From<BusinessError>,
+    F: GenericDescriptorFactsReadPort<E>,
+
 {
     let Some(kind) = target_kind(target_type, purpose_key) else {
         return Ok(None);
     };
     generic_descriptor_precheck(actor, kind, operation)?;
     let row = facts
-        .read_generic_descriptor(c, target_type, target_id, &actor.company_id)
+        .read_generic_descriptor(target_type, target_id, &actor.company_id)
         .await?;
     Ok(Some(generic_descriptor_scope(
         actor,

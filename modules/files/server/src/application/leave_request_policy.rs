@@ -20,9 +20,8 @@ use crate::domain::leave_request_policy::{
     LeaveAccessOperation, LeaveRequestActor, LeaveRequestFacts, LeaveRequestScope, Operation,
     leave_request_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Owner query for the leave-evidence access read, mirroring the
 /// TypeScript `leaveAccess(actor, input)` inputs the Files branch
@@ -70,12 +69,14 @@ pub fn leave_request_query(
 /// facade is unavailable the implementation returns
 /// `leave_request_adapter_unavailable()` — the exact TS `503`
 /// refusal — since that unbound behavior stays composition-side.
-pub trait LeaveRequestFactsPort: Sync {
+pub type LeaveRequestFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait LeaveRequestFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_leave_access<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a LeaveRequestQuery,
-    ) -> PgWorkFuture<'a, LeaveRequestFacts, BusinessError>;
+    ) -> LeaveRequestFactsReadFuture<'a, LeaveRequestFacts, E>;
 }
 
 /// Authorize one leave-request attachment target, mirroring the
@@ -87,23 +88,24 @@ pub trait LeaveRequestFactsPort: Sync {
 /// propagate unchanged; on allow the proven facts project onto the
 /// Files scope.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_leave_request_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_leave_request_attachment_target<E, F>(
+    facts: &mut F,
     actor: &LeaveRequestActor,
     target_type: &str,
     purpose_key: &str,
     operation: Operation,
     target_id: &str,
-) -> Result<Option<LeaveRequestScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<LeaveRequestScope>, E>
 where
-    F: LeaveRequestFactsPort,
+    E: From<BusinessError>,
+    F: LeaveRequestFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let query = leave_request_query(actor, target_id, purpose_key, operation);
-    let row = facts.read_leave_access(c, &query).await?;
+    let row = facts.read_leave_access(&query).await?;
     Ok(Some(leave_request_scope(&row)))
 }
 

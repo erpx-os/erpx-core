@@ -72,9 +72,8 @@ use crate::domain::expense_payment_policy::{
     ExpensePaymentActor, ExpensePaymentOwnerFacts, ExpensePaymentScope, Operation,
     expense_payment_editable, expense_payment_scope, target_kind,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use std::{future::Future, pin::Pin};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
 
 /// Owner query for the payment-draft read, mirroring the TypeScript
 /// `paymentDraft(actor, id, editable)` inputs the Files branch
@@ -127,12 +126,14 @@ pub fn expense_payment_query(
 /// `TREASURY_REQUIRED` 403) unchanged. There is no
 /// missing-row/`None` outcome: the owner fn throws instead of
 /// returning null, and the port mirrors that.
-pub trait ExpensePaymentFactsPort: Sync {
+pub type ExpensePaymentFactsReadFuture<'a, T, E> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub trait ExpensePaymentFactsReadPort<E>: Send where E: From<BusinessError> {
     fn read_expense_payment_owner<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         query: &'a ExpensePaymentQuery,
-    ) -> PgWorkFuture<'a, ExpensePaymentOwnerFacts, BusinessError>;
+    ) -> ExpensePaymentFactsReadFuture<'a, ExpensePaymentOwnerFacts, E>;
 }
 
 /// Authorize one expense-payment attachment target, mirroring the
@@ -143,23 +144,24 @@ pub trait ExpensePaymentFactsPort: Sync {
 /// first and its denials propagate unchanged; on allow the proven
 /// `{expense, draft}` pair projects through the merged-row scope.
 #[allow(clippy::too_many_arguments)]
-pub async fn authorize_expense_payment_attachment_target<F>(
-    c: &mut PgConnection,
-    facts: &F,
+pub async fn authorize_expense_payment_attachment_target<E, F>(
+    facts: &mut F,
     actor: &ExpensePaymentActor,
     target_type: &str,
     purpose_key: &str,
     target_id: &str,
     operation: Operation,
-) -> Result<Option<ExpensePaymentScope>, PgTransactionError<BusinessError>>
+) -> Result<Option<ExpensePaymentScope>, E>
 where
-    F: ExpensePaymentFactsPort,
+    E: From<BusinessError>,
+    F: ExpensePaymentFactsReadPort<E>,
+
 {
     if target_kind(target_type).is_none() {
         return Ok(None);
     }
     let query = expense_payment_query(actor, target_id, purpose_key, operation);
-    let owner = facts.read_expense_payment_owner(c, &query).await?;
+    let owner = facts.read_expense_payment_owner(&query).await?;
     Ok(Some(expense_payment_scope(operation, &owner)))
 }
 
@@ -170,6 +172,9 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::public::expense_payment_policy::{ExpensePaymentFactsPort};
+    use sqlx::PgConnection;
+    use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
     use crate::domain::expense_payment_policy::{
         ExpensePaymentDraftFacts, ExpensePaymentExpenseFacts,
     };
@@ -283,15 +288,13 @@ mod tests {
             // Outside the family: falls through without any read. The
             // sibling `expense_claim` target in particular must never
             // be widened into this branch.
-            let scope = authorize_expense_payment_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_expense_payment_attachment_target(&mut stub.bind_expense_payment_facts(&mut connection),
                 &actor(),
                 "expense_claim",
                 "receipt",
                 "draft-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap();
             assert_eq!(scope, None);
@@ -300,15 +303,13 @@ mod tests {
             // Happy read: query carries editable=false (asserted in
             // the stub); merged scope takes draft company/version
             // and expense branch.
-            let scope = authorize_expense_payment_attachment_target(
-                &mut connection,
-                &stub,
+            let scope = authorize_expense_payment_attachment_target(&mut stub.bind_expense_payment_facts(&mut connection),
                 &actor(),
                 "expense_payment",
                 "payment_slip",
                 "draft-1",
                 Operation::Read,
-            )
+                )
             .await
             .unwrap()
             .unwrap();
@@ -324,15 +325,13 @@ mod tests {
                 row: Err(denied("TREASURY_REQUIRED")),
                 reads: AtomicUsize::new(0),
             };
-            let error = authorize_expense_payment_attachment_target(
-                &mut connection,
-                &stub,
+            let error = authorize_expense_payment_attachment_target(&mut stub.bind_expense_payment_facts(&mut connection),
                 &actor(),
                 "expense_payment",
                 "payment_slip",
                 "draft-1",
                 Operation::Bind,
-            )
+                )
             .await
             .unwrap_err();
             match error {
