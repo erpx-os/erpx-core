@@ -5578,10 +5578,13 @@ fn http_get_org_draft_by_id_shape_and_mismatch() {
     let view = run(port.get_org_draft_by_id("org-draft-1", "cmd-key-3")).expect("view");
     assert_eq!(view.draft.expect("draft").state, "submitted");
     let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/drafts/org-draft-1/continue"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/people/organization/drafts/org-draft-1/preview"
     );
+    assert!(!calls[0].1.contains("/continue"));
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-3"));
     assert_eq!(posted_body(&calls[0]), serde_json::Value::Null);
     let port = http(Rec::new(200, &org_view_body("submitted", 3)));
     let err = run(port.get_org_draft_by_id("org-draft-9", "cmd-key-3")).expect_err("mismatch");
@@ -8508,6 +8511,8 @@ fn benefit_plan_and_clearance_deep_links_restore_only_matching_records() {
                 title: "Payroll check".to_owned(),
                 status: "pending".to_owned(),
                 version: 1,
+                assignee_id: None,
+                due_date: None,
             },
             LifecycleTask {
                 id: "task-2".to_owned(),
@@ -8517,6 +8522,8 @@ fn benefit_plan_and_clearance_deep_links_restore_only_matching_records() {
                 title: "Kit".to_owned(),
                 status: "pending".to_owned(),
                 version: 1,
+                assignee_id: None,
+                due_date: None,
             },
         ],
         positions: Vec::new(),
@@ -9921,6 +9928,8 @@ fn record_pane_lifecycle() -> LifecycleData {
             title: "Payroll check".to_owned(),
             status: "pending".to_owned(),
             version: 1,
+            assignee_id: None,
+            due_date: None,
         }],
         positions: Vec::new(),
         nodes: Vec::new(),

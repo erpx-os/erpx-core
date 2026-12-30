@@ -222,6 +222,363 @@ pub struct RunCorrectionDecided {
     pub run_status: String,
 }
 
+pub const REMIT_KINDS: [&str; 2] = ["withholding_tax", "social_security"];
+pub const OTHER_KINDS: [&str; 3] = ["benefit", "deduction_other", "employer_other"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunObligation {
+    pub kind: String,
+    pub account_id: Option<String>,
+    pub accrued_minor: i64,
+    pub remitted_minor: i64,
+    pub outstanding_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunLiabilities {
+    pub run_id: String,
+    pub run_version: i64,
+    pub currency: String,
+    pub obligations: Vec<RunObligation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRemit {
+    pub run_id: String,
+    pub kind: String,
+    pub amount_minor: i64,
+    pub expected_run_version: i64,
+    pub bank_account_id: String,
+    pub bank_transaction_id: String,
+    pub bank_version: i64,
+    pub bank_reference: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRemitted {
+    pub id: String,
+    pub run_id: String,
+    pub kind: String,
+    pub amount_minor: i64,
+    pub journal_id: String,
+    pub remaining_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherObligation {
+    pub kind: String,
+    pub account_id: String,
+    pub account_code: String,
+    pub account_name: String,
+    pub accrued_minor: i64,
+    pub remitted_minor: i64,
+    pub outstanding_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherBankAccount {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherEvidence {
+    pub id: String,
+    pub version: i64,
+    pub kind: String,
+    pub liability_account_id: String,
+    pub bank_account_id: String,
+    pub transaction_date: String,
+    pub reference: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub match_status: String,
+    pub can_remit: bool,
+    pub can_ignore: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherLiabilities {
+    pub company_id: String,
+    pub run_id: String,
+    pub run_version: i64,
+    pub currency: String,
+    pub schema_available: bool,
+    pub context_key: Option<String>,
+    pub can_remit: bool,
+    pub can_import_bank_evidence: bool,
+    pub obligations: Vec<OtherObligation>,
+    pub bank_accounts: Vec<OtherBankAccount>,
+    pub bank_evidence: Vec<OtherEvidence>,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherRemit {
+    pub run_id: String,
+    pub kind: String,
+    pub liability_account_id: String,
+    pub expected_run_version: i64,
+    pub context_key: String,
+    pub reason: String,
+    pub amount_minor: i64,
+    pub bank_account_id: String,
+    pub bank_transaction_id: String,
+    pub bank_version: i64,
+    pub bank_reference: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherRemitted {
+    pub id: String,
+    pub run_id: String,
+    pub kind: String,
+    pub liability_account_id: String,
+    pub amount_minor: i64,
+    pub journal_id: String,
+    pub remaining_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherBankImport {
+    pub run_id: String,
+    pub kind: String,
+    pub liability_account_id: String,
+    pub expected_run_version: i64,
+    pub context_key: String,
+    pub reason: String,
+    pub bank_account: String,
+    pub statement_number: String,
+    pub statement_date: String,
+    pub opening: String,
+    pub closing: String,
+    pub closing_fx_rate: Option<String>,
+    pub source_hash: String,
+    pub external_id: String,
+    pub transaction_date: String,
+    pub description: Option<String>,
+    pub amount: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherBankImported {
+    pub id: String,
+    pub status: String,
+    pub imported: i64,
+    pub payroll_run_id: String,
+    pub kind: String,
+    pub liability_account_id: String,
+    pub bank_transaction_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherBankIgnore {
+    pub run_id: String,
+    pub kind: String,
+    pub liability_account_id: String,
+    pub expected_run_version: i64,
+    pub context_key: String,
+    pub reason: String,
+    pub bank_transaction_id: String,
+    pub bank_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherBankIgnored {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub payroll_run_id: String,
+    pub kind: String,
+    pub liability_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalPayView {
+    pub company_id: String,
+    pub preparation_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub case_id: String,
+    pub version: i64,
+    pub run_version: i64,
+    pub task_version: i64,
+    pub case_version: i64,
+    pub status: String,
+    pub run_status: String,
+    pub schema_available: bool,
+    pub can_cancel: bool,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalPayCancel {
+    pub run_id: String,
+    pub expected_version: i64,
+    pub expected_run_version: i64,
+    pub expected_task_version: i64,
+    pub expected_case_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalPayCancelled {
+    pub id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub case_id: String,
+    pub status: String,
+    pub version: i64,
+    pub run_version: i64,
+    pub task_version: i64,
+    pub case_version: i64,
+    pub cancellation_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountingPost {
+    pub run_id: String,
+    pub expected_version: i64,
+    pub chart_id: Option<String>,
+    pub period_id: Option<String>,
+    pub entry_date: Option<String>,
+    pub account_mapping_id: Option<String>,
+    pub expense_account_id: Option<String>,
+    pub net_payable_account_id: Option<String>,
+    pub tax_payable_account_id: Option<String>,
+    pub employer_contribution_account_id: Option<String>,
+    pub employer_expense_account_id: Option<String>,
+    pub social_security_payable_account_id: Option<String>,
+    pub advance_receivable_account_id: Option<String>,
+    pub benefit_payable_account_id: Option<String>,
+    pub other_deduction_payable_account_id: Option<String>,
+    pub service_charge_expense_account_id: Option<String>,
+    pub overtime_expense_account_id: Option<String>,
+    pub bonus_expense_account_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountingLine {
+    pub account_id: String,
+    pub description: String,
+    pub debit: String,
+    pub credit: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountingPreview {
+    pub run_id: String,
+    pub run_version: i64,
+    pub period_id: Option<String>,
+    pub lines: Vec<AccountingLine>,
+    pub debit_minor: i64,
+    pub credit_minor: i64,
+    pub categories: Vec<(String, i64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentCreate {
+    pub run_id: String,
+    pub expected_version: i64,
+    pub original_item_id: String,
+    pub country_pack_id: String,
+    pub pay_date: String,
+    pub source_ref: String,
+    pub taxable_arrears_minor: i64,
+    pub non_taxable_arrears_minor: i64,
+    pub social_security_wage_minor: i64,
+    pub time_entry_ids: Vec<String>,
+    pub reason: String,
+    pub evidence_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentEdit {
+    pub run_id: String,
+    pub expected_version: i64,
+    pub taxable_arrears_minor: i64,
+    pub non_taxable_arrears_minor: i64,
+    pub social_security_wage_minor: i64,
+    pub time_entry_ids: Vec<String>,
+    pub reason: String,
+    pub evidence_ref: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentCreated {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub original_run_id: Option<String>,
+    pub source_revision: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunItemRef {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentInputs {
+    pub run_id: String,
+    pub country_pack_id: Option<String>,
+    pub items: Vec<RunItemRef>,
+    pub source: Option<AdjustmentSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentSource {
+    pub taxable_arrears_minor: i64,
+    pub non_taxable_arrears_minor: i64,
+    pub social_security_wage_minor: i64,
+    pub time_entry_ids: Vec<String>,
+    pub reason: String,
+    pub evidence_ref: String,
+    pub source_ref: String,
+    pub source_revision: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunFlowStep {
+    pub key: String,
+    pub action: String,
+    pub role: String,
+    pub team_name: String,
+    pub primary_user_id: Option<String>,
+    pub primary_name: Option<String>,
+    pub status: String,
+    pub blocker: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunFlowHistory {
+    pub action: String,
+    pub actor_name: Option<String>,
+    pub at: Option<i64>,
+    pub reason: Option<String>,
+    pub step: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunFlow {
+    pub record_id: String,
+    pub record_version: i64,
+    pub state: String,
+    pub can_act: bool,
+    pub can_manage: bool,
+    pub blocker: Option<String>,
+    pub current: Option<RunFlowStep>,
+    pub next: Option<RunFlowStep>,
+    pub history: Vec<RunFlowHistory>,
+}
+
+
+
+
 pub const PAYMENT_FORMATS: [&str; 2] = ["generic-csv", "iso20022"];
 pub const PAYMENT_BATCH_STATUSES: [&str; 6] = [
     "draft",
@@ -2156,6 +2513,8 @@ pub struct RecoveryEvent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecoveryWorkspace {
+    pub actor_id: String,
+    pub permissions: Vec<String>,
     pub items: Vec<RecoveryItem>,
     pub events: Vec<RecoveryEvent>,
     pub policy_version: String,
@@ -2481,6 +2840,189 @@ pub fn evaluation_purchase_allows_new_work(workspace: &EvaluationDefinitionsWork
     workspace.purchase_new_work != Some(false)
 }
 
+pub const ORGANIZATION_READ_PERMISSIONS: [&str; 4] = [
+    "people.read",
+    "people.manage",
+    "iam.read",
+    "organization.manage",
+];
+
+pub fn organization_can_read(permissions: &[&str]) -> bool {
+    permissions
+        .iter()
+        .any(|permission| ORGANIZATION_READ_PERMISSIONS.contains(permission))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthoritySeat {
+    pub kind: String,
+    pub scope_id: String,
+    pub version: i64,
+    pub person_id: Option<String>,
+    pub position_id: Option<String>,
+    pub person_name: Option<String>,
+    pub position_title: Option<String>,
+    pub department_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthoritySelector {
+    Person { person_id: String },
+    Position { position_id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorityPolicy {
+    pub department_id: String,
+    pub version: i64,
+    pub steps: Vec<AuthoritySelector>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorityHistory {
+    pub id: String,
+    pub kind: String,
+    pub scope_id: String,
+    pub reason: String,
+    pub provenance: String,
+    pub appointed_by: Option<String>,
+    pub created_at: i64,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorityDepartment {
+    pub id: String,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorityRosterPerson {
+    pub person_id: String,
+    pub legal_name: String,
+    pub position_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorityRosterPosition {
+    pub id: String,
+    pub title: String,
+    pub department_id: Option<String>,
+    pub is_ceo: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepartmentAuthorityOverview {
+    pub seats: Vec<AuthoritySeat>,
+    pub history: Vec<AuthorityHistory>,
+    pub policies: Vec<AuthorityPolicy>,
+    pub departments: Vec<AuthorityDepartment>,
+    pub can_appoint_kinds: Vec<String>,
+    pub can_publish_department_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DepartmentAuthorityData {
+    pub overview: DepartmentAuthorityOverview,
+    pub people: Vec<AuthorityRosterPerson>,
+    pub positions: Vec<AuthorityRosterPosition>,
+}
+
+pub fn authority_seat_label(kind: &str) -> &'static str {
+    match kind {
+        "ceo" => "CEO",
+        "hr" => "HR",
+        "head" => "Department head",
+        _ => "Appointment",
+    }
+}
+
+pub fn department_authority_fallback_visible(
+    can_read_organization: bool,
+    overview: &DepartmentAuthorityOverview,
+) -> bool {
+    !can_read_organization
+        && (!overview.can_publish_department_ids.is_empty()
+            || !overview.can_appoint_kinds.is_empty())
+}
+
+pub fn authority_can_appoint(overview: &DepartmentAuthorityOverview, kind: &str) -> bool {
+    overview.can_appoint_kinds.iter().any(|held| held == kind)
+}
+
+pub fn authority_can_publish(overview: &DepartmentAuthorityOverview, department_id: &str) -> bool {
+    overview
+        .can_publish_department_ids
+        .iter()
+        .any(|held| held == department_id)
+}
+
+pub fn authority_seat_rows(overview: &DepartmentAuthorityOverview) -> Vec<AuthoritySeat> {
+    let mut seats = overview.seats.clone();
+    for department in &overview.departments {
+        if !seats
+            .iter()
+            .any(|seat| seat.kind == "head" && seat.scope_id == department.id)
+        {
+            seats.push(AuthoritySeat {
+                kind: "head".to_owned(),
+                scope_id: department.id.clone(),
+                version: 0,
+                person_id: None,
+                position_id: None,
+                person_name: None,
+                position_title: None,
+                department_name: Some(department.display_name.clone()),
+            });
+        }
+    }
+    seats
+}
+
+pub fn authority_policy_for<'a>(
+    overview: &'a DepartmentAuthorityOverview,
+    department_id: &str,
+) -> Option<&'a AuthorityPolicy> {
+    overview
+        .policies
+        .iter()
+        .find(|policy| policy.department_id == department_id)
+}
+
+pub fn authority_selector_name(
+    selector: &AuthoritySelector,
+    people: &[AuthorityRosterPerson],
+    positions: &[AuthorityRosterPosition],
+) -> String {
+    match selector {
+        AuthoritySelector::Person { person_id } => people
+            .iter()
+            .find(|person| &person.person_id == person_id)
+            .map(|person| person.legal_name.clone())
+            .unwrap_or_else(|| person_id.clone()),
+        AuthoritySelector::Position { position_id } => positions
+            .iter()
+            .find(|position| &position.id == position_id)
+            .map(|position| position.title.clone())
+            .unwrap_or_else(|| position_id.clone()),
+    }
+}
+
+pub fn authority_history_line(item: &AuthorityHistory) -> String {
+    let who = if item.provenance == "legacy" {
+        "Imported legacy record".to_owned()
+    } else {
+        format!("Appointed by {}", item.appointed_by.as_deref().unwrap_or_default())
+    };
+    format!(
+        "{} · v{} · {} · {}",
+        authority_seat_label(&item.kind),
+        item.version,
+        who,
+        item.reason
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvaluationEvidence {
     pub id: String,
@@ -2660,6 +3202,8 @@ pub struct LifecycleTask {
     pub title: String,
     pub status: String,
     pub version: i64,
+    pub assignee_id: Option<String>,
+    pub due_date: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2727,6 +3271,52 @@ pub struct LifecycleTaskDone {
     pub status: String,
     pub version: i64,
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifecycleTaskPlan {
+    pub id: String,
+    pub expected_version: i64,
+    pub assignee_id: Option<String>,
+    pub due_date: Option<String>,
+    pub responsibility: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalPayPrepare {
+    pub task_id: String,
+    pub expected_version: i64,
+    pub pay_group_id: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub pay_date: String,
+    pub currency: String,
+    pub country_pack_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalPayPrepared {
+    pub id: String,
+    pub task_id: String,
+    pub run_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementLevelAssign {
+    pub engagement_id: String,
+    pub level_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementLevelAssigned {
+    pub id: String,
+    pub operation: String,
+    pub version: i64,
 }
 
 pub const LIFECYCLE_KINDS: [&str; 4] = ["onboarding", "transfer", "offboarding", "suspend"];
@@ -4613,6 +5203,149 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn get_run_liabilities<'a>(&'a self, _run_id: &'a str) -> Fut<'a, RunLiabilities> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll liabilities are unavailable".into(),
+            ))
+        })
+    }
+    fn remit_run_liability<'a>(
+        &'a self,
+        _req: &'a RunRemit,
+        _key: &'a str,
+    ) -> Fut<'a, RunRemitted> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll remittance is unavailable".into(),
+            ))
+        })
+    }
+    fn get_run_other_liabilities<'a>(
+        &'a self,
+        _run_id: &'a str,
+    ) -> Fut<'a, OtherLiabilities> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll other liabilities are unavailable".into(),
+            ))
+        })
+    }
+    fn remit_run_other<'a>(
+        &'a self,
+        _req: &'a OtherRemit,
+        _key: &'a str,
+    ) -> Fut<'a, OtherRemitted> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll other remittance is unavailable".into(),
+            ))
+        })
+    }
+    fn import_run_other_bank<'a>(
+        &'a self,
+        _req: &'a OtherBankImport,
+        _key: &'a str,
+    ) -> Fut<'a, OtherBankImported> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll bank evidence is unavailable".into(),
+            ))
+        })
+    }
+    fn ignore_run_other_bank<'a>(
+        &'a self,
+        _req: &'a OtherBankIgnore,
+        _key: &'a str,
+    ) -> Fut<'a, OtherBankIgnored> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll bank evidence ignore is unavailable".into(),
+            ))
+        })
+    }
+    fn get_run_final_pay<'a>(
+        &'a self,
+        _run_id: &'a str,
+    ) -> Fut<'a, Option<FinalPayView>> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "final-pay cancellation is unavailable".into(),
+            ))
+        })
+    }
+    fn cancel_run_final_pay<'a>(
+        &'a self,
+        _req: &'a FinalPayCancel,
+        _key: &'a str,
+    ) -> Fut<'a, FinalPayCancelled> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "final-pay cancellation is unavailable".into(),
+            ))
+        })
+    }
+    fn preview_run_accounting<'a>(
+        &'a self,
+        _req: &'a AccountingPost,
+        _key: &'a str,
+    ) -> Fut<'a, AccountingPreview> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll accounting preview is unavailable".into(),
+            ))
+        })
+    }
+    fn post_run_accounting<'a>(
+        &'a self,
+        _req: &'a AccountingPost,
+        _key: &'a str,
+    ) -> Fut<'a, RunPosted> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll accounting post is unavailable".into(),
+            ))
+        })
+    }
+    fn create_run_adjustment<'a>(
+        &'a self,
+        _req: &'a AdjustmentCreate,
+        _key: &'a str,
+    ) -> Fut<'a, AdjustmentCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll adjustment is unavailable".into(),
+            ))
+        })
+    }
+    fn edit_run_adjustment<'a>(
+        &'a self,
+        _req: &'a AdjustmentEdit,
+        _key: &'a str,
+    ) -> Fut<'a, AdjustmentCreated> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll adjustment edit is unavailable".into(),
+            ))
+        })
+    }
+    fn get_run_adjustment_inputs<'a>(
+        &'a self,
+        _run_id: &'a str,
+    ) -> Fut<'a, AdjustmentInputs> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll adjustment inputs are unavailable".into(),
+            ))
+        })
+    }
+    fn get_run_flow<'a>(&'a self, _run_id: &'a str) -> Fut<'a, Option<RunFlow>> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "payroll run flow is unavailable".into(),
+            ))
+        })
+    }
     fn create_benefit_election<'a>(
         &'a self,
         _req: &'a BenefitElectionCreate,
@@ -4697,6 +5430,13 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "organization draft review is unavailable".into(),
+            ))
+        })
+    }
+    fn get_department_authority<'a>(&'a self) -> Fut<'a, Option<DepartmentAuthorityData>> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "department authority is unavailable".into(),
             ))
         })
     }
@@ -5144,6 +5884,39 @@ pub trait PeoplePort: Send + Sync {
         Box::pin(async {
             Err(PeopleError::Unavailable(
                 "lifecycle task completion is unavailable".into(),
+            ))
+        })
+    }
+    fn plan_lifecycle_task<'a>(
+        &'a self,
+        _req: &'a LifecycleTaskPlan,
+        _key: &'a str,
+    ) -> Fut<'a, LifecycleTaskDone> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "lifecycle task assignment is unavailable".into(),
+            ))
+        })
+    }
+    fn prepare_final_pay<'a>(
+        &'a self,
+        _req: &'a FinalPayPrepare,
+        _key: &'a str,
+    ) -> Fut<'a, FinalPayPrepared> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "final pay preparation is unavailable".into(),
+            ))
+        })
+    }
+    fn assign_engagement_level<'a>(
+        &'a self,
+        _req: &'a EngagementLevelAssign,
+        _key: &'a str,
+    ) -> Fut<'a, EngagementLevelAssigned> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "engagement level assignment is unavailable".into(),
             ))
         })
     }
@@ -6715,10 +7488,25 @@ fn org_preview_of(data: &Value, expected_version: i64) -> Option<OrgDraftPreview
     if preview.version != expected_version
         || preview.token.trim().is_empty()
         || preview.ready != preview.blockers.is_empty()
+        || (preview.ready && !preview.stale_sources.is_empty())
+        || preview
+            .stale_sources
+            .iter()
+            .any(|source| source.trim().is_empty())
     {
         return None;
     }
     Some(preview)
+}
+
+fn org_review_keys(key: &str) -> Option<(String, String)> {
+    let read = format!("{key}:read");
+    let preview = format!("{key}:preview");
+    if key_ok(&read) && key_ok(&preview) {
+        Some((read, preview))
+    } else {
+        None
+    }
 }
 
 fn org_move_placement_of(row: &Value) -> Option<OrgMovePlacement> {
@@ -7238,6 +8026,608 @@ fn correction_view_of(
         department_id,
         run_state: run.state,
         run_version: run.version,
+    })
+}
+
+fn context_key_ok(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn run_liabilities_of(data: &Value, run_id: &str) -> Option<RunLiabilities> {
+    if req_str(data, "runId")? != run_id {
+        return None;
+    }
+    let run_version = int_of(data, "runVersion")?;
+    let currency = req_str(data, "currency")?;
+    if run_version < 1 || !currency_ok(&currency) {
+        return None;
+    }
+    let raw = data.get("obligations")?.as_array()?;
+    if raw.is_empty() || raw.len() > 2 {
+        return None;
+    }
+    let mut obligations = Vec::with_capacity(raw.len());
+    for row in raw {
+        let kind = req_str(row, "kind")?;
+        if !REMIT_KINDS.contains(&kind.as_str())
+            || obligations.iter().any(|seen: &RunObligation| seen.kind == kind)
+        {
+            return None;
+        }
+        let accrued = minor_of(row, "accruedMinor")?;
+        let remitted = minor_of(row, "remittedMinor")?;
+        let outstanding = minor_of(row, "outstandingMinor")?;
+        if accrued < 0 || remitted < 0 || outstanding < 0 || outstanding != accrued - remitted {
+            return None;
+        }
+        obligations.push(RunObligation {
+            kind,
+            account_id: opt_id_of(row, "accountId")?,
+            accrued_minor: accrued,
+            remitted_minor: remitted,
+            outstanding_minor: outstanding,
+        });
+    }
+    Some(RunLiabilities {
+        run_id: run_id.to_owned(),
+        run_version,
+        currency,
+        obligations,
+    })
+}
+
+fn other_liabilities_of(data: &Value, run_id: &str, company: Option<&str>) -> Option<OtherLiabilities> {
+    let company_id = req_str(data, "companyId")?;
+    if company_id.trim().is_empty() || company.is_some_and(|want| want != company_id) {
+        return None;
+    }
+    if req_str(data, "runId")? != run_id {
+        return None;
+    }
+    let run_version = int_of(data, "runVersion")?;
+    let currency = req_str(data, "currency")?;
+    let schema_available = bool_of(data, "schemaAvailable")?;
+    let can_remit = bool_of(data, "canRemit")?;
+    let can_import = bool_of(data, "canImportBankEvidence")?;
+    let unavailable_reason = opt_text_of(data, "unavailableReason")?;
+    let context_key = opt_id_of(data, "contextKey")?;
+    if run_version < 1
+        || !currency_ok(&currency)
+        || !matches!(unavailable_reason.as_deref(), None | Some("schema-required"))
+        || context_key.as_deref().is_some_and(|key| !context_key_ok(key))
+    {
+        return None;
+    }
+    if (can_remit || can_import) && (!schema_available || unavailable_reason.is_some() || context_key.is_none()) {
+        return None;
+    }
+    let raw_obligations = data.get("obligations")?.as_array()?;
+    if raw_obligations.len() > 100 {
+        return None;
+    }
+    let mut obligations = Vec::with_capacity(raw_obligations.len());
+    for row in raw_obligations {
+        let kind = req_str(row, "kind")?;
+        let account_id = id_of(row).unwrap_or_else(|| req_str(row, "accountId").unwrap_or_default());
+        let accrued = minor_of(row, "accruedMinor")?;
+        let remitted = minor_of(row, "remittedMinor")?;
+        let outstanding = minor_of(row, "outstandingMinor")?;
+        if !OTHER_KINDS.contains(&kind.as_str())
+            || account_id.trim().is_empty()
+            || accrued < 0
+            || remitted < 0
+            || outstanding < 0
+            || obligations
+                .iter()
+                .any(|seen: &OtherObligation| seen.kind == kind && seen.account_id == account_id)
+        {
+            return None;
+        }
+        obligations.push(OtherObligation {
+            kind,
+            account_id,
+            account_code: req_str(row, "accountCode")?,
+            account_name: req_str(row, "accountName")?,
+            accrued_minor: accrued,
+            remitted_minor: remitted,
+            outstanding_minor: outstanding,
+        });
+    }
+    let raw_accounts = data.get("bankAccounts")?.as_array()?;
+    if raw_accounts.len() > 100 {
+        return None;
+    }
+    let mut bank_accounts = Vec::with_capacity(raw_accounts.len());
+    for row in raw_accounts {
+        let id = id_of(row)?;
+        let account_currency = req_str(row, "currency")?;
+        if account_currency != currency
+            || bank_accounts.iter().any(|seen: &OtherBankAccount| seen.id == id)
+        {
+            return None;
+        }
+        bank_accounts.push(OtherBankAccount {
+            id,
+            code: req_str(row, "code")?,
+            name: req_str(row, "name")?,
+            currency: account_currency,
+        });
+    }
+    let raw_evidence = data.get("bankEvidence")?.as_array()?;
+    if raw_evidence.len() > 500 {
+        return None;
+    }
+    let mut bank_evidence = Vec::with_capacity(raw_evidence.len());
+    for row in raw_evidence {
+        let kind = req_str(row, "kind")?;
+        let version = int_of(row, "version")?;
+        let amount = int_of(row, "amountMinor")?;
+        let transaction_date = req_str(row, "transactionDate")?;
+        let evidence_currency = req_str(row, "currency")?;
+        if !OTHER_KINDS.contains(&kind.as_str())
+            || version < 1
+            || amount >= 0
+            || !valid_date(&transaction_date)
+            || evidence_currency != currency
+        {
+            return None;
+        }
+        bank_evidence.push(OtherEvidence {
+            id: id_of(row)?,
+            version,
+            kind,
+            liability_account_id: req_str(row, "liabilityAccountId")?,
+            bank_account_id: req_str(row, "bankAccountId")?,
+            transaction_date,
+            reference: req_str(row, "reference")?,
+            amount_minor: amount,
+            currency: evidence_currency,
+            match_status: req_str(row, "matchStatus")?,
+            can_remit: bool_of(row, "canRemit")?,
+            can_ignore: match row.get("canIgnore") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(value.as_bool()?),
+            },
+        });
+    }
+    Some(OtherLiabilities {
+        company_id,
+        run_id: run_id.to_owned(),
+        run_version,
+        currency,
+        schema_available,
+        context_key,
+        can_remit,
+        can_import_bank_evidence: can_import,
+        obligations,
+        bank_accounts,
+        bank_evidence,
+        unavailable_reason,
+    })
+}
+
+fn final_pay_view_of(data: &Value, run_id: &str) -> Option<FinalPayView> {
+    let view = FinalPayView {
+        company_id: req_str(data, "companyId")?,
+        preparation_id: req_str(data, "preparationId")?,
+        run_id: req_str(data, "runId")?,
+        task_id: req_str(data, "taskId")?,
+        case_id: req_str(data, "caseId")?,
+        version: int_of(data, "version")?,
+        run_version: int_of(data, "runVersion")?,
+        task_version: int_of(data, "taskVersion")?,
+        case_version: int_of(data, "caseVersion")?,
+        status: req_str(data, "status")?,
+        run_status: req_str(data, "runStatus")?,
+        schema_available: bool_of(data, "schemaAvailable")?,
+        can_cancel: bool_of(data, "canCancel")?,
+        unavailable_reason: opt_text_of(data, "unavailableReason")?,
+    };
+    if view.run_id != run_id
+        || view.company_id.trim().is_empty()
+        || view.preparation_id.trim().is_empty()
+        || view.task_id.trim().is_empty()
+        || view.case_id.trim().is_empty()
+        || view.version < 1
+        || view.run_version < 1
+        || view.task_version < 1
+        || view.case_version < 1
+        || view.status.trim().is_empty()
+        || view.run_status.trim().is_empty()
+        || !matches!(
+            view.unavailable_reason.as_deref(),
+            None | Some("schema-required" | "parent-active" | "already-cancelled" | "run-reviewed" | "source-unavailable")
+        )
+    {
+        return None;
+    }
+    Some(view)
+}
+
+fn accounting_preview_of(data: &Value, req: &AccountingPost) -> Option<AccountingPreview> {
+    if req_str(data, "runId")? != req.run_id || int_of(data, "runVersion")? != req.expected_version {
+        return None;
+    }
+    let raw_lines = data.get("lines")?.as_array()?;
+    if raw_lines.len() > 500 {
+        return None;
+    }
+    let mut lines = Vec::with_capacity(raw_lines.len());
+    for row in raw_lines {
+        let account_id = req_str(row, "accountId")?;
+        if account_id.trim().is_empty() {
+            return None;
+        }
+        lines.push(AccountingLine {
+            account_id,
+            description: req_str(row, "description")?,
+            debit: req_str(row, "debit")?,
+            credit: req_str(row, "credit")?,
+        });
+    }
+    let totals = data.get("totals")?;
+    let debit_minor = minor_of(totals, "debitMinor")?;
+    let credit_minor = minor_of(totals, "creditMinor")?;
+    if debit_minor < 0 || credit_minor < 0 {
+        return None;
+    }
+    let mut categories = Vec::new();
+    match data.get("categories") {
+        None | Some(Value::Null) => {}
+        Some(map) => {
+            for (key, value) in map.as_object()? {
+                categories.push((key.clone(), value.as_i64()?));
+            }
+        }
+    }
+    categories.sort();
+    Some(AccountingPreview {
+        run_id: req.run_id.clone(),
+        run_version: req.expected_version,
+        period_id: opt_id_of(data, "periodId")?,
+        lines,
+        debit_minor,
+        credit_minor,
+        categories,
+    })
+}
+
+fn adjustment_inputs_of(data: &Value, run_id: &str) -> Option<AdjustmentInputs> {
+    let raw_run = data.get("run")?;
+    let run = run_detail_of(raw_run)?;
+    if run.id != run_id {
+        return None;
+    }
+    let country_pack_id = match opt_text_of(raw_run, "country_pack_id")? {
+        Some(value) if value.trim().is_empty() => return None,
+        other => other,
+    };
+    let raw_items = data.get("items")?.as_array()?;
+    if raw_items.len() > 1000 {
+        return None;
+    }
+    let mut items = Vec::with_capacity(raw_items.len());
+    for row in raw_items {
+        let id = id_of(row)?;
+        if id.trim().is_empty() || items.iter().any(|seen: &RunItemRef| seen.id == id) {
+            return None;
+        }
+        let label = req_str(row, "legal_name").unwrap_or_default();
+        items.push(RunItemRef {
+            label: if label.trim().is_empty() { id.clone() } else { label },
+            id,
+        });
+    }
+    let source = if raw_items.len() == 1 {
+        match adjustment_source_of(&raw_items[0], run_id) {
+            Some(found) => found,
+            None => return None,
+        }
+    } else {
+        None
+    };
+    Some(AdjustmentInputs {
+        run_id: run_id.to_owned(),
+        country_pack_id,
+        items,
+        source,
+    })
+}
+
+fn adjustment_source_of(item: &Value, run_id: &str) -> Option<Option<AdjustmentSource>> {
+    let snapshot = match item.get("input_snapshot_json") {
+        None => return Some(None),
+        Some(Value::String(text)) => {
+            let parsed: Value = serde_json::from_str(text).ok()?;
+            if !parsed.is_object() {
+                return None;
+            }
+            parsed
+        }
+        Some(other @ Value::Object(_)) => other.clone(),
+        Some(_) => return None,
+    };
+    let adjustment = match snapshot.get("adjustment") {
+        None => return Some(None),
+        Some(value @ Value::Object(_)) => value,
+        Some(_) => return None,
+    };
+    if req_str(adjustment, "runId").as_deref() != Some(run_id) {
+        return None;
+    }
+    let values = adjustment.get("values")?;
+    if !values.is_object() {
+        return None;
+    }
+    let minor_of = |key: &str| -> Option<i64> {
+        let value = values.get(key)?.as_i64()?;
+        if value < 0 { None } else { Some(value) }
+    };
+    let raw_ids = values.get("timeEntryIds")?.as_array()?;
+    if raw_ids.len() > 20 {
+        return None;
+    }
+    let mut time_entry_ids = Vec::with_capacity(raw_ids.len());
+    for raw in raw_ids {
+        let id = raw.as_str()?.trim().to_owned();
+        if id.is_empty() || time_entry_ids.iter().any(|seen: &String| seen == &id) {
+            return None;
+        }
+        time_entry_ids.push(id);
+    }
+    let source_revision = adjustment.get("sourceRevision")?.as_i64()?;
+    if source_revision < 1 {
+        return None;
+    }
+    Some(Some(AdjustmentSource {
+        taxable_arrears_minor: minor_of("taxableArrearsMinor")?,
+        non_taxable_arrears_minor: minor_of("nonTaxableArrearsMinor")?,
+        social_security_wage_minor: minor_of("socialSecurityWageMinor")?,
+        time_entry_ids,
+        reason: req_str(values, "reason")?,
+        evidence_ref: req_str(values, "evidenceRef")?,
+        source_ref: req_str(adjustment, "sourceRef")?,
+        source_revision,
+    }))
+}
+
+fn authority_rows_of<'a>(
+    parent: &'a Value,
+    key: &str,
+) -> Option<Vec<&'a Value>> {
+    let rows = parent.get(key)?.as_array()?;
+    if rows.len() > 1000 {
+        return None;
+    }
+    Some(rows.iter().collect())
+}
+
+fn authority_texts_of(parent: &Value, key: &str) -> Option<Vec<String>> {
+    let rows = parent.get(key)?.as_array()?;
+    if rows.len() > 1000 {
+        return None;
+    }
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        let value = row.as_str()?.trim().to_owned();
+        if value.is_empty() || values.iter().any(|seen: &String| seen == &value) {
+            return None;
+        }
+        values.push(value);
+    }
+    Some(values)
+}
+
+fn department_authority_of(data: &Value) -> Option<Option<DepartmentAuthorityData>> {
+    let overview = data.clone();
+    let mut seats = Vec::new();
+    for row in authority_rows_of(&overview, "seats")? {
+        let kind = word_of(row, "kind")?;
+        let scope_id = word_of(row, "scope_id")?;
+        let version = int_of(row, "version")?;
+        if version < 0 {
+            return None;
+        }
+        seats.push(AuthoritySeat {
+            kind,
+            scope_id,
+            version,
+            person_id: opt_id_of(row, "person_id")?,
+            position_id: opt_id_of(row, "position_id")?,
+            person_name: opt_text_of(row, "person_name")?,
+            position_title: opt_text_of(row, "position_title")?,
+            department_name: opt_text_of(row, "department_name")?,
+        });
+    }
+    let mut history = Vec::new();
+    for row in authority_rows_of(&overview, "history")? {
+        let version = int_of(row, "version")?;
+        if version < 1 {
+            return None;
+        }
+        history.push(AuthorityHistory {
+            id: word_of(row, "id")?,
+            kind: word_of(row, "kind")?,
+            scope_id: word_of(row, "scope_id")?,
+            reason: req_str(row, "reason")?,
+            provenance: req_str(row, "provenance")?,
+            appointed_by: opt_id_of(row, "appointed_by")?,
+            created_at: stamp_of(row, "created_at")?,
+            version,
+        });
+    }
+    let mut policies = Vec::new();
+    for row in authority_rows_of(&overview, "policies")? {
+        let version = int_of(row, "version")?;
+        if version < 1 {
+            return None;
+        }
+        let raw_steps = match row.get("steps_json") {
+            Some(Value::Array(rows)) => rows.clone(),
+            Some(Value::String(text)) => {
+                let parsed: Value = serde_json::from_str(text).ok()?;
+                parsed.as_array()?.clone()
+            }
+            _ => return None,
+        };
+        if raw_steps.len() > 1000 {
+            return None;
+        }
+        let mut steps = Vec::new();
+        for step in &raw_steps {
+            let selector = match req_str(step, "kind").as_deref() {
+                Some("person") => AuthoritySelector::Person {
+                    person_id: word_of(step, "personId")?,
+                },
+                Some("position") => AuthoritySelector::Position {
+                    position_id: word_of(step, "positionId")?,
+                },
+                _ => return None,
+            };
+            steps.push(selector);
+        }
+        policies.push(AuthorityPolicy {
+            department_id: word_of(row, "department_id")?,
+            version,
+            steps,
+        });
+    }
+    let mut departments = Vec::new();
+    for row in authority_rows_of(&overview, "departments")? {
+        departments.push(AuthorityDepartment {
+            id: word_of(row, "id")?,
+            display_name: word_of(row, "display_name")?,
+        });
+    }
+    let people: Vec<AuthorityRosterPerson> = Vec::new();
+    let positions: Vec<AuthorityRosterPosition> = Vec::new();
+    Some(Some(DepartmentAuthorityData {
+        overview: DepartmentAuthorityOverview {
+            seats,
+            history,
+            policies,
+            departments,
+            can_appoint_kinds: authority_texts_of(&overview, "canAppointKinds")?,
+            can_publish_department_ids: authority_texts_of(
+                &overview,
+                "canPublishDepartmentIds",
+            )?,
+        },
+        people,
+        positions,
+    }))
+}
+
+fn flow_text_ok(value: &str, max: usize) -> bool {
+    value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn run_flow_step_of(row: &Value) -> Option<RunFlowStep> {
+    let key = req_str(row, "key")?;
+    let action = req_str(row, "action")?;
+    let role = req_str(row, "role")?;
+    let team_name = req_str(row, "teamName")?;
+    let status = req_str(row, "status")?;
+    if !flow_text_ok(&key, 180)
+        || !flow_text_ok(&action, 300)
+        || !flow_text_ok(&role, 180)
+        || !flow_text_ok(&team_name, 180)
+        || !matches!(status.as_str(), "current" | "upcoming" | "recorded")
+    {
+        return None;
+    }
+    let (primary_user_id, primary_name) = match row.get("primary") {
+        None | Some(Value::Null) => (None, None),
+        Some(primary) => {
+            let user_id = req_str(primary, "userId")?;
+            if user_id.trim().is_empty() || !flow_text_ok(&user_id, 180) {
+                return None;
+            }
+            let name = opt_text_of(primary, "name")?;
+            (Some(user_id), name.filter(|value| !value.trim().is_empty()))
+        }
+    };
+    let blocker = opt_text_of(row, "blocker")?;
+    if blocker.as_deref().is_some_and(|value| !flow_text_ok(value, 500)) {
+        return None;
+    }
+    Some(RunFlowStep {
+        key,
+        action,
+        role,
+        team_name,
+        primary_user_id,
+        primary_name,
+        status,
+        blocker,
+    })
+}
+
+fn run_flow_of(data: &Value, run_id: &str) -> Option<RunFlow> {
+    if req_str(data, "kind")? != "payroll" || req_str(data, "recordId")? != run_id {
+        return None;
+    }
+    let record_version = int_of(data, "recordVersion")?;
+    let state = req_str(data, "state")?;
+    if record_version < 0 || !flow_text_ok(&state, 80) {
+        return None;
+    }
+    let current = match data.get("current") {
+        None | Some(Value::Null) => None,
+        Some(row) => Some(run_flow_step_of(row)?),
+    };
+    if current.as_ref().is_some_and(|step| step.status != "current") {
+        return None;
+    }
+    let next = match data.get("next") {
+        None | Some(Value::Null) => None,
+        Some(row) => Some(run_flow_step_of(row)?),
+    };
+    if next.as_ref().is_some_and(|step| step.status == "current") {
+        return None;
+    }
+    let raw_history = data.get("history")?.as_array()?;
+    if raw_history.len() > 100 {
+        return None;
+    }
+    let mut history = Vec::with_capacity(raw_history.len());
+    for row in raw_history {
+        let action = req_str(row, "action")?;
+        if !flow_text_ok(&action, 180) {
+            return None;
+        }
+        let at = match row.get("at") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_i64()?),
+        };
+        if at.is_some_and(|value| value < 0) {
+            return None;
+        }
+        history.push(RunFlowHistory {
+            action,
+            actor_name: opt_text_of(row, "actorName")?,
+            at,
+            reason: opt_text_of(row, "reason")?,
+            step: opt_text_of(row, "step")?,
+        });
+    }
+    let blocker = opt_text_of(data, "blocker")?;
+    if blocker.as_deref().is_some_and(|value| !flow_text_ok(value, 500)) {
+        return None;
+    }
+    Some(RunFlow {
+        record_id: run_id.to_owned(),
+        record_version,
+        state,
+        can_act: bool_of(data, "canAct")?,
+        can_manage: bool_of(data, "canManage")?,
+        blocker,
+        current,
+        next,
+        history,
     })
 }
 
@@ -7802,25 +9192,121 @@ fn leave_adjustment_create_value(req: &LeaveAdjustmentCreate) -> Value {
     })
 }
 
+fn leave_evidence_ok(evidence: &Value) -> bool {
+    let Some(object) = evidence.as_object() else {
+        return false;
+    };
+    if let Some(required) = object.get("required")
+        && !required.is_boolean()
+    {
+        return false;
+    }
+    if let Some(minimum_units) = object.get("minimumUnits")
+        && !minimum_units.is_null()
+        && !minimum_units
+            .as_f64()
+            .is_some_and(|value| value.is_finite() && value > 0.0)
+    {
+        return false;
+    }
+    if let Some(purpose) = object.get("purposeKey")
+        && !purpose.is_null()
+        && !purpose
+            .as_str()
+            .is_some_and(|value| LEAVE_EVIDENCE_PURPOSES.contains(&value))
+    {
+        return false;
+    }
+    if let Some(count) = object.get("minimumCount")
+        && !count.as_i64().is_some_and(|value| (0..=100).contains(&value))
+    {
+        return false;
+    }
+    if let Some(due_stage) = object.get("dueStage")
+        && !due_stage
+            .as_str()
+            .is_some_and(|value| LEAVE_EVIDENCE_DUE_STAGES.contains(&value))
+    {
+        return false;
+    }
+    if let Some(grace_days) = object.get("graceDays")
+        && !grace_days.as_i64().is_some_and(|value| (0..=365).contains(&value))
+    {
+        return false;
+    }
+    if let Some(privacy) = object.get("privacy")
+        && privacy.as_str() != Some("requester_approvers_hr")
+    {
+        return false;
+    }
+    if let Some(note) = object.get("note")
+        && !note.is_string()
+    {
+        return false;
+    }
+    true
+}
+
 fn leave_preview_of(data: &Value, want: &LeavePreviewRequest) -> Option<LeavePreview> {
     let units = num_of(data, "units")?;
     if !units.is_finite() || units <= 0.0 || units > 366.0 {
         return None;
     }
+    let single_day = want.start_date == want.end_date;
+    let single_segment = if single_day {
+        if want.start_segment != "full"
+            && want.end_segment != "full"
+            && want.start_segment != want.end_segment
+        {
+            return None;
+        }
+        if want.start_segment != "full" {
+            want.start_segment.as_str()
+        } else {
+            want.end_segment.as_str()
+        }
+    } else {
+        "full"
+    };
     let day_rows = data.get("days")?.as_array()?;
     if day_rows.is_empty() || day_rows.len() > 366 {
         return None;
     }
     let mut days = Vec::new();
     let mut total = 0.0;
+    let mut previous: Option<String> = None;
     for row in day_rows {
         let date = req_str(row, "date")?;
         let segment = req_str(row, "segment")?;
         let day_units = num_of(row, "units")?;
-        if !valid_date(&date) || !segment_ok(&segment) || day_units <= 0.0 {
+        if !valid_date(&date)
+            || date.as_str() < want.start_date.as_str()
+            || date.as_str() > want.end_date.as_str()
+            || previous
+                .as_deref()
+                .is_some_and(|seen| date.as_str() <= seen)
+            || !segment_ok(&segment)
+        {
+            return None;
+        }
+        let expected = if single_day {
+            single_segment
+        } else if date == want.start_date {
+            want.start_segment.as_str()
+        } else if date == want.end_date {
+            want.end_segment.as_str()
+        } else {
+            "full"
+        };
+        let expected_units = if expected == "full" { 1.0 } else { 0.5 };
+        if segment != expected
+            || !day_units.is_finite()
+            || (day_units - expected_units).abs() > 0.001
+        {
             return None;
         }
         total += day_units;
+        previous = Some(date.clone());
         days.push(LeaveDay {
             date,
             segment,
@@ -7838,23 +9324,44 @@ fn leave_preview_of(data: &Value, want: &LeavePreviewRequest) -> Option<LeavePre
     }
     let policy = data.get("policy")?;
     let evidence = data.get("evidence")?.clone();
-    if !evidence.is_object() {
+    if !leave_evidence_ok(&evidence) {
         return None;
     }
+    let evidence_required = data.get("evidenceRequired")?.as_bool()?;
+    if evidence.get("required").and_then(Value::as_bool) != Some(evidence_required) {
+        return None;
+    }
+    let evidence_due_stage = evidence.get("dueStage")?.as_str()?.to_owned();
     let mut accounts = Vec::new();
     for row in data.get("accounts")?.as_array()? {
-        accounts.push(LeaveAccount {
+        let account = LeaveAccount {
             year: row.get("year")?.as_i64()?,
             units: num_of(row, "units")?,
             available: num_of(row, "available")?,
             reserved: num_of(row, "reserved")?,
             used: num_of(row, "used")?,
             accrued: num_of(row, "accrued")?,
-        });
+        };
+        if ![account.units, account.available, account.reserved, account.used, account.accrued]
+            .iter()
+            .all(|value| value.is_finite())
+            || accounts.iter().any(|seen: &LeaveAccount| seen.year == account.year)
+        {
+            return None;
+        }
+        accounts.push(account);
     }
     let mut blockers = Vec::new();
     for item in data.get("blockers")?.as_array()? {
-        blockers.push(item.as_str()?.to_owned());
+        let blocker = item.as_str()?;
+        if blocker.trim().is_empty() {
+            return None;
+        }
+        blockers.push(blocker.to_owned());
+    }
+    let can_submit = data.get("canSubmit")?.as_bool()?;
+    if can_submit != blockers.is_empty() {
+        return None;
     }
     let mut approvers = Vec::new();
     for row in data.get("approverRoute")?.as_array()? {
@@ -7863,20 +9370,33 @@ fn leave_preview_of(data: &Value, want: &LeavePreviewRequest) -> Option<LeavePre
             name: req_str(row, "name")?,
         });
     }
+    let balance_before = opt_num(data, "balanceBefore")?;
+    let balance_after = opt_num(data, "balanceAfter")?;
+    if balance_before.is_some_and(|value| !value.is_finite())
+        || balance_after.is_some_and(|value| !value.is_finite())
+    {
+        return None;
+    }
+    let tracked = kind.get("tracked")?.as_bool()?;
+    if tracked {
+        let before = balance_before?;
+        let after = balance_after?;
+        if (after - (before - units)).abs() > 0.001 {
+            return None;
+        }
+    } else if balance_after.is_some() {
+        return None;
+    }
     Some(LeavePreview {
         units,
         days,
         accounts,
-        balance_before: opt_num(data, "balanceBefore")?,
-        balance_after: opt_num(data, "balanceAfter")?,
-        can_submit: data.get("canSubmit")?.as_bool()?,
+        balance_before,
+        balance_after,
+        can_submit,
         blockers,
-        evidence_required: data.get("evidenceRequired")?.as_bool()?,
-        evidence_due_stage: evidence
-            .get("dueStage")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
+        evidence_required,
+        evidence_due_stage,
         evidence_note: req_str(data, "evidenceNote").unwrap_or_default(),
         evidence,
         policy_id: id_of(policy)?,
@@ -7884,7 +9404,7 @@ fn leave_preview_of(data: &Value, want: &LeavePreviewRequest) -> Option<LeavePre
         policy_version: policy.get("version")?.as_i64()?,
         leave_type_id,
         leave_type_name: req_str(kind, "name")?,
-        tracked: kind.get("tracked")?.as_bool()?,
+        tracked,
         approvers,
     })
 }
@@ -7954,7 +9474,14 @@ fn leave_detail_of(data: &Value, want_id: &str) -> Option<LeaveDetail> {
         return None;
     }
     let handover_note = opt_text_of(data, "handover_note")?.unwrap_or_default();
-    if handover_note.encode_utf16().count() > 2048 {
+    if handover_note.chars().count() > 2048 {
+        return None;
+    }
+    let cancellation_state = opt_text_of(data, "cancellation_state")?;
+    if cancellation_state
+        .as_deref()
+        .is_some_and(|value| value.trim().is_empty())
+    {
         return None;
     }
     let mut permitted_actions = Vec::new();
@@ -7988,7 +9515,7 @@ fn leave_detail_of(data: &Value, want_id: &str) -> Option<LeaveDetail> {
         units,
         days,
         state,
-        cancellation_state: opt_text_of(data, "cancellation_state")?,
+        cancellation_state,
         decision_note: opt_text_of(data, "decision_note")?,
         leave_type_id,
         handover_note,
@@ -10033,6 +11560,208 @@ fn check_correction_decision(req: &RunCorrectionDecision) -> Result<(), PeopleEr
     Ok(())
 }
 
+fn trimmed_len_ok(value: &str, min: usize, max: usize) -> bool {
+    let count = value.trim().chars().count();
+    (min..=max).contains(&count)
+}
+
+fn accounting_body(req: &AccountingPost) -> Value {
+    let mut body = serde_json::json!({ "expectedVersion": req.expected_version });
+    let fields: [(&str, &Option<String>); 16] = [
+        ("chartId", &req.chart_id),
+        ("periodId", &req.period_id),
+        ("entryDate", &req.entry_date),
+        ("accountMappingId", &req.account_mapping_id),
+        ("expenseAccountId", &req.expense_account_id),
+        ("netPayableAccountId", &req.net_payable_account_id),
+        ("taxPayableAccountId", &req.tax_payable_account_id),
+        ("employerContributionAccountId", &req.employer_contribution_account_id),
+        ("employerExpenseAccountId", &req.employer_expense_account_id),
+        ("socialSecurityPayableAccountId", &req.social_security_payable_account_id),
+        ("advanceReceivableAccountId", &req.advance_receivable_account_id),
+        ("benefitPayableAccountId", &req.benefit_payable_account_id),
+        ("otherDeductionPayableAccountId", &req.other_deduction_payable_account_id),
+        ("serviceChargeExpenseAccountId", &req.service_charge_expense_account_id),
+        ("overtimeExpenseAccountId", &req.overtime_expense_account_id),
+        ("bonusExpenseAccountId", &req.bonus_expense_account_id),
+    ];
+    for (name, value) in fields {
+        if let Some(value) = value {
+            body[name] = Value::String(value.clone());
+        }
+    }
+    body
+}
+
+fn check_run_remit(req: &RunRemit) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if !REMIT_KINDS.contains(&req.kind.as_str()) {
+        return Err(PeopleError::Invalid("Choose a statutory liability kind.".into()));
+    }
+    if req.amount_minor < 1 || req.expected_run_version < 1 || req.bank_version < 1 {
+        return Err(PeopleError::Invalid("Reload the current liability before remitting.".into()));
+    }
+    if req.bank_account_id.trim().is_empty()
+        || req.bank_transaction_id.trim().is_empty()
+        || !trimmed_len_ok(&req.bank_reference, 1, 160)
+    {
+        return Err(PeopleError::Invalid("Enter the bank remittance evidence.".into()));
+    }
+    Ok(())
+}
+
+fn check_other_common(kind: &str, account: &str, version: i64, context: &str, reason: &str) -> Result<(), PeopleError> {
+    if !OTHER_KINDS.contains(&kind) {
+        return Err(PeopleError::Invalid("Choose a payroll liability kind.".into()));
+    }
+    if account.trim().is_empty() || account.chars().count() > 180 {
+        return Err(PeopleError::Invalid("Choose a liability account.".into()));
+    }
+    if version < 1 || !context_key_ok(context) {
+        return Err(PeopleError::Invalid("Reload the current payroll liability before submitting.".into()));
+    }
+    if !trimmed_len_ok(reason, 3, 3000) {
+        return Err(PeopleError::Invalid("Enter a reason between 3 and 3000 characters.".into()));
+    }
+    Ok(())
+}
+
+fn check_other_remit(req: &OtherRemit) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    check_other_common(&req.kind, &req.liability_account_id, req.expected_run_version, &req.context_key, &req.reason)?;
+    if req.amount_minor < 1
+        || req.bank_account_id.trim().is_empty()
+        || req.bank_transaction_id.trim().is_empty()
+        || req.bank_version < 1
+        || !trimmed_len_ok(&req.bank_reference, 1, 160)
+    {
+        return Err(PeopleError::Invalid("Choose current bank evidence for this liability account.".into()));
+    }
+    Ok(())
+}
+
+fn check_other_import(req: &OtherBankImport) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    check_other_common(&req.kind, &req.liability_account_id, req.expected_run_version, &req.context_key, &req.reason)?;
+    if req.bank_account.trim().is_empty()
+        || req.statement_number.trim().is_empty()
+        || !valid_date(&req.statement_date)
+        || req.opening.trim().is_empty()
+        || req.closing.trim().is_empty()
+        || !trimmed_len_ok(&req.source_hash, 8, usize::MAX)
+        || !trimmed_len_ok(&req.external_id, 1, 160)
+        || !valid_date(&req.transaction_date)
+        || req.amount.trim().is_empty()
+        || !currency_ok(&req.currency)
+    {
+        return Err(PeopleError::Invalid("Review the bank evidence before importing it.".into()));
+    }
+    if req.closing_fx_rate.as_deref().is_some_and(|value| value.trim().is_empty()) {
+        return Err(PeopleError::Invalid("Review the bank evidence before importing it.".into()));
+    }
+    Ok(())
+}
+
+fn check_other_ignore(req: &OtherBankIgnore) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    check_other_common(&req.kind, &req.liability_account_id, req.expected_run_version, &req.context_key, &req.reason)?;
+    if req.bank_transaction_id.trim().is_empty() || req.bank_version < 1 {
+        return Err(PeopleError::Invalid("Choose current unused bank evidence for this liability account.".into()));
+    }
+    Ok(())
+}
+
+fn check_final_pay_cancel(req: &FinalPayCancel) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if req.expected_version < 1
+        || req.expected_run_version < 1
+        || req.expected_task_version < 1
+        || req.expected_case_version < 1
+    {
+        return Err(PeopleError::Invalid("Reload the current final-pay source before closing it.".into()));
+    }
+    if !trimmed_len_ok(&req.reason, 8, 1000) {
+        return Err(PeopleError::Invalid("Enter a reason between 8 and 1000 characters.".into()));
+    }
+    Ok(())
+}
+
+fn check_accounting_post(req: &AccountingPost) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid("Reload the payroll run before posting it.".into()));
+    }
+    let ids = [
+        &req.chart_id, &req.period_id, &req.account_mapping_id, &req.expense_account_id,
+        &req.net_payable_account_id, &req.tax_payable_account_id,
+        &req.employer_contribution_account_id, &req.employer_expense_account_id,
+        &req.social_security_payable_account_id, &req.advance_receivable_account_id,
+        &req.benefit_payable_account_id, &req.other_deduction_payable_account_id,
+        &req.service_charge_expense_account_id, &req.overtime_expense_account_id,
+        &req.bonus_expense_account_id,
+    ];
+    if ids.iter().any(|value| value.as_deref().is_some_and(|id| id.trim().is_empty() || id.trim() != id)) {
+        return Err(PeopleError::Invalid("Account identifiers must not be empty.".into()));
+    }
+    if req.entry_date.as_deref().is_some_and(|date| !valid_date(date)) {
+        return Err(PeopleError::Invalid("Entry date must be a valid date.".into()));
+    }
+    Ok(())
+}
+
+fn check_adjustment_values(taxable: i64, exempt: i64, ssw: i64, times: &[String], reason: &str, evidence: &str) -> Result<(), PeopleError> {
+    if taxable < 0 || exempt < 0 || ssw < 0 || ssw > taxable {
+        return Err(PeopleError::Invalid("Contribution wages cannot exceed taxable arrears.".into()));
+    }
+    if times.len() > 100 || times.iter().any(|id| id.trim().is_empty()) {
+        return Err(PeopleError::Invalid("Select at most 100 late time sources.".into()));
+    }
+    if !trimmed_len_ok(reason, 10, 2000) {
+        return Err(PeopleError::Invalid("Enter a reason between 10 and 2000 characters.".into()));
+    }
+    if !trimmed_len_ok(evidence, 8, 2000) {
+        return Err(PeopleError::Invalid("Enter evidence of at least 8 characters.".into()));
+    }
+    Ok(())
+}
+
+fn check_adjustment_create(req: &AdjustmentCreate) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if req.expected_version < 1
+        || req.original_item_id.trim().is_empty()
+        || req.country_pack_id.trim().is_empty()
+        || !valid_date(&req.pay_date)
+        || !trimmed_len_ok(&req.source_ref, 8, 200)
+    {
+        return Err(PeopleError::Invalid("Select the original payroll item and review the correction source.".into()));
+    }
+    check_adjustment_values(req.taxable_arrears_minor, req.non_taxable_arrears_minor, req.social_security_wage_minor, &req.time_entry_ids, &req.reason, &req.evidence_ref)
+}
+
+fn check_adjustment_edit(req: &AdjustmentEdit) -> Result<(), PeopleError> {
+    if !query_id_ok(&req.run_id) {
+        return Err(PeopleError::Invalid("payroll run id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid("Reload the correction run before editing it.".into()));
+    }
+    check_adjustment_values(req.taxable_arrears_minor, req.non_taxable_arrears_minor, req.social_security_wage_minor, &req.time_entry_ids, &req.reason, &req.evidence_ref)
+}
+
 fn check_benefit_election_create(req: &BenefitElectionCreate) -> Result<(), PeopleError> {
     if !query_id_ok(&req.plan_id) || !query_id_ok(&req.window_id) {
         return Err(PeopleError::Invalid(
@@ -11824,7 +13553,31 @@ fn recovery_event_of(row: &Value) -> Option<RecoveryEvent> {
 
 fn recovery_workspace_of(data: &Value) -> Option<RecoveryWorkspace> {
     let policy = data.get("policy")?;
+    let actor = data.get("actor")?;
+    let actor_id = word_of(actor, "userId")?;
+    if !record_id_ok(&actor_id) {
+        return None;
+    }
+    let raw_permissions = actor.get("permissions")?.as_array()?;
+    let mut permissions = Vec::with_capacity(raw_permissions.len());
+    for entry in raw_permissions {
+        let permission = entry.as_str()?;
+        if ![
+            "payroll.prepare",
+            "payroll.approve",
+            "self.requests",
+            "finance.approve",
+        ]
+        .contains(&permission)
+            || permissions.iter().any(|held| held == permission)
+        {
+            return None;
+        }
+        permissions.push(permission.to_owned());
+    }
     Some(RecoveryWorkspace {
+        actor_id,
+        permissions,
         items: benefit_rows(data, "items", 1000, recovery_item_of)?,
         events: benefit_rows(data, "events", 5000, recovery_event_of)?,
         policy_version: word_of(policy, "version")?,
@@ -13162,6 +14915,11 @@ fn lifecycle_case_of(row: &Value) -> Option<LifecycleCase> {
 }
 
 fn lifecycle_task_of(row: &Value) -> Option<LifecycleTask> {
+    let due_date = match opt_text_of(row, "due_date")? {
+        None => None,
+        Some(value) if valid_date(value.trim()) => Some(value.trim().to_owned()),
+        Some(_) => return None,
+    };
     Some(LifecycleTask {
         id: id_of(row)?,
         position_id: opt_id_of(row, "position_id")?,
@@ -13170,6 +14928,8 @@ fn lifecycle_task_of(row: &Value) -> Option<LifecycleTask> {
         title: req_str(row, "title").filter(|value| !value.trim().is_empty())?,
         status: word_of(row, "status")?,
         version: version_of(row, "version")?,
+        assignee_id: opt_id_of(row, "assignee_id")?,
+        due_date,
     })
 }
 
@@ -13319,6 +15079,144 @@ fn lifecycle_task_done_of(data: &Value, want_id: &str) -> Option<LifecycleTaskDo
         return None;
     }
     Some(done)
+}
+
+fn check_lifecycle_task_plan(req: &LifecycleTaskPlan) -> Result<(), PeopleError> {
+    if !query_id_ok(req.id.trim()) {
+        return Err(PeopleError::Invalid("task id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current clearance task before assigning it.".into(),
+        ));
+    }
+    if let Some(assignee) = &req.assignee_id {
+        if !query_id_ok(assignee.trim()) {
+            return Err(PeopleError::Invalid("Choose a current clearance owner.".into()));
+        }
+    }
+    if let Some(due) = &req.due_date {
+        if !valid_date(due.trim()) {
+            return Err(PeopleError::Invalid("Enter a valid due date.".into()));
+        }
+    }
+    let responsibility = req.responsibility.trim();
+    if responsibility.chars().count() > 300 || responsibility.chars().any(char::is_control) {
+        return Err(PeopleError::Invalid("Enter a valid responsibility.".into()));
+    }
+    Ok(())
+}
+
+fn lifecycle_task_plan_value(req: &LifecycleTaskPlan) -> Value {
+    serde_json::json!({
+        "action": "task.plan",
+        "id": req.id.trim(),
+        "expectedVersion": req.expected_version,
+        "assigneeId": req.assignee_id.as_ref().map(|value| value.trim().to_owned()),
+        "dueDate": req.due_date.as_ref().map(|value| value.trim().to_owned()),
+        "responsibility": req.responsibility.trim(),
+    })
+}
+
+fn check_final_pay_prepare(req: &FinalPayPrepare) -> Result<(), PeopleError> {
+    if !query_id_ok(req.task_id.trim()) {
+        return Err(PeopleError::Invalid("task id is required".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current clearance task before preparing final pay.".into(),
+        ));
+    }
+    if !query_id_ok(req.pay_group_id.trim()) {
+        return Err(PeopleError::Invalid("Pay group is required.".into()));
+    }
+    if !valid_date(req.period_start.trim())
+        || !valid_date(req.period_end.trim())
+        || !valid_date(req.pay_date.trim())
+    {
+        return Err(PeopleError::Invalid("Enter valid period and pay dates.".into()));
+    }
+    if req.period_start.trim() > req.period_end.trim() {
+        return Err(PeopleError::Invalid(
+            "Period start must not follow period end.".into(),
+        ));
+    }
+    let currency = req.currency.trim().to_ascii_uppercase();
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(PeopleError::Invalid("Enter a valid currency.".into()));
+    }
+    if let Some(pack) = &req.country_pack_id {
+        if !query_id_ok(pack.trim()) {
+            return Err(PeopleError::Invalid("Choose current calculation rules.".into()));
+        }
+    }
+    let reason = req.reason.trim();
+    if !(3..=2000).contains(&reason.chars().count()) {
+        return Err(PeopleError::Invalid(
+            "Preparation reason needs between 3 and 2000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn final_pay_prepare_value(req: &FinalPayPrepare) -> Value {
+    let mut body = serde_json::json!({
+        "taskId": req.task_id.trim(),
+        "expectedTaskVersion": req.expected_version,
+        "payGroupId": req.pay_group_id.trim(),
+        "periodStart": req.period_start.trim(),
+        "periodEnd": req.period_end.trim(),
+        "payDate": req.pay_date.trim(),
+        "currency": req.currency.trim().to_ascii_uppercase(),
+        "reason": req.reason.trim(),
+    });
+    if let Some(pack) = &req.country_pack_id {
+        body["countryPackId"] = Value::String(pack.trim().to_owned());
+    }
+    body
+}
+
+fn final_pay_prepared_of(data: &Value, want_task: &str) -> Option<FinalPayPrepared> {
+    let prepared = FinalPayPrepared {
+        id: id_of(data)?,
+        task_id: word_of(data, "taskId")?,
+        run_id: word_of(data, "runId")?,
+        status: word_of(data, "status")?,
+        version: version_of(data, "version")?,
+    };
+    if prepared.task_id != want_task {
+        return None;
+    }
+    Some(prepared)
+}
+
+fn check_engagement_level_assign(req: &EngagementLevelAssign) -> Result<(), PeopleError> {
+    if !query_id_ok(req.engagement_id.trim()) {
+        return Err(PeopleError::Invalid("engagement id is required".into()));
+    }
+    if !query_id_ok(req.level_id.trim()) {
+        return Err(PeopleError::Invalid("Choose a staff level.".into()));
+    }
+    if req.expected_version < 1 {
+        return Err(PeopleError::Invalid(
+            "Reload the current engagement before changing its level.".into(),
+        ));
+    }
+    let reason = req.reason.trim();
+    if !(3..=1000).contains(&reason.chars().count()) {
+        return Err(PeopleError::Invalid(
+            "Change reason needs between 3 and 1000 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn engagement_level_assigned_of(data: &Value) -> Option<EngagementLevelAssigned> {
+    Some(EngagementLevelAssigned {
+        id: id_of(data)?,
+        operation: word_of(data, "operation")?,
+        version: version_of(data, "version")?,
+    })
 }
 
 fn check_lifecycle_settings_task_list(tasks: &[String]) -> Result<(), PeopleError> {
@@ -16216,6 +18114,13 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 &req.start_segment,
                 &req.end_segment,
             )?;
+            if req.start_date == req.end_date
+                && req.start_segment != "full"
+                && req.end_segment != "full"
+                && req.start_segment != req.end_segment
+            {
+                return Err(PeopleError::Invalid("Choose a valid day portion.".into()));
+            }
             let body = serde_json::json!({
                 "leaveTypeId": req.leave_type_id,
                 "startDate": req.start_date,
@@ -16254,12 +18159,12 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                     "Review the calculation before sending.".into(),
                 ));
             }
-            if !req.evidence.is_object() {
+            if !leave_evidence_ok(&req.evidence) {
                 return Err(PeopleError::Invalid(
                     "Review the calculation before sending.".into(),
                 ));
             }
-            if req.handover_note.chars().count() > 2048 {
+            if req.handover_note.trim().chars().count() > 2048 {
                 return Err(PeopleError::Invalid("Handover note is too long.".into()));
             }
             let body = serde_json::json!({
@@ -16322,7 +18227,7 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                     "Reload this request before cancelling.".into(),
                 ));
             }
-            if req.reason.encode_utf16().count() > 2048 {
+            if req.reason.trim().chars().count() > 2048 {
                 return Err(PeopleError::Invalid("Reason is too long.".into()));
             }
             let body = serde_json::json!({
@@ -16367,7 +18272,7 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                     "Reload this request before acting.".into(),
                 ));
             }
-            if req.note.encode_utf16().count() > 2048 {
+            if req.note.trim().chars().count() > 2048 {
                 return Err(PeopleError::Invalid("Note is too long.".into()));
             }
             let (suffix, body) = match req.action.as_str() {
@@ -16473,7 +18378,7 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                     return Err(PeopleError::Invalid("Use a valid day count.".into()));
                 }
             }
-            if req.handover_note.encode_utf16().count() > 2048 {
+            if req.handover_note.trim().chars().count() > 2048 {
                 return Err(PeopleError::Invalid("Handover note is too long.".into()));
             }
             let mut value = serde_json::json!({
@@ -17226,6 +19131,437 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
         })
     }
 
+    fn get_run_liabilities<'a>(&'a self, run_id: &'a str) -> Fut<'a, RunLiabilities> {
+        Box::pin(async move {
+            if !query_id_ok(run_id) {
+                return Err(PeopleError::Invalid("payroll run id is required".into()));
+            }
+            let suffix = format!("/people/payroll/runs/{}/liabilities", escape(run_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            run_liabilities_of(&data, run_id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll liabilities".into()))
+        })
+    }
+
+    fn remit_run_liability<'a>(&'a self, req: &'a RunRemit, key: &'a str) -> Fut<'a, RunRemitted> {
+        Box::pin(async move {
+            check_run_remit(req)?;
+            let body = serde_json::json!({
+                "kind": req.kind,
+                "amountMinor": req.amount_minor,
+                "expectedRunVersion": req.expected_run_version,
+                "bankAccountId": req.bank_account_id.trim(),
+                "bankTransactionId": req.bank_transaction_id.trim(),
+                "bankVersion": req.bank_version,
+                "bankReference": req.bank_reference.trim(),
+            })
+            .to_string();
+            let suffix = format!("/people/payroll/runs/{}/remit", escape(&req.run_id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let done = RunRemitted {
+                id: req_str(&data, "id").unwrap_or_default(),
+                run_id: req_str(&data, "runId").unwrap_or_default(),
+                kind: req_str(&data, "kind").unwrap_or_default(),
+                amount_minor: data.get("amountMinor").and_then(Value::as_i64).unwrap_or(0),
+                journal_id: req_str(&data, "journalId").unwrap_or_default(),
+                remaining_minor: data.get("remainingMinor").and_then(Value::as_i64).unwrap_or(-1),
+            };
+            if done.id != format!("payroll-remit-{key}")
+                || done.run_id != req.run_id
+                || done.kind != req.kind
+                || done.amount_minor != req.amount_minor
+                || done.journal_id.trim().is_empty()
+                || done.remaining_minor < 0
+            {
+                return Err(PeopleError::Unavailable("malformed payroll remittance result".into()));
+            }
+            Ok(done)
+        })
+    }
+
+    fn get_run_other_liabilities<'a>(&'a self, run_id: &'a str) -> Fut<'a, OtherLiabilities> {
+        Box::pin(async move {
+            if !query_id_ok(run_id) {
+                return Err(PeopleError::Invalid("payroll run id is required".into()));
+            }
+            let suffix = format!("/people/payroll/runs/{}/other-liabilities", escape(run_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let company = self.context.as_ref().map(|context| context.company());
+            other_liabilities_of(&data, run_id, company.as_deref())
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll other liabilities".into()))
+        })
+    }
+
+    fn remit_run_other<'a>(&'a self, req: &'a OtherRemit, key: &'a str) -> Fut<'a, OtherRemitted> {
+        Box::pin(async move {
+            check_other_remit(req)?;
+            let body = serde_json::json!({
+                "kind": req.kind,
+                "liabilityAccountId": req.liability_account_id,
+                "expectedRunVersion": req.expected_run_version,
+                "contextKey": req.context_key,
+                "reason": req.reason.trim(),
+                "amountMinor": req.amount_minor,
+                "bankAccountId": req.bank_account_id.trim(),
+                "bankTransactionId": req.bank_transaction_id.trim(),
+                "bankVersion": req.bank_version,
+                "bankReference": req.bank_reference.trim(),
+            })
+            .to_string();
+            let suffix = format!("/people/payroll/runs/{}/other-remittances", escape(&req.run_id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let done = OtherRemitted {
+                id: req_str(&data, "id").unwrap_or_default(),
+                run_id: req_str(&data, "runId").unwrap_or_default(),
+                kind: req_str(&data, "kind").unwrap_or_default(),
+                liability_account_id: req_str(&data, "liabilityAccountId").unwrap_or_default(),
+                amount_minor: data.get("amountMinor").and_then(Value::as_i64).unwrap_or(0),
+                journal_id: req_str(&data, "journalId").unwrap_or_default(),
+                remaining_minor: data.get("remainingMinor").and_then(Value::as_i64).unwrap_or(-1),
+            };
+            if done.id != format!("payroll-remit-{key}")
+                || done.run_id != req.run_id
+                || done.kind != req.kind
+                || done.liability_account_id != req.liability_account_id
+                || done.amount_minor != req.amount_minor
+                || done.journal_id.trim().is_empty()
+                || done.remaining_minor < 0
+            {
+                return Err(PeopleError::Unavailable("malformed payroll other remittance result".into()));
+            }
+            Ok(done)
+        })
+    }
+
+    fn import_run_other_bank<'a>(
+        &'a self,
+        req: &'a OtherBankImport,
+        key: &'a str,
+    ) -> Fut<'a, OtherBankImported> {
+        Box::pin(async move {
+            check_other_import(req)?;
+            let mut row = serde_json::json!({
+                "externalId": req.external_id.trim(),
+                "transactionDate": req.transaction_date,
+                "amount": req.amount,
+                "currency": req.currency,
+            });
+            if let Some(description) = &req.description {
+                row["description"] = Value::String(description.clone());
+            }
+            let mut body = serde_json::json!({
+                "kind": req.kind,
+                "liabilityAccountId": req.liability_account_id,
+                "expectedRunVersion": req.expected_run_version,
+                "contextKey": req.context_key,
+                "reason": req.reason.trim(),
+                "bankAccount": req.bank_account,
+                "statementNumber": req.statement_number.trim(),
+                "statementDate": req.statement_date,
+                "opening": req.opening,
+                "closing": req.closing,
+                "sourceHash": req.source_hash,
+                "rows": [row],
+            });
+            if let Some(rate) = &req.closing_fx_rate {
+                body["closingFxRate"] = Value::String(rate.clone());
+            }
+            let suffix = format!(
+                "/people/payroll/runs/{}/other-remittances/bank-evidence",
+                escape(&req.run_id)
+            );
+            let reply = self.post(&suffix, &body.to_string(), Some(key))?;
+            let data = data_of(&reply.body)?;
+            let done = OtherBankImported {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                imported: data.get("imported").and_then(Value::as_i64).unwrap_or(0),
+                payroll_run_id: req_str(&data, "payrollRunId").unwrap_or_default(),
+                kind: req_str(&data, "kind").unwrap_or_default(),
+                liability_account_id: req_str(&data, "liabilityAccountId").unwrap_or_default(),
+                bank_transaction_id: req_str(&data, "bankTransactionId").unwrap_or_default(),
+            };
+            if done.id != format!("statement-{key}")
+                || done.status != "imported"
+                || done.imported != 1
+                || done.payroll_run_id != req.run_id
+                || done.kind != req.kind
+                || done.liability_account_id != req.liability_account_id
+                || done.bank_transaction_id != format!("bankrow-{key}-0")
+            {
+                return Err(PeopleError::Unavailable("malformed payroll bank evidence result".into()));
+            }
+            Ok(done)
+        })
+    }
+
+    fn ignore_run_other_bank<'a>(
+        &'a self,
+        req: &'a OtherBankIgnore,
+        key: &'a str,
+    ) -> Fut<'a, OtherBankIgnored> {
+        Box::pin(async move {
+            check_other_ignore(req)?;
+            let body = serde_json::json!({
+                "kind": req.kind,
+                "liabilityAccountId": req.liability_account_id,
+                "expectedRunVersion": req.expected_run_version,
+                "contextKey": req.context_key,
+                "reason": req.reason.trim(),
+                "bankTransactionId": req.bank_transaction_id.trim(),
+                "bankVersion": req.bank_version,
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/payroll/runs/{}/other-remittances/bank-evidence/ignore",
+                escape(&req.run_id)
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let done = OtherBankIgnored {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                payroll_run_id: req_str(&data, "payrollRunId").unwrap_or_default(),
+                kind: req_str(&data, "kind").unwrap_or_default(),
+                liability_account_id: req_str(&data, "liabilityAccountId").unwrap_or_default(),
+            };
+            if done.id != req.bank_transaction_id.trim()
+                || done.status != "ignored"
+                || done.version != req.bank_version + 1
+                || done.payroll_run_id != req.run_id
+                || done.kind != req.kind
+                || done.liability_account_id != req.liability_account_id
+            {
+                return Err(PeopleError::Unavailable("malformed payroll bank evidence ignore result".into()));
+            }
+            Ok(done)
+        })
+    }
+
+    fn get_run_final_pay<'a>(&'a self, run_id: &'a str) -> Fut<'a, Option<FinalPayView>> {
+        Box::pin(async move {
+            if !query_id_ok(run_id) {
+                return Err(PeopleError::Invalid("payroll run id is required".into()));
+            }
+            let suffix = format!("/people/payroll/runs/{}/final-pay-cancellation", escape(run_id));
+            let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND", "PAYROLL_RUN_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            final_pay_view_of(&data, run_id)
+                .map(Some)
+                .ok_or_else(|| PeopleError::Unavailable("malformed final-pay cancellation view".into()))
+        })
+    }
+
+    fn cancel_run_final_pay<'a>(
+        &'a self,
+        req: &'a FinalPayCancel,
+        key: &'a str,
+    ) -> Fut<'a, FinalPayCancelled> {
+        Box::pin(async move {
+            check_final_pay_cancel(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "expectedRunVersion": req.expected_run_version,
+                "expectedTaskVersion": req.expected_task_version,
+                "expectedCaseVersion": req.expected_case_version,
+                "reason": req.reason.trim(),
+            })
+            .to_string();
+            let suffix = format!(
+                "/people/payroll/runs/{}/final-pay-cancellation",
+                escape(&req.run_id)
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let done = FinalPayCancelled {
+                id: req_str(&data, "id").unwrap_or_default(),
+                run_id: req_str(&data, "runId").unwrap_or_default(),
+                task_id: req_str(&data, "taskId").unwrap_or_default(),
+                case_id: req_str(&data, "caseId").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                run_version: data.get("runVersion").and_then(Value::as_i64).unwrap_or(0),
+                task_version: data.get("taskVersion").and_then(Value::as_i64).unwrap_or(0),
+                case_version: data.get("caseVersion").and_then(Value::as_i64).unwrap_or(0),
+                cancellation_id: req_str(&data, "cancellationId").unwrap_or_default(),
+            };
+            if done.id.trim().is_empty()
+                || done.run_id != req.run_id
+                || done.task_id.trim().is_empty()
+                || done.case_id.trim().is_empty()
+                || done.status != "cancelled"
+                || done.version != req.expected_version + 1
+                || done.run_version != req.expected_run_version + 1
+                || done.task_version != req.expected_task_version
+                || done.case_version != req.expected_case_version
+                || done.cancellation_id != format!("final-pay-cancel-event-{key}")
+            {
+                return Err(PeopleError::Unavailable("malformed final-pay cancellation result".into()));
+            }
+            Ok(done)
+        })
+    }
+
+    fn preview_run_accounting<'a>(
+        &'a self,
+        req: &'a AccountingPost,
+        key: &'a str,
+    ) -> Fut<'a, AccountingPreview> {
+        Box::pin(async move {
+            check_accounting_post(req)?;
+            let suffix = format!("/people/payroll/runs/{}/accounting-preview", escape(&req.run_id));
+            let reply = self.post(&suffix, &accounting_body(req).to_string(), Some(key))?;
+            let data = data_of(&reply.body)?;
+            accounting_preview_of(&data, req)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll accounting preview".into()))
+        })
+    }
+
+    fn post_run_accounting<'a>(&'a self, req: &'a AccountingPost, key: &'a str) -> Fut<'a, RunPosted> {
+        Box::pin(async move {
+            check_accounting_post(req)?;
+            let suffix = format!("/people/payroll/runs/{}/post", escape(&req.run_id));
+            let reply = self.post(&suffix, &accounting_body(req).to_string(), Some(key))?;
+            let data = data_of(&reply.body)?;
+            let posted = RunPosted {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                journal_id: req_str(&data, "journalId").unwrap_or_default(),
+                net_payable_minor: data.get("netPayableMinor").and_then(Value::as_i64).unwrap_or(0),
+            };
+            if posted.id != req.run_id
+                || posted.status != "posted"
+                || posted.version != req.expected_version + 1
+                || posted.journal_id.trim().is_empty()
+                || data.get("netPayableMinor").and_then(Value::as_i64).is_none()
+            {
+                return Err(PeopleError::Unavailable("malformed payroll posting result".into()));
+            }
+            Ok(posted)
+        })
+    }
+
+    fn create_run_adjustment<'a>(
+        &'a self,
+        req: &'a AdjustmentCreate,
+        key: &'a str,
+    ) -> Fut<'a, AdjustmentCreated> {
+        Box::pin(async move {
+            check_adjustment_create(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "originalItemId": req.original_item_id,
+                "countryPackId": req.country_pack_id,
+                "payDate": req.pay_date,
+                "sourceRef": req.source_ref.trim(),
+                "values": {
+                    "taxableArrearsMinor": req.taxable_arrears_minor,
+                    "nonTaxableArrearsMinor": req.non_taxable_arrears_minor,
+                    "socialSecurityWageMinor": req.social_security_wage_minor,
+                    "timeEntryIds": req.time_entry_ids,
+                    "reason": req.reason.trim(),
+                    "evidenceRef": req.evidence_ref.trim(),
+                },
+            })
+            .to_string();
+            let suffix = format!("/people/payroll/runs/{}/adjustments", escape(&req.run_id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let done = AdjustmentCreated {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                original_run_id: opt_id_of(&data, "originalRunId").unwrap_or_default(),
+                source_revision: None,
+            };
+            if done.id.trim().is_empty()
+                || done.status != "calculating"
+                || done.version != 1
+                || done.original_run_id.as_deref() != Some(req.run_id.as_str())
+            {
+                return Err(PeopleError::Unavailable("malformed payroll adjustment result".into()));
+            }
+            Ok(done)
+        })
+    }
+
+    fn edit_run_adjustment<'a>(
+        &'a self,
+        req: &'a AdjustmentEdit,
+        key: &'a str,
+    ) -> Fut<'a, AdjustmentCreated> {
+        Box::pin(async move {
+            check_adjustment_edit(req)?;
+            let body = serde_json::json!({
+                "expectedVersion": req.expected_version,
+                "values": {
+                    "taxableArrearsMinor": req.taxable_arrears_minor,
+                    "nonTaxableArrearsMinor": req.non_taxable_arrears_minor,
+                    "socialSecurityWageMinor": req.social_security_wage_minor,
+                    "timeEntryIds": req.time_entry_ids,
+                    "reason": req.reason.trim(),
+                    "evidenceRef": req.evidence_ref.trim(),
+                },
+            })
+            .to_string();
+            let suffix = format!("/people/payroll/runs/{}/adjustment-edit", escape(&req.run_id));
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let done = AdjustmentCreated {
+                id: req_str(&data, "id").unwrap_or_default(),
+                status: req_str(&data, "status").unwrap_or_default(),
+                version: data.get("version").and_then(Value::as_i64).unwrap_or(0),
+                original_run_id: None,
+                source_revision: data.get("sourceRevision").and_then(Value::as_i64),
+            };
+            if done.id != req.run_id
+                || done.status != "calculating"
+                || done.version != req.expected_version + 1
+                || done.source_revision.is_none_or(|value| value < 1)
+            {
+                return Err(PeopleError::Unavailable("malformed payroll adjustment edit result".into()));
+            }
+            Ok(done)
+        })
+    }
+
+    fn get_run_adjustment_inputs<'a>(&'a self, run_id: &'a str) -> Fut<'a, AdjustmentInputs> {
+        Box::pin(async move {
+            if !query_id_ok(run_id) {
+                return Err(PeopleError::Invalid("payroll run id is required".into()));
+            }
+            let suffix = format!("/people/payroll/runs/{}", escape(run_id));
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            adjustment_inputs_of(&data, run_id)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll adjustment inputs".into()))
+        })
+    }
+
+    fn get_run_flow<'a>(&'a self, run_id: &'a str) -> Fut<'a, Option<RunFlow>> {
+        Box::pin(async move {
+            if !query_id_ok(run_id) {
+                return Err(PeopleError::Invalid("payroll run id is required".into()));
+            }
+            let suffix = format!("/flows/payroll/{}", escape(run_id));
+            let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            run_flow_of(&data, run_id)
+                .map(Some)
+                .ok_or_else(|| PeopleError::Unavailable("malformed payroll run flow".into()))
+        })
+    }
+
     fn create_benefit_election<'a>(
         &'a self,
         req: &'a BenefitElectionCreate,
@@ -17332,13 +19668,19 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                     "organization draft id is required".into(),
                 ));
             }
-            let suffix = format!("/people/organization/drafts/{}/continue", escape(id));
+            let suffix = format!("/people/organization/drafts/{}/preview", escape(id));
             let reply = self.post(&suffix, "null", Some(key))?;
             let data = data_of(&reply.body)?;
             let view = org_view_of(&data)
                 .ok_or_else(|| PeopleError::Unavailable("malformed organization draft".into()))?;
+            let company = self.context.as_ref().map(|context| context.company());
             match &view.draft {
-                Some(draft) if draft.id == id => Ok(view),
+                Some(draft)
+                    if draft.id == id
+                        && !company.is_some_and(|want| want != draft.company_id.as_str()) =>
+                {
+                    Ok(view)
+                }
                 _ => Err(PeopleError::Unavailable(
                     "malformed organization draft".into(),
                 )),
@@ -17441,8 +19783,13 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                     "organization draft id is required".into(),
                 ));
             }
-            let suffix = format!("/people/organization/drafts/{}/continue", escape(id));
-            let reply = self.post(&suffix, "null", Some(key))?;
+            let Some((read_key, preview_key)) = org_review_keys(key) else {
+                return Err(PeopleError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            };
+            let suffix = format!("/people/organization/drafts/{}/preview", escape(id));
+            let reply = self.post(&suffix, "null", Some(&read_key))?;
             let data = data_of(&reply.body)?;
             let view = org_view_of(&data)
                 .ok_or_else(|| PeopleError::Unavailable("malformed organization draft".into()))?;
@@ -17475,7 +19822,7 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             .to_string();
             let preview_suffix =
                 format!("/people/organization/drafts/{}/preview", escape(id));
-            let preview_reply = self.post(&preview_suffix, &body, Some(key))?;
+            let preview_reply = self.post(&preview_suffix, &body, Some(&preview_key))?;
             let preview_data = data_of(&preview_reply.body)?;
             let preview = org_preview_of(&preview_data, draft.version)
                 .ok_or_else(|| PeopleError::Unavailable("malformed draft preview".into()))?;
@@ -17485,6 +19832,17 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
                 recent,
                 preview,
             })
+        })
+    }
+
+    fn get_department_authority<'a>(&'a self) -> Fut<'a, Option<DepartmentAuthorityData>> {
+        Box::pin(async move {
+            let Some(reply) = self.get_opt("/authority", &["NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            department_authority_of(&data)
+                .ok_or_else(|| PeopleError::Unavailable("malformed department authority".into()))
         })
     }
 
@@ -18468,6 +20826,67 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             let data = data_of(&reply.body)?;
             lifecycle_task_done_of(&data, req.id.trim()).ok_or_else(|| {
                 PeopleError::Unavailable("malformed lifecycle task result".into())
+            })
+        })
+    }
+
+    fn plan_lifecycle_task<'a>(
+        &'a self,
+        req: &'a LifecycleTaskPlan,
+        key: &'a str,
+    ) -> Fut<'a, LifecycleTaskDone> {
+        Box::pin(async move {
+            check_lifecycle_task_plan(req)?;
+            let body = lifecycle_task_plan_value(req).to_string();
+            let reply = self.post("/calendar/tasks", &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            lifecycle_task_done_of(&data, req.id.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed lifecycle task assignment result".into())
+            })
+        })
+    }
+
+    fn prepare_final_pay<'a>(
+        &'a self,
+        req: &'a FinalPayPrepare,
+        key: &'a str,
+    ) -> Fut<'a, FinalPayPrepared> {
+        Box::pin(async move {
+            check_final_pay_prepare(req)?;
+            let body = final_pay_prepare_value(req).to_string();
+            let suffix = format!(
+                "/people/lifecycle/tasks/{}/final-pay",
+                escape(req.task_id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            final_pay_prepared_of(&data, req.task_id.trim()).ok_or_else(|| {
+                PeopleError::Unavailable("malformed final pay preparation result".into())
+            })
+        })
+    }
+
+    fn assign_engagement_level<'a>(
+        &'a self,
+        req: &'a EngagementLevelAssign,
+        key: &'a str,
+    ) -> Fut<'a, EngagementLevelAssigned> {
+        Box::pin(async move {
+            check_engagement_level_assign(req)?;
+            let body = serde_json::json!({
+                "levelId": req.level_id.trim(),
+                "expectedVersion": req.expected_version,
+                "reason": req.reason.trim(),
+            })
+            .to_string();
+            let suffix = format!(
+                "/staff-settings/engagements/{}/level",
+                escape(req.engagement_id.trim())
+            );
+            let reply = self.post(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            engagement_level_assigned_of(&data).ok_or_else(|| {
+                PeopleError::Unavailable("malformed engagement level assignment result".into())
             })
         })
     }
@@ -19808,6 +22227,47 @@ mod tests {
             serde_json::json!({"items": [], "options": [], "actor": {"userId": "approver-1", "permissions": ["payroll.approve", "payroll.approve"]}}),
         ] {
             assert!(advance_workspace_of(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn recovery_workspace_requires_authoritative_actor() {
+        let valid = serde_json::json!({
+            "items": [],
+            "events": [],
+            "policy": {"version": "recovery-policy-v1"},
+            "actor": {"userId": "finance-1", "permissions": ["finance.approve", "self.requests"]}
+        });
+        let found = recovery_workspace_of(&valid).expect("workspace");
+        assert_eq!(found.actor_id, "finance-1");
+        assert_eq!(
+            found.permissions,
+            vec!["finance.approve".to_owned(), "self.requests".to_owned()]
+        );
+
+        let empty_permissions = serde_json::json!({
+            "items": [],
+            "events": [],
+            "policy": {"version": "recovery-policy-v1"},
+            "actor": {"userId": "reader-1", "permissions": []}
+        });
+        let found = recovery_workspace_of(&empty_permissions).expect("workspace");
+        assert_eq!(found.actor_id, "reader-1");
+        assert!(found.permissions.is_empty());
+
+        for bad in [
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": null}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": {"permissions": []}}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": {"userId": "", "permissions": []}}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": {"userId": " finance-1 ", "permissions": []}}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": {"userId": "finance-1"}}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": {"userId": "finance-1", "permissions": "finance.approve"}}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": {"userId": "finance-1", "permissions": [1]}}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": {"userId": "finance-1", "permissions": ["payroll.read"]}}),
+            serde_json::json!({"items": [], "events": [], "policy": {"version": "recovery-policy-v1"}, "actor": {"userId": "finance-1", "permissions": ["finance.approve", "finance.approve"]}}),
+        ] {
+            assert!(recovery_workspace_of(&bad).is_none());
         }
     }
 
@@ -23250,6 +25710,353 @@ mod tests {
         assert!(matches!(err, PeopleError::Unavailable(_)));
     }
 
+    #[test]
+    fn http_get_run_liabilities_parse_and_fail_closed() {
+        let body = r#"{"data":{"runId":"run-1","runVersion":6,"currency":"THB","obligations":[{"kind":"withholding_tax","accountId":"acc-tax","accruedMinor":1000,"remittedMinor":250,"outstandingMinor":750},{"kind":"social_security","accountId":null,"accruedMinor":500,"remittedMinor":500,"outstandingMinor":0}]}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let view = run(port.get_run_liabilities("run-1")).expect("liabilities view");
+        assert_eq!(view.run_version, 6);
+        assert_eq!(view.obligations.len(), 2);
+        assert_eq!(view.obligations[0].outstanding_minor, 750);
+        assert_eq!(view.obligations[1].account_id, None);
+        assert!(rec.calls()[0].1.ends_with("/people/payroll/runs/run-1/liabilities"));
+
+        let bad_math = body.replace(r#""outstandingMinor":750"#, r#""outstandingMinor":700"#);
+        let rec = Rec::new(200, &bad_math);
+        let port = http(rec);
+        let err = run(port.get_run_liabilities("run-1")).expect_err("outstanding mismatch");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let wrong_run = body.replace(r#""runId":"run-1""#, r#""runId":"run-2""#);
+        let rec = Rec::new(200, &wrong_run);
+        let port = http(rec);
+        let err = run(port.get_run_liabilities("run-1")).expect_err("run mismatch");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    fn remit_request() -> RunRemit {
+        RunRemit {
+            run_id: "run-1".to_owned(),
+            kind: "withholding_tax".to_owned(),
+            amount_minor: 750,
+            expected_run_version: 6,
+            bank_account_id: "bank-1".to_owned(),
+            bank_transaction_id: "txn-1".to_owned(),
+            bank_version: 2,
+            bank_reference: "REF-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn http_remit_liability_shape_and_local_validation() {
+        let key = "people-payroll-remit:abc123";
+        let reply = format!(
+            r#"{{"data":{{"id":"payroll-remit-{key}","runId":"run-1","kind":"withholding_tax","amountMinor":750,"journalId":"journal-1","remainingMinor":0}}}}"#
+        );
+        let rec = Rec::new(200, &reply);
+        let port = http(rec.clone());
+        let done = run(port.remit_run_liability(&remit_request(), key)).expect("remitted");
+        assert_eq!(done.journal_id, "journal-1");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1/remit"));
+        assert!(calls[0].0.contains(r#""kind":"withholding_tax""#));
+        assert!(calls[0].0.contains(r#""amountMinor":750"#));
+        assert!(calls[0].0.contains(r#""bankReference":"REF-1""#));
+
+        let mut zero = remit_request();
+        zero.amount_minor = 0;
+        let rec = Rec::new(200, &reply);
+        let port = http(rec.clone());
+        let err = run(port.remit_run_liability(&zero, key)).expect_err("zero amount");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    fn other_liabilities_body(context_key: &str, can_remit: bool) -> String {
+        format!(
+            r#"{{"data":{{"companyId":"co1","runId":"run-1","runVersion":6,"currency":"THB","schemaAvailable":true,"contextKey":{context_key},"canRemit":{can_remit},"canImportBankEvidence":false,"obligations":[{{"kind":"benefit","accountId":"acc-ben","accountCode":"2200","accountName":"Benefits payable","accruedMinor":1000,"remittedMinor":0,"outstandingMinor":1000}}],"bankAccounts":[{{"id":"bank-1","code":"B1","name":"Main bank","currency":"THB"}}],"bankEvidence":[{{"id":"ev-1","version":3,"kind":"benefit","liabilityAccountId":"acc-ben","bankAccountId":"bank-1","transactionDate":"2026-02-02","reference":"REF-9","amountMinor":-400,"currency":"THB","matchStatus":"unmatched","canRemit":true,"canIgnore":true}}],"unavailableReason":null}}}}"#
+        )
+    }
+
+    #[test]
+    fn http_get_run_other_liabilities_parse_and_fail_closed() {
+        let key = "a".repeat(64);
+        let body = other_liabilities_body(&format!("\"{key}\""), true);
+        let rec = Rec::new(200, &body);
+        let port = http(rec.clone());
+        let view = run(port.get_run_other_liabilities("run-1")).expect("other view");
+        assert_eq!(view.context_key.as_deref(), Some(key.as_str()));
+        assert_eq!(view.obligations[0].account_code, "2200");
+        assert_eq!(view.bank_evidence[0].amount_minor, -400);
+        assert!(rec.calls()[0].1.ends_with("/people/payroll/runs/run-1/other-liabilities"));
+
+        let gated = other_liabilities_body("null", true);
+        let rec = Rec::new(200, &gated);
+        let port = http(rec);
+        let err = run(port.get_run_other_liabilities("run-1")).expect_err("canRemit without context");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let wrong_company = body.replace(r#""companyId":"co1""#, r#""companyId":"other""#);
+        let rec = Rec::new(200, &wrong_company);
+        let port = http(rec);
+        let err = run(port.get_run_other_liabilities("run-1")).expect_err("company mismatch");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_remit_other_and_ignore_receipt_pins() {
+        let context_key = "b".repeat(64);
+        let req = OtherRemit {
+            run_id: "run-1".to_owned(),
+            kind: "benefit".to_owned(),
+            liability_account_id: "acc-ben".to_owned(),
+            expected_run_version: 6,
+            context_key: context_key.clone(),
+            reason: "Benefit remittance for posted run".to_owned(),
+            amount_minor: 400,
+            bank_account_id: "bank-1".to_owned(),
+            bank_transaction_id: "ev-1".to_owned(),
+            bank_version: 3,
+            bank_reference: "REF-9".to_owned(),
+        };
+        let key = "people-payroll-other-remit:abc123";
+        let reply = format!(
+            r#"{{"data":{{"id":"payroll-remit-{key}","runId":"run-1","kind":"benefit","liabilityAccountId":"acc-ben","amountMinor":400,"journalId":"journal-9","remainingMinor":600}}}}"#
+        );
+        let rec = Rec::new(200, &reply);
+        let port = http(rec.clone());
+        let done = run(port.remit_run_other(&req, key)).expect("other remitted");
+        assert_eq!(done.remaining_minor, 600);
+        assert!(rec.calls()[0].1.ends_with("/people/payroll/runs/run-1/other-remittances"));
+        assert!(rec.calls()[0].0.contains(&format!("\"contextKey\":\"{context_key}\"")));
+
+        let ignore = OtherBankIgnore {
+            run_id: "run-1".to_owned(),
+            kind: "benefit".to_owned(),
+            liability_account_id: "acc-ben".to_owned(),
+            expected_run_version: 6,
+            context_key,
+            reason: "Unused evidence for this account".to_owned(),
+            bank_transaction_id: "ev-1".to_owned(),
+            bank_version: 3,
+        };
+        let reply = r#"{"data":{"id":"ev-1","status":"ignored","version":4,"payrollRunId":"run-1","kind":"benefit","liabilityAccountId":"acc-ben"}}"#;
+        let rec = Rec::new(200, reply);
+        let port = http(rec.clone());
+        let done = run(port.ignore_run_other_bank(&ignore, "people-payroll-other-ignore:abc123")).expect("ignored");
+        assert_eq!(done.version, 4);
+        assert!(rec.calls()[0].1.ends_with("/people/payroll/runs/run-1/other-remittances/bank-evidence/ignore"));
+    }
+
+    fn final_pay_view_body() -> String {
+        r#"{"data":{"companyId":"co1","preparationId":"prep-1","runId":"run-1","taskId":"task-1","caseId":"case-1","version":2,"runVersion":6,"taskVersion":3,"caseVersion":4,"status":"prepared","runStatus":"draft","schemaAvailable":true,"canCancel":true,"unavailableReason":null}}"#.to_owned()
+    }
+
+    #[test]
+    fn http_final_pay_view_and_cancel_receipt_pins() {
+        let rec = Rec::new(200, &final_pay_view_body());
+        let port = http(rec.clone());
+        let view = run(port.get_run_final_pay("run-1")).expect("final pay view").expect("present");
+        assert_eq!(view.task_id, "task-1");
+        assert!(view.can_cancel);
+        assert!(rec.calls()[0].1.ends_with("/people/payroll/runs/run-1/final-pay-cancellation"));
+
+        let req = FinalPayCancel {
+            run_id: "run-1".to_owned(),
+            expected_version: 2,
+            expected_run_version: 6,
+            expected_task_version: 3,
+            expected_case_version: 4,
+            reason: "HR case and clearance were cancelled".to_owned(),
+        };
+        let key = "people-payroll-final-pay-cancel:abc123";
+        let reply = format!(
+            r#"{{"data":{{"id":"prep-1","runId":"run-1","taskId":"task-1","caseId":"case-1","status":"cancelled","version":3,"runVersion":7,"taskVersion":3,"caseVersion":4,"cancellationId":"final-pay-cancel-event-{key}"}}}}"#
+        );
+        let rec = Rec::new(200, &reply);
+        let port = http(rec);
+        let done = run(port.cancel_run_final_pay(&req, key)).expect("cancelled");
+        assert_eq!(done.run_version, 7);
+        assert_eq!(done.cancellation_id, format!("final-pay-cancel-event-{key}"));
+    }
+
+    fn accounting_post() -> AccountingPost {
+        AccountingPost {
+            run_id: "run-1".to_owned(),
+            expected_version: 4,
+            chart_id: Some("chart-1".to_owned()),
+            period_id: Some("per-1".to_owned()),
+            entry_date: Some("2026-02-01".to_owned()),
+            account_mapping_id: None,
+            expense_account_id: Some("acc-exp".to_owned()),
+            net_payable_account_id: None,
+            tax_payable_account_id: None,
+            employer_contribution_account_id: None,
+            employer_expense_account_id: None,
+            social_security_payable_account_id: None,
+            advance_receivable_account_id: None,
+            benefit_payable_account_id: None,
+            other_deduction_payable_account_id: None,
+            service_charge_expense_account_id: None,
+            overtime_expense_account_id: None,
+            bonus_expense_account_id: None,
+        }
+    }
+
+    #[test]
+    fn http_accounting_preview_parse_and_fail_closed() {
+        let body = r#"{"data":{"runId":"run-1","runVersion":4,"entryDate":"2026-02-01","periodId":"per-1","accountMappingId":"map-1","accountMappingVersion":2,"lines":[{"accountId":"acc-exp","description":"Wages","debit":"1000.00","credit":"0.00"}],"totals":{"debitMinor":100000,"creditMinor":100000},"categories":{"expense":100000}}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let view = run(port.preview_run_accounting(&accounting_post(), "people-payroll-accounting-preview:abc123")).expect("preview");
+        assert_eq!(view.lines.len(), 1);
+        assert_eq!(view.debit_minor, 100000);
+        assert_eq!(view.categories, vec![("expense".to_owned(), 100000)]);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1/accounting-preview"));
+        assert!(calls[0].0.contains(r#""chartId":"chart-1""#));
+        assert!(calls[0].0.contains(r#""expenseAccountId":"acc-exp""#));
+        assert!(calls[0].0.contains(r#""expectedVersion":4"#));
+
+        let stale = body.replace(r#""runVersion":4"#, r#""runVersion":5"#);
+        let rec = Rec::new(200, &stale);
+        let port = http(rec);
+        let err = run(port.preview_run_accounting(&accounting_post(), "people-payroll-accounting-preview:abc123")).expect_err("stale version");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    fn adjustment_create() -> AdjustmentCreate {
+        AdjustmentCreate {
+            run_id: "run-1".to_owned(),
+            expected_version: 6,
+            original_item_id: "item-1".to_owned(),
+            country_pack_id: "thai".to_owned(),
+            pay_date: "2026-02-10".to_owned(),
+            source_ref: "CORRECTION-1".to_owned(),
+            taxable_arrears_minor: 50000,
+            non_taxable_arrears_minor: 0,
+            social_security_wage_minor: 10000,
+            time_entry_ids: Vec::new(),
+            reason: "Missing wages for January run".to_owned(),
+            evidence_ref: "EVIDENCE-1".to_owned(),
+        }
+    }
+
+    #[test]
+    fn http_create_adjustment_shape_and_local_validation() {
+        let reply = r#"{"data":{"id":"run-2","status":"calculating","version":1,"originalRunId":"run-1"}}"#;
+        let rec = Rec::new(200, reply);
+        let port = http(rec.clone());
+        let done = run(port.create_run_adjustment(&adjustment_create(), "people-payroll-adjustment-create:abc123")).expect("created");
+        assert_eq!(done.id, "run-2");
+        assert_eq!(done.original_run_id.as_deref(), Some("run-1"));
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/payroll/runs/run-1/adjustments"));
+        assert!(calls[0].0.contains(r#""originalItemId":"item-1""#));
+        assert!(calls[0].0.contains(r#""taxableArrearsMinor":50000"#));
+
+        let mut bad = adjustment_create();
+        bad.social_security_wage_minor = 60000;
+        let rec = Rec::new(200, reply);
+        let port = http(rec.clone());
+        let err = run(port.create_run_adjustment(&bad, "people-payroll-adjustment-create:abc123")).expect_err("sso exceeds taxable");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_get_run_adjustment_inputs_and_flow_parse() {
+        let body = r#"{"data":{"run":{"id":"run-1","status":"posted","mode":"production","version":6,"country_pack_id":"thai","submitted_by":"u1","approved_by":"u2","posted_by":"u2","adjustment_of_run_id":null,"input_digest":null},"items":[{"id":"item-1","legal_name":"Ada Lovelace"},{"id":"item-2"}]}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec);
+        let inputs = run(port.get_run_adjustment_inputs("run-1")).expect("inputs");
+        assert_eq!(inputs.country_pack_id.as_deref(), Some("thai"));
+        assert_eq!(inputs.items[0].label, "Ada Lovelace");
+        assert_eq!(inputs.items[1].label, "item-2");
+
+        let raw = r#"{"data":{"kind":"payroll","recordId":"run-1","recordVersion":3,"state":"approved","canAct":false,"canManage":true,"blocker":null,"current":{"key":"post","action":"Post payroll","role":"Finance","teamName":"Finance team","primary":{"userId":"u2","name":"Bee"},"status":"current","blocker":null},"next":null,"history":[{"action":"Approve","actorName":"Bee","at":5,"reason":null,"step":null}]}}"#;
+        let rec = Rec::new(200, raw);
+        let port = http(rec.clone());
+        let flow = run(port.get_run_flow("run-1")).expect("flow").expect("present");
+        assert_eq!(flow.state, "approved");
+        assert_eq!(flow.current.as_ref().expect("current").primary_user_id.as_deref(), Some("u2"));
+        assert_eq!(flow.history.len(), 1);
+        assert!(rec.calls()[0].1.ends_with("/flows/payroll/run-1"));
+
+        let wrong_kind = raw.replace(r#""kind":"payroll""#, r#""kind":"staff_task""#);
+        let rec = Rec::new(200, &wrong_kind);
+        let port = http(rec);
+        let err = run(port.get_run_flow("run-1")).expect_err("wrong kind");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_get_run_adjustment_inputs_parses_retained_source() {
+        let snapshot = serde_json::json!({
+            "adjustment": {
+                "runId": "run-2",
+                "sourceRef": "CORRECTION-1",
+                "sourceRevision": 2,
+                "values": {
+                    "taxableArrearsMinor": 50000,
+                    "nonTaxableArrearsMinor": 0,
+                    "socialSecurityWageMinor": 10000,
+                    "timeEntryIds": ["time-1"],
+                    "reason": "Missing wages for January run",
+                    "evidenceRef": "EVIDENCE-1"
+                }
+            }
+        });
+        let body = serde_json::json!({
+            "data": {
+                "run": {"id": "run-2", "status": "draft", "mode": "production", "version": 3, "country_pack_id": "thai", "submitted_by": null, "approved_by": null, "posted_by": null, "adjustment_of_run_id": "run-1", "input_digest": null},
+                "items": [{"id": "item-1", "legal_name": "Ada Lovelace", "input_snapshot_json": snapshot.to_string()}]
+            }
+        })
+        .to_string();
+        let rec = Rec::new(200, &body);
+        let port = http(rec);
+        let inputs = run(port.get_run_adjustment_inputs("run-2")).expect("inputs");
+        let source = inputs.source.expect("retained source");
+        assert_eq!(source.taxable_arrears_minor, 50000);
+        assert_eq!(source.time_entry_ids, vec!["time-1".to_owned()]);
+        assert_eq!(source.source_revision, 2);
+        assert_eq!(source.source_ref, "CORRECTION-1");
+
+        let stale = body.replace("run-2", "run-9");
+        let rec = Rec::new(200, &stale);
+        let port = http(rec);
+        let err = run(port.get_run_adjustment_inputs("run-2")).expect_err("foreign source");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
+    #[test]
+    fn http_get_department_authority_parse_and_fail_closed() {
+        let body = r#"{"data":{"seats":[{"kind":"head","scope_id":"dept-1","version":2,"person_id":"person-1","position_id":null,"person_name":"Ada Lovelace","position_title":null,"department_name":"Operations"}],"history":[],"policies":[{"department_id":"dept-1","version":1,"steps_json":[{"kind":"person","personId":"person-1"}]}],"departments":[{"id":"dept-1","display_name":"Operations"}],"canAppointKinds":["head"],"canPublishDepartmentIds":[]}}"#;
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let data = run(port.get_department_authority()).expect("authority").expect("present");
+        assert_eq!(data.overview.seats[0].person_name.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(data.overview.can_appoint_kinds, vec!["head".to_owned()]);
+        assert!(data.overview.can_publish_department_ids.is_empty());
+        assert!(data.people.is_empty());
+        assert!(data.positions.is_empty());
+        assert!(rec.calls()[0].1.ends_with("/authority"));
+        assert!(!rec.calls()[0].1.contains("department-authority"));
+
+        let bad = body.replace("\"version\":2", "\"version\":-1");
+        let rec = Rec::new(200, &bad);
+        let port = http(rec);
+        let err = run(port.get_department_authority()).expect_err("negative seat version");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let rec = Rec::new(200, r#"{"data":{}}"#);
+        let port = http(rec);
+        let err = run(port.get_department_authority()).expect_err("empty overview");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+    }
+
     fn correction_request() -> RunCorrectionRequest {
         RunCorrectionRequest {
             run_id: "run-1".to_owned(),
@@ -25363,6 +28170,196 @@ mod tests {
     }
 
     #[test]
+    fn http_plan_lifecycle_task_shape_parse_and_validation() {
+        let req = LifecycleTaskPlan {
+            id: "task-1".to_owned(),
+            expected_version: 2,
+            assignee_id: Some("owner-1".to_owned()),
+            due_date: Some("2027-01-15".to_owned()),
+            responsibility: "payroll".to_owned(),
+        };
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"task-1\",\"status\":\"pending\",\"version\":3,\"warnings\":[]}}",
+        );
+        let port = http(rec.clone());
+        let done = run(port.plan_lifecycle_task(&req, "people-lifecycle-task-plan:abc123"))
+            .expect("planned");
+        assert_eq!(done.id, "task-1");
+        assert_eq!(done.version, 3);
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/calendar/tasks"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-lifecycle-task-plan:abc123")
+        );
+        let sent = posted_json(&calls[0]);
+        assert_eq!(sent["action"], "task.plan");
+        assert_eq!(sent["id"], "task-1");
+        assert_eq!(sent["expectedVersion"], 2);
+        assert_eq!(sent["assigneeId"], "owner-1");
+        assert_eq!(sent["dueDate"], "2027-01-15");
+        assert_eq!(sent["responsibility"], "payroll");
+
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"task-other\",\"status\":\"pending\",\"version\":3}}",
+        );
+        let port = http(rec.clone());
+        let err = run(port.plan_lifecycle_task(&req, "people-lifecycle-task-plan:abc123"))
+            .expect_err("mismatched plan id");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let stale = LifecycleTaskPlan {
+            expected_version: 0,
+            ..req.clone()
+        };
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.plan_lifecycle_task(&stale, "people-lifecycle-task-plan:abc123"))
+            .expect_err("stale plan");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let bad_due = LifecycleTaskPlan {
+            due_date: Some("2027-02-30".to_owned()),
+            ..req
+        };
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.plan_lifecycle_task(&bad_due, "people-lifecycle-task-plan:abc123"))
+            .expect_err("invalid due date");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_prepare_final_pay_shape_parse_and_validation() {
+        let req = FinalPayPrepare {
+            task_id: "task-1".to_owned(),
+            expected_version: 2,
+            pay_group_id: "grp-1".to_owned(),
+            period_start: "2027-01-01".to_owned(),
+            period_end: "2027-01-15".to_owned(),
+            pay_date: "2027-01-20".to_owned(),
+            currency: "thb".to_owned(),
+            country_pack_id: None,
+            reason: "Final pay for the approved retirement clearance".to_owned(),
+        };
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"prep-1\",\"taskId\":\"task-1\",\"runId\":\"run-1\",\"status\":\"prepared\",\"version\":1}}",
+        );
+        let port = http(rec.clone());
+        let done = run(port.prepare_final_pay(&req, "people-clearance-final-pay:abc123"))
+            .expect("prepared");
+        assert_eq!(done.id, "prep-1");
+        assert_eq!(done.run_id, "run-1");
+        assert_eq!(done.status, "prepared");
+        let calls = rec.calls();
+        assert!(calls[0].1.ends_with("/people/lifecycle/tasks/task-1/final-pay"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-clearance-final-pay:abc123")
+        );
+        let sent = posted_json(&calls[0]);
+        assert_eq!(sent["taskId"], "task-1");
+        assert_eq!(sent["expectedTaskVersion"], 2);
+        assert_eq!(sent["payGroupId"], "grp-1");
+        assert_eq!(sent["currency"], "THB");
+        assert!(sent.get("countryPackId").is_none());
+
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"prep-1\",\"taskId\":\"task-other\",\"runId\":\"run-1\",\"status\":\"prepared\",\"version\":1}}",
+        );
+        let port = http(rec.clone());
+        let err = run(port.prepare_final_pay(&req, "people-clearance-final-pay:abc123"))
+            .expect_err("mismatched task");
+        assert!(matches!(err, PeopleError::Unavailable(_)));
+
+        let backwards = FinalPayPrepare {
+            period_start: "2027-01-16".to_owned(),
+            ..req.clone()
+        };
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.prepare_final_pay(&backwards, "people-clearance-final-pay:abc123"))
+            .expect_err("backwards period");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+
+        let short_reason = FinalPayPrepare {
+            reason: "No".to_owned(),
+            ..req
+        };
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.prepare_final_pay(&short_reason, "people-clearance-final-pay:abc123"))
+            .expect_err("short reason");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_assign_engagement_level_shape_parse_and_validation() {
+        let req = EngagementLevelAssign {
+            engagement_id: "eng-1".to_owned(),
+            level_id: "level-2".to_owned(),
+            expected_version: 4,
+            reason: "Promotion approved".to_owned(),
+        };
+        let rec = Rec::new(
+            200,
+            "{\"data\":{\"id\":\"eng-1\",\"operation\":\"staff.level.assign\",\"version\":5}}",
+        );
+        let port = http(rec.clone());
+        let done = run(port.assign_engagement_level(&req, "people-engagement-level:abc123"))
+            .expect("assigned");
+        assert_eq!(done.id, "eng-1");
+        assert_eq!(done.version, 5);
+        let calls = rec.calls();
+        assert!(calls[0]
+            .1
+            .ends_with("/staff-settings/engagements/eng-1/level"));
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-engagement-level:abc123")
+        );
+        let sent = posted_json(&calls[0]);
+        assert_eq!(sent["levelId"], "level-2");
+        assert_eq!(sent["expectedVersion"], 4);
+        assert_eq!(sent["reason"], "Promotion approved");
+
+        let short_reason = EngagementLevelAssign {
+            reason: "No".to_owned(),
+            ..req
+        };
+        let rec = Rec::new(200, "{}");
+        let port = http(rec.clone());
+        let err = run(port.assign_engagement_level(&short_reason, "people-engagement-level:abc123"))
+            .expect_err("short reason");
+        assert!(matches!(err, PeopleError::Invalid(_)));
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn lifecycle_task_parses_assignee_and_due_date() {
+        let row = serde_json::json!({
+            "id": "task-1", "version": 2, "status": "pending",
+            "title": "Payroll check", "clearance_type": "payroll",
+            "assignee_id": "owner-1", "due_date": "2027-01-15"
+        });
+        let task = lifecycle_task_of(&row).expect("task with assignment");
+        assert_eq!(task.assignee_id.as_deref(), Some("owner-1"));
+        assert_eq!(task.due_date.as_deref(), Some("2027-01-15"));
+
+        let mut bad_due = row.clone();
+        bad_due["due_date"] = serde_json::json!("2027-02-30");
+        assert!(lifecycle_task_of(&bad_due).is_none());
+    }
+
+    #[test]
     fn lifecycle_data_parses_settings_and_purchase() {
         let base = serde_json::json!({
             "cases": [], "tasks": [], "positions": [], "nodes": [], "roster": [],
@@ -25700,6 +28697,130 @@ mod tests {
             run(async move { port.cancel_leave(&cancel, "test-leave-key-1006").await })
                 .expect("approved leave cancellation opened");
         assert_eq!(cancelled.cancellation_state.as_deref(), Some("pending_review"));
+    }
+
+    #[test]
+    fn leave_preview_receipt_rejects_gate_mismatches() {
+        fn preview_body() -> Value {
+            serde_json::json!({
+                "data": {
+                    "accounts": [{"year": 2026, "units": 3.0, "available": 10.0, "reserved": 0.0, "used": 0.0, "accrued": 15.0}],
+                    "leaveType": {"id": "lt-1", "code": "ANNUAL", "name": "Annual leave", "tracked": true},
+                    "policy": {"id": "pol-1", "name": "Standard", "version": 4},
+                    "days": [
+                        {"date": "2026-05-04", "segment": "full", "units": 1.0, "source": "workweek"},
+                        {"date": "2026-05-05", "segment": "full", "units": 1.0, "source": "workweek"},
+                        {"date": "2026-05-06", "segment": "full", "units": 1.0, "source": "workweek"}
+                    ],
+                    "units": 3.0,
+                    "balanceBefore": 10.0,
+                    "balanceAfter": 7.0,
+                    "evidence": {"required": false, "minimumUnits": null, "purposeKey": null, "minimumCount": 0, "dueStage": "before_final_approval", "graceDays": 0, "privacy": "requester_approvers_hr", "note": ""},
+                    "evidenceRequired": false,
+                    "evidenceNote": "",
+                    "approverRoute": [{"stage": "Manager review", "name": "Boss"}],
+                    "blockers": [],
+                    "canSubmit": true
+                }
+            })
+        }
+        let want = LeavePreviewRequest {
+            leave_type_id: "lt-1".to_owned(),
+            start_date: "2026-05-04".to_owned(),
+            end_date: "2026-05-06".to_owned(),
+            start_segment: "full".to_owned(),
+            end_segment: "full".to_owned(),
+        };
+        let port = http(Rec::new(200, &preview_body().to_string()));
+        let req = want.clone();
+        let preview = run(async move { port.preview_leave(&req).await }).expect("valid preview");
+        assert!(preview.can_submit);
+        assert_eq!(preview.balance_after, Some(7.0));
+
+        let mut bodies = Vec::new();
+        let mut case = preview_body();
+        case["data"]["blockers"] = serde_json::json!(["Overlaps LV-1 (approved)."]);
+        bodies.push(case);
+        let mut case = preview_body();
+        case["data"]["canSubmit"] = serde_json::json!(false);
+        bodies.push(case);
+        let mut case = preview_body();
+        case["data"]["days"][2]["date"] = serde_json::json!("2026-05-07");
+        bodies.push(case);
+        let mut case = preview_body();
+        case["data"]["days"][0]["segment"] = serde_json::json!("first_half");
+        bodies.push(case);
+        let mut case = preview_body();
+        case["data"]["leaveType"]["tracked"] = serde_json::json!(false);
+        bodies.push(case);
+        let mut case = preview_body();
+        case["data"]["evidence"]["dueStage"] = serde_json::json!("bogus");
+        bodies.push(case);
+        let mut case = preview_body();
+        case["data"]["evidenceRequired"] = serde_json::json!(true);
+        bodies.push(case);
+        let mut case = preview_body();
+        case["data"]["accounts"]
+            .as_array_mut()
+            .expect("accounts")
+            .push(serde_json::json!({"year": 2026, "units": 1.0, "available": 1.0, "reserved": 0.0, "used": 0.0, "accrued": 1.0}));
+        bodies.push(case);
+        for body in bodies {
+            let port = http(Rec::new(200, &body.to_string()));
+            let req = want.clone();
+            let result = run(async move { port.preview_leave(&req).await });
+            assert!(
+                matches!(result, Err(PeopleError::Unavailable(_))),
+                "body: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn leave_requests_reject_conflicting_segments_and_bad_evidence() {
+        let transport = Rec::new(200, "{}");
+        let port = http(transport.clone());
+        let req = LeavePreviewRequest {
+            leave_type_id: "lt-1".to_owned(),
+            start_date: "2026-05-04".to_owned(),
+            end_date: "2026-05-04".to_owned(),
+            start_segment: "first_half".to_owned(),
+            end_segment: "second_half".to_owned(),
+        };
+        let result = run(async move { port.preview_leave(&req).await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+
+        let transport = Rec::new(201, r#"{"data":{"id":"leave-leave-key-1","state":"draft","version":1}}"#);
+        let port = http(transport.clone());
+        let bad = LeaveCreate {
+            leave_type_id: "lt-1".to_owned(),
+            start_date: "2026-05-04".to_owned(),
+            end_date: "2026-05-04".to_owned(),
+            start_segment: "full".to_owned(),
+            end_segment: "full".to_owned(),
+            handover_note: String::new(),
+            days: 1,
+            calculated_units: 1.0,
+            policy_version_id: "pol-1".to_owned(),
+            evidence: serde_json::json!({"dueStage": "bogus"}),
+            submit: false,
+        };
+        let result = run(async move { port.create_leave(&bad, "leave-key-1").await });
+        assert!(matches!(result, Err(PeopleError::Invalid(_))));
+        assert!(transport.calls().is_empty());
+
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"lv-1","state":"cancelled","version":2}}"#,
+        ));
+        let cancel = LeaveCancel {
+            id: "lv-1".to_owned(),
+            reason: "\u{1f642}".repeat(1500),
+            expected_version: 1,
+        };
+        let cancelled = run(async move { port.cancel_leave(&cancel, "leave-key-2").await });
+        assert!(cancelled.is_ok(), "gave {cancelled:?}");
     }
 
     fn leave_policy_rule(leave_type_id: &str) -> LeavePolicyRule {
@@ -27277,8 +30398,43 @@ mod exit_tests {
         let calls = rec.calls();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].0, "POST null");
-        assert!(calls[0].1.ends_with("/people/organization/drafts/draft-1/continue"));
+        assert!(calls[0].1.ends_with("/people/organization/drafts/draft-1/preview"));
+        assert!(!calls[0].1.contains("/continue"));
         assert!(calls[1].1.ends_with("/people/organization/drafts/draft-1/preview"));
+    }
+
+    #[test]
+    fn org_draft_by_id_reads_by_id_without_continue() {
+        let rec = Rec::new(200, &org_review_draft_body("co1", "draft"));
+        let port = http(rec.clone());
+        let view = run(port.get_org_draft_by_id("draft-1", "people-org-read:abc123"))
+            .expect("draft by id");
+        assert_eq!(view.draft.expect("draft").id, "draft-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST null");
+        assert!(calls[0].1.ends_with("/people/organization/drafts/draft-1/preview"));
+        assert!(!calls[0].1.contains("/continue"));
+        let foreign_rec = Rec::new(200, &org_review_draft_body("co2", "draft"));
+        let foreign_port = http(foreign_rec.clone());
+        assert_eq!(
+            run(foreign_port.get_org_draft_by_id("draft-1", "people-org-read:abc123"))
+                .expect_err("foreign company draft by id"),
+            PeopleError::Unavailable("malformed organization draft".into())
+        );
+        let foreign_calls = foreign_rec.calls();
+        assert_eq!(foreign_calls.len(), 1);
+        assert_eq!(foreign_calls[0].0, "POST null");
+        assert!(foreign_calls[0].1.ends_with("/people/organization/drafts/draft-1/preview"));
+        assert!(!foreign_calls[0].1.contains("/continue"));
+        let empty_rec = org_review_rec(vec![]);
+        let empty_port = http(empty_rec.clone());
+        assert_eq!(
+            run(empty_port.get_org_draft_by_id("", "people-org-read:abc123"))
+                .expect_err("empty draft id"),
+            PeopleError::Invalid("organization draft id is required".into())
+        );
+        assert_eq!(empty_rec.calls().len(), 0);
     }
 
     #[test]
@@ -27307,6 +30463,63 @@ mod exit_tests {
                 .expect_err("malformed preview"),
             PeopleError::Unavailable("malformed draft preview".into())
         );
+    }
+
+    #[test]
+    fn org_draft_review_uses_distinct_keys_per_body_and_rejects_stale_ready_preview() {
+        let rec = org_review_rec(vec![
+            Ok((200, org_review_draft_body("co1", "draft"))),
+            Ok((200, org_review_preview_body())),
+        ]);
+        let port = http(rec.clone());
+        run(port.get_org_draft_review("draft-1", "people-org-review:abc123")).expect("review");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST null");
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("people-org-review:abc123:read")
+        );
+        assert_eq!(
+            header(&calls[1].2, "idempotency-key"),
+            Some("people-org-review:abc123:preview")
+        );
+        assert_ne!(calls[0].0, calls[1].0);
+        let stale_ready = org_review_preview_body()
+            .replace(r#""staleSources":[]"#, r#""staleSources":["person:eng-1"]"#);
+        let stale = http(org_review_rec(vec![
+            Ok((200, org_review_draft_body("co1", "draft"))),
+            Ok((200, stale_ready)),
+        ]));
+        assert_eq!(
+            run(stale.get_org_draft_review("draft-1", "people-org-review:abc123"))
+                .expect_err("stale ready preview"),
+            PeopleError::Unavailable("malformed draft preview".into())
+        );
+        let stale_blocked = org_review_preview_body()
+            .replace(r#""staleSources":[]"#, r#""staleSources":["person:eng-1"]"#)
+            .replace(r#""ready":true"#, r#""ready":false"#)
+            .replace(
+                r#""blockers":[],"legacy""#,
+                r#""blockers":["Source records changed."],"legacy""#,
+            );
+        let blocked = http(org_review_rec(vec![
+            Ok((200, org_review_draft_body("co1", "draft"))),
+            Ok((200, stale_blocked)),
+        ]));
+        let review = run(blocked.get_org_draft_review("draft-1", "people-org-review:abc123"))
+            .expect("stale blocked preview");
+        assert!(!review.preview.ready);
+        assert_eq!(review.preview.stale_sources, vec!["person:eng-1"]);
+        let long_key = "k".repeat(180);
+        let long_rec = org_review_rec(vec![]);
+        let long_port = http(long_rec.clone());
+        assert_eq!(
+            run(long_port.get_org_draft_review("draft-1", &long_key))
+                .expect_err("oversized caller key"),
+            PeopleError::Invalid("Use a valid Idempotency-Key for this action.".into())
+        );
+        assert_eq!(long_rec.calls().len(), 0);
     }
 
     fn org_submit() -> OrgDraftSubmit {

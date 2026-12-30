@@ -21,7 +21,7 @@ use erpx_admin_product_ui::port::{
     PlatformProvisionRow, PlatformSlot, Pool,
     ReadinessEvidenceEntry, ReadinessEvidenceFile, ReadinessGate, ReadinessInputs,
     ReadinessRelease, ReadinessScope, ReadinessWorkspace, RecoverDeadLetterDraft,
-    RecoverDeadLetterResult, RecordDetail,
+    RecoverDeadLetterResult, RecordDetail, RunMigrationDraft, RunMigrationResult,
     RecordKind, Session, SessionAction, SessionChange, TechnologyApplication,
     TechnologyOperation, TechnologyOrganizationNode, TechnologyOrganizationWorkspace,
     TechnologyWorkspace, UsageGroup,
@@ -1789,6 +1789,7 @@ struct Fake {
     iam_assignment_writes: Arc<Mutex<Vec<String>>>,
     governance_reads: Arc<Mutex<usize>>,
     recover_writes: Arc<Mutex<Vec<String>>>,
+    migration_writes: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fake {
@@ -1835,6 +1836,7 @@ impl Fake {
             iam_assignment_writes: Arc::new(Mutex::new(Vec::new())),
             governance_reads: Arc::new(Mutex::new(0)),
             recover_writes: Arc::new(Mutex::new(Vec::new())),
+            migration_writes: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1978,6 +1980,7 @@ impl Fake {
             iam_assignment_writes: Arc::new(Mutex::new(Vec::new())),
             governance_reads: Arc::new(Mutex::new(0)),
             recover_writes: Arc::new(Mutex::new(Vec::new())),
+            migration_writes: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -2343,6 +2346,30 @@ impl AdminPort for Fake {
                 previous_attempts: draft.expected_attempts,
                 previous_error: draft.expected_last_error.clone(),
                 recovered_at: 1730004000000,
+            })
+        })
+    }
+
+    fn run_holding_migration<'a>(
+        &'a self,
+        draft: &'a RunMigrationDraft,
+        key: &'a str,
+    ) -> Fut<'a, RunMigrationResult> {
+        self.migration_writes.lock().unwrap().push(format!(
+            "{}:{}:{}",
+            draft.holding_id, draft.reason, key
+        ));
+        let holding_id = draft.holding_id.clone();
+        Box::pin(async move {
+            Ok(RunMigrationResult {
+                run_id: "run-syn-1".to_owned(),
+                holding_id,
+                track: "holding-write".to_owned(),
+                status: "succeeded".to_owned(),
+                applied_before: 7,
+                applied_after: 8,
+                pending: Vec::new(),
+                finished_at: 1730004000000,
             })
         })
     }
@@ -3746,6 +3773,10 @@ fn brand_workspace_renders_lists_and_forms() {
     assert_has(&rendered, "logo-1");
     assert_has(&rendered, "New Brand draft");
     assert_has(&rendered, "Save draft");
+    assert_has(&rendered, "Draft version 3 preview");
+    assert_has(&rendered, "Draft tagline");
+    assert_has(&rendered, "#112233");
+    assert_has(&rendered, "Identity preview");
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
     assert!(rendered.tags.iter().any(|tag| tag == "input"));
     assert!(rendered.tags.iter().any(|tag| tag == "select"));
@@ -3778,6 +3809,10 @@ fn brand_workspace_view_only_denies_media_and_hides_logos() {
     assert_has(&rendered, "cannot open brand media");
     assert_lacks(&rendered, "logo-1");
     assert_lacks(&rendered, "Acme logo");
+    assert_lacks(&rendered, "Draft version 3 preview");
+    assert_lacks(&rendered, "Draft tagline");
+    assert_lacks(&rendered, "#112233");
+    assert_lacks(&rendered, "Identity preview");
 }
 
 #[test]
@@ -3898,6 +3933,7 @@ fn brand_draft_record_renders_detail_and_actions() {
     assert_has(&rendered, "Acme New");
     assert_has(&rendered, "Draft tagline");
     assert_has(&rendered, "Save reviewed changes");
+    assert_has(&rendered, "Identity preview");
     assert_has(&rendered, "Publish identity");
     assert_has(&rendered, "Cancel draft");
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
@@ -3919,8 +3955,10 @@ fn brand_draft_record_own_draft_shows_independent_note() {
 fn brand_draft_record_view_only_shows_permission_note() {
     let rendered = render(brand_draft_root, props(brand_view_only(), "bd-1"));
     assert_has(&rendered, "Brand draft");
+    assert_has(&rendered, "Draft tagline");
     assert_has(&rendered, "organization.manage permission");
     assert_has(&rendered, "Publish identity");
+    assert_lacks(&rendered, "Identity preview");
 }
 
 #[test]
@@ -4556,6 +4594,41 @@ fn operations_auditor_cannot_recover_failed_job() {
     live.click("Recover failed job");
     assert_eq!(writes.lock().unwrap().len(), 0);
     assert!(!live.showing("was queued again"));
+}
+
+#[test]
+fn operations_migration_runs_synthetic_receipt_for_seeded_holding() {
+    let fake = Fake::sample();
+    let writes = fake.migration_writes.clone();
+    let mut live = Live::start(operations_root, fake, "");
+    assert!(live.showing("Run a Holding migration"));
+    live.fill("ad-ops-migrate-reason", "Apply reviewed write migrations");
+    live.click("Run holding migration");
+    assert!(live.showing(
+        "Migration run-syn-1 for h004 succeeded: 7 applied before, 8 after, 0 pending."
+    ));
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert!(
+        writes[0].starts_with("h004:Apply reviewed write migrations:"),
+        "unexpected migration write {:?}",
+        writes[0]
+    );
+}
+
+#[test]
+fn operations_auditor_cannot_run_migration() {
+    let mut fake = Fake::sample();
+    if let Some(page) = &mut fake.operations {
+        page.actor_role = "platform_auditor".into();
+    }
+    let writes = fake.migration_writes.clone();
+    let mut live = Live::start(operations_root, fake, "");
+    assert!(live.showing("Your role can view Platform operations but cannot change them"));
+    live.fill("ad-ops-migrate-reason", "Apply reviewed write migrations");
+    live.click("Run holding migration");
+    assert_eq!(writes.lock().unwrap().len(), 0);
+    assert!(!live.showing("Migration run-syn-1"));
 }
 
 #[test]

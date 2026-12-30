@@ -12488,6 +12488,29 @@ pub fn connect_ready(page: &ProviderConnectionPage) -> bool {
     page.branch_id.is_none() && page.can_configure_provider
 }
 
+pub fn provider_setup_pending(page: &ProviderConnectionPage) -> bool {
+    page.jobs.iter().any(|job| {
+        matches!(
+            job.kind.as_str(),
+            "stripe_native_connect" | "stripe_native_refresh"
+        ) && matches!(job.state.as_str(), "pending" | "running")
+    })
+}
+
+pub fn provider_setup_unknown(page: &ProviderConnectionPage) -> bool {
+    !provider_setup_pending(page) && page.jobs.len() >= 50
+}
+
+pub fn provider_onboarding_ok(url: &str) -> bool {
+    url.chars().count() <= 4096
+        && url.starts_with("https://connect.stripe.com/")
+        && !url.bytes().any(|byte| byte <= 0x20 || byte >= 0x7f || byte == b'\\')
+}
+
+pub fn provider_provision_ready(page: &ProviderConnectionPage) -> bool {
+    connect_ready(page) && !provider_setup_pending(page)
+}
+
 pub fn attach_ready(
     page: &ProviderConnectionPage,
     job: &ProviderJob,
@@ -12879,36 +12902,50 @@ fn ProviderPaymentsBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element
                     section { class: "pos-card", aria_label: "Provider connection",
                         p { class: "pos-line", "Account {conn.account_id} · {conn.state} · {provider_mode_label(conn.livemode)}" }
                         p { class: "pos-muted", "Charges {provider_onoff(conn.charges_enabled)} · Payouts {provider_onoff(conn.payouts_enabled)} · Card {provider_onoff(conn.card_enabled)} · PromptPay {provider_onoff(conn.promptpay_enabled)}" }
-                        if !conn.onboarding_url.is_empty() {
-                            p { class: "pos-muted", "Onboarding: {conn.onboarding_url}" }
+                        p { class: "pos-muted", "Native Stripe card, PromptPay, and refund actions need this account verified through the native provider. Refreshing re-checks this connected account with Stripe, queues a new onboarding link when Stripe requires one, and never creates a second account. Reload after the provider job finishes to confirm the state." }
+                        if provider_setup_pending(page) {
+                            p { class: "pos-muted", role: "status", "Provider setup is already in progress. Reload to confirm its state." }
+                        }
+                        if provider_setup_unknown(page) {
+                            p { class: "pos-muted", role: "status", "Recent provider jobs shown are full. Setup may already be in progress beyond this list; the server confirms before creating another job. Reload to confirm its state." }
+                        }
+                        if provider_onboarding_ok(&conn.onboarding_url) {
+                            a { class: "pos-btn pos-btn-ghost", href: "{conn.onboarding_url}", target: "_blank", rel: "noreferrer", "Continue Stripe onboarding" }
                         }
                         {
                             let live = conn.livemode;
+                            let pending = provider_setup_pending(page);
                             rsx! {
                                 button {
                                     class: "pos-btn",
                                     type: "button",
-                                    disabled: busy || uncertain_now || !connect_ready(page),
+                                    disabled: busy || uncertain_now || !provider_provision_ready(page),
                                     onclick: move |_| connect_act.set(Some((live, true))),
-                                    "Refresh provider connection"
+                                    if pending { "Provider setup in progress" } else { "Refresh provider connection" }
                                 }
                             }
                         }
                     }
                 } else {
                     p { class: "pos-muted", "No provider is connected for this company." }
+                    if provider_setup_pending(page) {
+                        p { class: "pos-muted", role: "status", "Provider setup is already in progress. Reload to confirm its state." }
+                    }
+                    if provider_setup_unknown(page) {
+                        p { class: "pos-muted", role: "status", "Recent provider jobs shown are full. Setup may already be in progress beyond this list; the server confirms before creating another job. Reload to confirm its state." }
+                    }
                     div { class: "pos-fields",
                         button {
                             class: "pos-btn",
                             type: "button",
-                            disabled: busy || uncertain_now || !connect_ready(page),
+                            disabled: busy || uncertain_now || !provider_provision_ready(page),
                             onclick: move |_| connect_act.set(Some((false, false))),
                             "Connect test account"
                         }
                         button {
                             class: "pos-btn pos-btn-ghost",
                             type: "button",
-                            disabled: busy || uncertain_now || !connect_ready(page),
+                            disabled: busy || uncertain_now || !provider_provision_ready(page),
                             onclick: move |_| connect_act.set(Some((true, false))),
                             "Connect live account"
                         }
@@ -17143,6 +17180,43 @@ mod tests {
         assert!(!provider_email_ok("payer@example"));
         assert!(!provider_email_ok("payer@@example.com"));
         assert_eq!(provider_done_text("settlement.match"), "Payout matched to bank evidence. Reload to confirm.");
+        assert!(!provider_setup_pending(&page));
+        assert!(provider_provision_ready(&page));
+        let mut setup_job = refund_job.clone();
+        setup_job.kind = "stripe_native_refresh".to_owned();
+        setup_job.state = "running".to_owned();
+        let pending_page = ProviderConnectionPage { jobs: vec![setup_job.clone()], ..page.clone() };
+        assert!(provider_setup_pending(&pending_page));
+        assert!(!provider_provision_ready(&pending_page));
+        assert!(connect_ready(&pending_page));
+        setup_job.state = "completed".to_owned();
+        let done_page = ProviderConnectionPage { jobs: vec![setup_job], ..page.clone() };
+        assert!(!provider_setup_pending(&done_page));
+        assert!(provider_provision_ready(&done_page));
+        assert!(provider_onboarding_ok("https://connect.stripe.com/onboard/abc"));
+        assert!(!provider_onboarding_ok("http://connect.stripe.com/onboard/abc"));
+        assert!(!provider_onboarding_ok("https://connect.example.test/onboard"));
+        assert!(!provider_onboarding_ok("https://connect.stripe.com.evil.test/onboard"));
+        assert!(!provider_onboarding_ok("https://connect.stripe.com/onboard abc"));
+        assert!(!provider_onboarding_ok(""));
+        assert!(!provider_setup_unknown(&page));
+        let short_page = ProviderConnectionPage { jobs: vec![refund_job.clone(); 49], ..page.clone() };
+        assert!(!provider_setup_pending(&short_page));
+        assert!(!provider_setup_unknown(&short_page));
+        assert!(provider_provision_ready(&short_page));
+        let full_page = ProviderConnectionPage { jobs: vec![refund_job.clone(); 50], ..page.clone() };
+        assert!(!provider_setup_pending(&full_page));
+        assert!(provider_setup_unknown(&full_page));
+        assert!(provider_provision_ready(&full_page));
+        let mut full_jobs = vec![refund_job.clone(); 49];
+        let mut pending_job = refund_job.clone();
+        pending_job.kind = "stripe_native_connect".to_owned();
+        pending_job.state = "pending".to_owned();
+        full_jobs.push(pending_job);
+        let full_pending_page = ProviderConnectionPage { jobs: full_jobs, ..page.clone() };
+        assert!(provider_setup_pending(&full_pending_page));
+        assert!(!provider_setup_unknown(&full_pending_page));
+        assert!(!provider_provision_ready(&full_pending_page));
     }
 
     #[test]

@@ -1360,6 +1360,20 @@ fn work_record_renders_detail_history_and_spares() {
 #[test]
 fn asset_record_maintenance_shows_posted_spare_journal_links() {
     let mut fake = Fake::sample();
+    if let Some(detail) = &mut fake.asset_detail {
+        if let Some(reference) = detail.maintenance.first_mut() {
+            reference.status = "scheduled".to_owned();
+        }
+    }
+    if let Some(work) = &mut fake.work_detail {
+        work.history.push(WorkEvent {
+            action: "start".to_owned(),
+            actor_id: "u2".to_owned(),
+            reason: "Started from register".to_owned(),
+            status: "in_progress".to_owned(),
+            version: 3,
+        });
+    }
     fake.work_journals = Some(WorkJournalView {
         can_read_finance: true,
         journals: vec![ConsumptionJournal {

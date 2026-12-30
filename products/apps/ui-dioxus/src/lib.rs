@@ -72,8 +72,9 @@ pub use plan::{
     plan_with_start, same_plan_intent, shift_plan_date, valid_plan_date,
 };
 pub use executive::{
-    ExecutiveDataSection, ExecutiveList, ExecutiveRecord, executive_draft, executive_row,
-    executive_rows, executive_value_text, executive_widget_row, executive_widget_sub,
+    ExecutiveDataSection, ExecutiveDowntimeEvidenceSection, ExecutiveList, ExecutiveRecord,
+    downtime_row, executive_draft, executive_row, executive_rows, executive_value_text,
+    executive_widget_row, executive_widget_sub,
 };
 pub use port::{
     AppsError, AppsPort, CAL_MAX_VERSION, CalAnnouncementStatus, CalAppointmentDraft,
@@ -81,8 +82,11 @@ pub use port::{
     CalGuest, CalHierarchy, CalHistory, CalMode, CalNode, CalPage, CalParticipant, CalPerson,
     CalPreset, CalQuery, CalReceipt, CalRecurrence, CalResponse, CalScope, CalSource, CalView,
     ChannelsPage, CommentPage, ConversationOverview, ConversationPage, DailyPlanView,
-    EXECUTIVE_MAX_VERSION, ExecutiveAccessSetup, ExecutiveAppearance, ExecutiveData,
-    ExecutiveDefinition, ExecutiveFilters, ExecutiveLibrary, ExecutiveReport, ExecutiveRevision,
+    EXECUTIVE_DOWNTIME_METRIC, EXECUTIVE_DOWNTIME_PROVIDER, EXECUTIVE_MAX_VERSION,
+    ExecutiveAccessSetup, ExecutiveAppearance, ExecutiveData, ExecutiveDefinition,
+    ExecutiveDowntimeItem, ExecutiveDowntimePage, ExecutiveDowntimeQuery,
+    ExecutiveDowntimeRecord, ExecutiveFilters, ExecutiveLibrary, ExecutiveReport,
+    ExecutiveRevision,
     ExecutiveShare, ExecutiveSummary, ExecutiveWidget, FEED_MAX_VERSION, FeedActionReceipt,
     HANDBOOK_MAX_VERSION,
     HandbookAction, HandbookArticle, HandbookCategory, HandbookDetail, HandbookEditor,

@@ -21,8 +21,8 @@ use crate::quick_access::{
 };
 use crate::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fulfillment,
-    OrgChoice, OrgList, OrgSwitch, PendingRefund, SupportEvidenceSet, TimelineDetail,
-    TimelineItem, TimelinePage,
+    NextFollowup, OrgChoice, OrgList, OrgSwitch, PendingRefund, SalesSummary,
+    SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
     stale_org_error,
 };
 use crate::support_threads::{SupportThreads, thread_visible};
@@ -150,6 +150,21 @@ pub fn timeline_rows(page: &TimelinePage) -> Vec<Row> {
         .collect()
 }
 
+pub fn summary_count(count: Option<i64>) -> String {
+    match count {
+        Some(count) => count.to_string(),
+        None => "Restricted".to_owned(),
+    }
+}
+
+pub fn followup_href(followup: &NextFollowup) -> Option<String> {
+    href_segment(&followup.id).then(|| format!("/customer-followups/{}", followup.id))
+}
+
+pub fn summary_matches(summary: &SalesSummary, customer_id: &str) -> bool {
+    summary.customer.id == customer_id
+}
+
 pub fn append_customers(into: &mut Vec<Customer>, page: &CustomerPage) {
     for customer in &page.items {
         if !into.iter().any(|seen: &Customer| seen.id == customer.id) {
@@ -245,6 +260,49 @@ pub fn order_tracking_href(doc: &Doc) -> Option<String> {
     }
     let href = format!("/commerce/orders/{}", doc.order_id);
     safe_href(&href).map(str::to_owned)
+}
+
+fn commerce_ref(href: &str) -> Option<(&str, &str)> {
+    let rest = href.strip_prefix("/commerce/orders/")?;
+    if let Some(id) = rest.strip_suffix("/notes") {
+        return href_segment(id).then_some((id, "/notes"));
+    }
+    href_segment(rest).then_some((rest, ""))
+}
+
+fn order_kind(item: &TimelineItem) -> Option<&'static str> {
+    if item.source_type != "order" {
+        return None;
+    }
+    match item.title.split_once(" · ")?.0 {
+        "sales" => Some("sales"),
+        "quote" => Some("quote"),
+        _ => None,
+    }
+}
+
+pub fn timeline_href(item: &TimelineItem, page: &[TimelineItem], slug: &str) -> Option<String> {
+    let known = (|| {
+        let (id, suffix) = commerce_ref(&item.href)?;
+        href_segment(slug).then_some(())?;
+        let mut kind: Option<&'static str> = None;
+        for other in page {
+            if other.source_type == "order" && other.source_id == id {
+                let found = order_kind(other)?;
+                match kind {
+                    None => kind = Some(found),
+                    Some(want) if want != found => return None,
+                    Some(_) => {}
+                }
+            }
+        }
+        let kind = kind?;
+        let section = if suffix.is_empty() { "/overview" } else { suffix };
+        Some(format!(
+            "/holdings/{slug}/customers-sales/sales/documents/{kind}/{id}{section}"
+        ))
+    })();
+    known.or_else(|| safe_href(&item.href).map(str::to_owned))
 }
 
 pub fn fulfillment_line(fulfillment: &Fulfillment) -> String {
@@ -782,6 +840,7 @@ fn timeline_detail(
     source: Option<&str>,
     on_source: Callback<Option<String>>,
     reload: Callback<()>,
+    holding_slug: &str,
 ) -> Element {
     let customer = &page.customer;
     let sources = timeline_sources(page);
@@ -835,16 +894,107 @@ fn timeline_detail(
             for item in shown {
                 div { key: "{item.id}", class: "cus-row cus-row-static",
                     span {
-                        if let Some(href) = safe_href(&item.href) {
+                        if let Some(href) = timeline_href(item, &page.items, holding_slug) {
                             a { class: "cus-row-title cus-link", href: "{href}", "{item.title}" }
                         } else {
                             span { class: "cus-row-title", "{item.title}" }
                         }
                         span { class: "cus-row-sub", "{join_bits(&[&item.source_type, &item.status])}" }
+                        span { class: "cus-row-sub", "{format_day(item.at)}" }
                     }
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesSummaryStrip(port: Arc<dyn CustomerPort>, customer_id: String) -> Element {
+    let held_port = port.clone();
+    let held_id = customer_id.clone();
+    let summary = use_resource(move || {
+        let p = held_port.clone();
+        let id = held_id.clone();
+        async move {
+            let stamp = scoped_stamp(&p);
+            if id.is_empty() {
+                return (stamp, id, Ok(None));
+            }
+            let org = p.active_organization();
+            let outcome = p.sales_summary(&id).await;
+            let outcome = if tl_stale(&p, &org, &stamp) {
+                Err(stale_org_error())
+            } else {
+                outcome.map(Some)
+            };
+            (stamp, id, outcome)
+        }
+    });
+    let got = summary.read();
+    let fresh = match (*got).as_ref() {
+        Some((seen_stamp, seen_id, outcome))
+            if *seen_stamp == scoped_stamp(&port) && *seen_id == customer_id =>
+        {
+            Some(outcome)
+        }
+        _ => None,
+    };
+    let retry = Callback::new(move |_: ()| {
+        let mut s = summary;
+        s.restart();
+    });
+    match view(fresh) {
+        View::Wait => rsx! {
+            p { class: "cus-muted", "Loading summary…" }
+        },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready(outcome) => match outcome {
+            None => rsx! {
+                span {}
+            },
+            Some(summary) => {
+                if !summary_matches(summary, &customer_id) {
+                    let bad = CustomerError::Unavailable("invalid customer sales summary".to_owned());
+                    fail_block(&bad, retry)
+                } else {
+                    let orders = summary.open_orders.to_string();
+                    let opportunities = summary_count(summary.open_opportunities);
+                    let support = summary_count(summary.open_support);
+                    rsx! {
+                        section { class: "cus-tiles", aria_label: "Customer sales summary",
+                            div { class: "cus-tile",
+                                span { class: "cus-tile-label", "Open orders" }
+                                span { class: "cus-tile-value", "{orders}" }
+                            }
+                            div { class: "cus-tile",
+                                span { class: "cus-tile-label", "Open opportunities" }
+                                span { class: "cus-tile-value", "{opportunities}" }
+                            }
+                            div { class: "cus-tile",
+                                span { class: "cus-tile-label", "Open support" }
+                                span { class: "cus-tile-value", "{support}" }
+                            }
+                            div { class: "cus-tile",
+                                span { class: "cus-tile-label", "Next follow-up" }
+                                match &summary.next_followup {
+                                    Some(followup) => rsx! {
+                                        if let Some(href) = followup_href(followup) {
+                                            a { class: "cus-tile-value cus-link", href: "{href}", "{followup.due_date}" }
+                                        } else {
+                                            span { class: "cus-tile-value", "{followup.due_date}" }
+                                        }
+                                        span { class: "cus-tile-caption", "{followup.action}" }
+                                    },
+                                    None => rsx! {
+                                        span { class: "cus-tile-value", "No follow-up" }
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
     }
 }
 
@@ -854,13 +1004,14 @@ fn timeline_section(
     on_source: Callback<Option<String>>,
     retry: Callback<()>,
     load_more: Callback<()>,
+    holding_slug: &str,
 ) -> Element {
     if timeline_revoked(load) {
         return fail_block(load.more_error.as_ref().expect("revoked load"), retry);
     }
     match &load.detail {
         Some(detail) => rsx! {
-            {timeline_detail(detail, source, on_source, retry.clone())}
+            {timeline_detail(detail, source, on_source, retry.clone(), holding_slug)}
             if let Some(error) = &load.more_error {
                 {more_error_block(error, retry)}
             }
@@ -2636,12 +2787,18 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                 }
             }
             if let Some(id) = &want {
+                section { class: "cus-card", aria_label: "Customer sales summary",
+                    h2 { class: "cus-h2", "Sales summary" }
+                    div { key: "summary-{id}-{scoped_stamp(&port)}",
+                        { SalesSummaryStrip(port.clone(), id.clone()) }
+                    }
+                }
                 section { class: "cus-card", aria_label: "Customer record",
                     h2 { class: "cus-h2", "Customer {id}" }
                     match view(fresh_record) {
                         View::Wait => rsx! { p { class: "cus-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(load) => timeline_section(load, current_source.as_deref(), pick_source, retry_record, load_more_tl),
+                        View::Ready(load) => timeline_section(load, current_source.as_deref(), pick_source, retry_record, load_more_tl, &holding_slug),
                     }
                 }
             }
@@ -2800,7 +2957,13 @@ pub fn CustomerRecord(
                 match view(fresh_record) {
                     View::Wait => rsx! { p { class: "cus-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(load) => timeline_section(load, current_source.as_deref(), pick_source, retry, load_more_tl),
+                    View::Ready(load) => timeline_section(load, current_source.as_deref(), pick_source, retry, load_more_tl, &holding_slug),
+                }
+            }
+            section { class: "cus-card", aria_label: "Customer sales summary",
+                h2 { class: "cus-h2", "Sales summary" }
+                div { key: "summary-{id}-{stamp}-{epoch}",
+                    { SalesSummaryStrip(port.clone(), id.clone()) }
                 }
             }
             section { class: "cus-card", aria_label: "Contact notes",
@@ -4042,6 +4205,187 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    struct SummaryCustomer {
+        outcome: Result<SalesSummary, CustomerError>,
+    }
+
+    impl CustomerPort for SummaryCustomer {
+        fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+            Box::pin(async move {
+                Ok(CustomerPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                })
+            })
+        }
+
+        fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn get_customer_page<'a>(
+            &'a self,
+            _id: &'a str,
+            _cursor: Option<&'a str>,
+        ) -> Fut<'a, Option<TimelineDetail>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn sales_summary<'a>(
+            &'a self,
+            _customer_id: &'a str,
+        ) -> Fut<'a, SalesSummary> {
+            let outcome = self.outcome.clone();
+            Box::pin(async move { outcome })
+        }
+
+        fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+            Box::pin(async move {
+                Ok(DocPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+            Box::pin(async move { Ok(None) })
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct RecordProps {
+        port: PortWrap,
+    }
+
+    fn record_root(props: RecordProps) -> Element {
+        CustomerRecord(props.port.0, "acme".to_owned(), "c1".to_owned())
+    }
+
+    fn summary_record_texts(port: Arc<dyn CustomerPort>) -> Vec<String> {
+        let mut dom = VirtualDom::new_with_props(record_root, RecordProps { port: PortWrap(port) });
+        let mut texts = Vec::new();
+        collect(&mut texts, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut texts, &mutations);
+            if done {
+                break;
+            }
+        }
+        texts
+    }
+
+    fn sales_summary(customer_id: &str) -> SalesSummary {
+        SalesSummary {
+            customer: Customer {
+                id: customer_id.to_owned(),
+                name: "Ada Lovelace".to_owned(),
+                code: "C-1".to_owned(),
+            },
+            next_followup: Some(NextFollowup {
+                id: "f1".to_owned(),
+                due_date: "2026-01-05".to_owned(),
+                action: "Call supplier".to_owned(),
+                order_id: "o1".to_owned(),
+            }),
+            open_orders: 3,
+            open_opportunities: None,
+            open_support: Some(2),
+        }
+    }
+
+    #[test]
+    fn sales_summary_strip_shows_server_counts_restricted_and_followup() {
+        let port = Arc::new(SummaryCustomer {
+            outcome: Ok(sales_summary("c1")),
+        });
+        let texts = summary_record_texts(port);
+        assert!(has(&texts, "Open orders"), "{texts:?}");
+        assert!(has(&texts, "Restricted"), "{texts:?}");
+        assert!(has(&texts, "2026-01-05"), "{texts:?}");
+        assert!(has(&texts, "Call supplier"), "{texts:?}");
+        assert!(has(&texts, "/customer-followups/f1"), "{texts:?}");
+    }
+
+    #[test]
+    fn sales_summary_strip_rejects_mismatched_customer() {
+        let port = Arc::new(SummaryCustomer {
+            outcome: Ok(sales_summary("other")),
+        });
+        let texts = summary_record_texts(port);
+        assert!(has(&texts, "invalid customer sales summary"), "{texts:?}");
+        assert!(!has(&texts, "Call supplier"), "{texts:?}");
+    }
+
+    #[test]
+    fn sales_summary_strip_sign_in_required_on_unauthorized() {
+        let port = Arc::new(SummaryCustomer {
+            outcome: Err(CustomerError::Unauthorized),
+        });
+        let texts = summary_record_texts(port);
+        assert!(has(&texts, SIGN_IN_TEXT), "{texts:?}");
+        assert!(!has(&texts, "Open orders"), "{texts:?}");
+    }
+
+    #[test]
+    fn summary_count_maps_none_to_restricted() {
+        assert_eq!(summary_count(None), "Restricted");
+        assert_eq!(summary_count(Some(0)), "0");
+        assert_eq!(summary_count(Some(7)), "7");
+        let followup = NextFollowup {
+            id: "f1".to_owned(),
+            due_date: "2026-01-05".to_owned(),
+            action: "Call".to_owned(),
+            order_id: "o1".to_owned(),
+        };
+        assert_eq!(followup_href(&followup).as_deref(), Some("/customer-followups/f1"));
+    }
+
+    #[test]
+    fn followup_href_rejects_unsafe_identifiers() {
+        for id in [
+            "",
+            ".",
+            "..",
+            "f 1",
+            "f%1",
+            "f%2f..%2fx",
+            "f/../x",
+            "f\\x",
+            "f?x=1",
+            "f#crm-activities",
+            "f\" onclick=\"evil",
+            "f\nx",
+            "ก-1",
+            "f\x7f",
+        ] {
+            let followup = NextFollowup {
+                id: id.to_owned(),
+                due_date: "2026-01-05".to_owned(),
+                action: "Call".to_owned(),
+                order_id: "o1".to_owned(),
+            };
+            assert_eq!(followup_href(&followup), None, "id {id:?} must not link");
+        }
+    }
+
+    #[test]
+    fn sales_summary_keeps_followup_as_plain_text_when_id_is_unsafe() {
+        let mut summary = sales_summary("c1");
+        summary.next_followup.as_mut().expect("followup").id =
+            "f 1%2fก/../x?y#crm-activities".to_owned();
+        let port = Arc::new(SummaryCustomer {
+            outcome: Ok(summary),
+        });
+        let texts = summary_record_texts(port);
+        assert!(has(&texts, "Open orders"), "{texts:?}");
+        assert!(has(&texts, "2026-01-05"), "{texts:?}");
+        assert!(has(&texts, "Call supplier"), "{texts:?}");
+        assert!(!has(&texts, "/customer-followups/"), "{texts:?}");
     }
 
     fn ticket_texts(route: PublicRoute) -> Vec<String> {
@@ -6011,6 +6355,147 @@ mod tests {
         }
         doc.order_id = "o".repeat(129);
         assert_eq!(order_tracking_href(&doc), None);
+    }
+
+    fn tl_item(
+        id: &str,
+        source_id: &str,
+        source_type: &str,
+        title: &str,
+        href: &str,
+    ) -> TimelineItem {
+        TimelineItem {
+            id: id.to_owned(),
+            source_id: source_id.to_owned(),
+            source_type: source_type.to_owned(),
+            title: title.to_owned(),
+            status: "open".to_owned(),
+            version: 1,
+            at: 1,
+            href: href.to_owned(),
+        }
+    }
+
+    #[test]
+    fn timeline_href_rewrites_sales_and_quote_orders_to_dioxus_overview() {
+        let sales = tl_item(
+            "order:ord-1",
+            "ord-1",
+            "order",
+            "sales · SO-1",
+            "/commerce/orders/ord-1",
+        );
+        assert_eq!(
+            timeline_href(&sales, std::slice::from_ref(&sales), "acme").as_deref(),
+            Some("/holdings/acme/customers-sales/sales/documents/sales/ord-1/overview")
+        );
+        let quote = tl_item(
+            "order:q-1",
+            "q-1",
+            "order",
+            "quote · QT-1",
+            "/commerce/orders/q-1",
+        );
+        assert_eq!(
+            timeline_href(&quote, std::slice::from_ref(&quote), "acme").as_deref(),
+            Some("/holdings/acme/customers-sales/sales/documents/quote/q-1/overview")
+        );
+    }
+
+    #[test]
+    fn timeline_href_rewrites_notes_only_from_a_sibling_order_kind() {
+        let quote = tl_item(
+            "order:q-1",
+            "q-1",
+            "order",
+            "quote · QT-1",
+            "/commerce/orders/q-1",
+        );
+        let contact = tl_item(
+            "contact:n-1",
+            "n-1",
+            "contact",
+            "Contact · Email",
+            "/commerce/orders/q-1/notes",
+        );
+        assert_eq!(
+            timeline_href(&contact, &[quote.clone(), contact.clone()], "acme").as_deref(),
+            Some("/holdings/acme/customers-sales/sales/documents/quote/q-1/notes")
+        );
+        assert_eq!(
+            timeline_href(&contact, std::slice::from_ref(&contact), "acme").as_deref(),
+            Some("/commerce/orders/q-1/notes")
+        );
+    }
+
+    #[test]
+    fn timeline_href_keeps_authoritative_dispatch_when_kind_is_unavailable() {
+        let unknown = tl_item(
+            "order:ord-1",
+            "ord-1",
+            "order",
+            "invoice · INV-1",
+            "/commerce/orders/ord-1",
+        );
+        assert_eq!(
+            timeline_href(&unknown, std::slice::from_ref(&unknown), "acme").as_deref(),
+            Some("/commerce/orders/ord-1")
+        );
+        let fulfillment = tl_item(
+            "fulfillment:f-1",
+            "f-1",
+            "fulfillment",
+            "Fulfillment · FUL-1",
+            "/commerce/orders/ord-1",
+        );
+        assert_eq!(
+            timeline_href(&fulfillment, std::slice::from_ref(&fulfillment), "acme").as_deref(),
+            Some("/commerce/orders/ord-1")
+        );
+        let sales = tl_item(
+            "order:ord-1",
+            "ord-1",
+            "order",
+            "sales · SO-1",
+            "/commerce/orders/ord-1",
+        );
+        let quote = tl_item(
+            "order:ord-1-bis",
+            "ord-1",
+            "order",
+            "quote · QT-1",
+            "/commerce/orders/ord-1",
+        );
+        assert_eq!(
+            timeline_href(&sales, &[sales.clone(), quote], "acme").as_deref(),
+            Some("/commerce/orders/ord-1")
+        );
+        assert_eq!(
+            timeline_href(&sales, std::slice::from_ref(&sales), "../acme").as_deref(),
+            Some("/commerce/orders/ord-1")
+        );
+        let mismatched = tl_item(
+            "order:ord-9",
+            "ord-9",
+            "order",
+            "sales · SO-9",
+            "/commerce/orders/ord-1",
+        );
+        assert_eq!(
+            timeline_href(&mismatched, std::slice::from_ref(&mismatched), "acme").as_deref(),
+            Some("/commerce/orders/ord-1")
+        );
+        let encoded = tl_item(
+            "order:ord-1",
+            "ord-1",
+            "order",
+            "sales · SO-1",
+            "/commerce/orders/ord%31",
+        );
+        assert_eq!(
+            timeline_href(&encoded, std::slice::from_ref(&encoded), "acme"),
+            None
+        );
     }
 
     #[test]

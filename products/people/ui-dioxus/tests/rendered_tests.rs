@@ -757,6 +757,8 @@ fn sample_lifecycle() -> LifecycleData {
                 title: "Payroll check".to_owned(),
                 status: "pending".to_owned(),
                 version: 1,
+                assignee_id: None,
+                due_date: None,
             },
             LifecycleTask {
                 id: "task-2".to_owned(),
@@ -766,6 +768,8 @@ fn sample_lifecycle() -> LifecycleData {
                 title: "Kit return".to_owned(),
                 status: "pending".to_owned(),
                 version: 1,
+                assignee_id: None,
+                due_date: None,
             },
         ],
         positions: Vec::new(),
@@ -1011,6 +1015,8 @@ impl Fake {
             lifecycle: sample_lifecycle(),
             lifecycle_calls: Arc::new(AtomicUsize::new(0)),
             recoveries: RecoveryWorkspace {
+                actor_id: "user-1".to_owned(),
+                permissions: vec!["self.requests".to_owned()],
                 items: vec![sample_recovery()],
                 events: vec![RecoveryEvent {
                     id: "event-1".to_owned(),
@@ -1111,6 +1117,8 @@ impl Fake {
                 purchase: None,
             },
             recoveries: RecoveryWorkspace {
+                actor_id: "user-1".to_owned(),
+                permissions: Vec::new(),
                 items: Vec::new(),
                 events: Vec::new(),
                 policy_version: String::new(),
@@ -1743,6 +1751,22 @@ fn person_record_restricted_renders_notice() {
     assert_has(&rendered, "Restricted profile");
     assert_has(&rendered, "person-9");
     assert_lacks(&rendered, "Ada Lovelace");
+}
+
+#[test]
+fn person_record_restricted_hides_lifecycle_panel() {
+    let restricted = render(person, rp(Fake::restricted(), "person-9"));
+    assert_has(&restricted, "Restricted profile");
+    assert_lacks(&restricted, "Lifecycle");
+    assert_lacks(&restricted, "Person lifecycle");
+    assert_lacks(&restricted, "No lifecycle cases for this person.");
+    assert_lacks(&restricted, "offboarding · scheduled");
+    assert_lacks(&restricted, "case-1");
+    let authorized = render(person, rp(Fake::sample(), "person-1"));
+    assert_has(&authorized, "Ada Lovelace");
+    assert_has(&authorized, "Lifecycle");
+    assert_has(&authorized, "offboarding · scheduled");
+    assert_has(&authorized, "case-1");
 }
 
 #[test]

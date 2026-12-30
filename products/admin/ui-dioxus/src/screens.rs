@@ -8603,7 +8603,7 @@ fn brand_identity_view(identity: &BrandIdentity) -> Element {
     }
 }
 
-fn brand_workspace_view(workspace: &BrandWorkspace, holding_owner: bool) -> Element {
+fn brand_workspace_view(workspace: &BrandWorkspace, holding_owner: bool, preview: bool) -> Element {
     let drafts: Vec<Row> = workspace.drafts.iter().map(brand_draft_row).collect();
     let versions: Vec<Row> = workspace.versions.iter().map(brand_version_row).collect();
     let locks: Vec<Row> = workspace.locks.iter().map(brand_lock_row).collect();
@@ -8630,6 +8630,12 @@ fn brand_workspace_view(workspace: &BrandWorkspace, holding_owner: bool) -> Elem
                 p { class: "ad-muted", "No Brand drafts in this workspace." }
             } else {
                 {row_list(&drafts)}
+                if preview && (workspace.can_manage || holding_owner) {
+                    for draft in &workspace.drafts {
+                        h3 { class: "ad-h3", "Draft version {draft.version} preview" }
+                        {brand_identity_view(&draft.identity)}
+                    }
+                }
             }
             h2 { class: "ad-h2", "Published versions" }
             if versions.is_empty() {
@@ -9581,17 +9587,25 @@ struct BrandLockDraft {
 pub fn BrandWorkspaceScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let scope = format!("{}\u{1f}brand", scope_key(&holding_slug, &port));
     rsx! {
-        BrandWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+        BrandWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, preview: true }
+    }
+}
+
+#[allow(non_snake_case)]
+fn BrandWorkspaceIndexScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}brand-index", scope_key(&holding_slug, &port));
+    rsx! {
+        BrandWorkspaceBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug, preview: false }
     }
 }
 
 #[component]
-fn BrandWorkspaceBodyView(port: AdmPort, holding_slug: String) -> Element {
-    brand_workspace_body(port.0, holding_slug)
+fn BrandWorkspaceBodyView(port: AdmPort, holding_slug: String, preview: bool) -> Element {
+    brand_workspace_body(port.0, holding_slug, preview)
 }
 
 #[allow(non_snake_case)]
-fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String, preview: bool) -> Element {
     let first = port.clone();
     let workspace = use_resource(move || {
         let p = first.clone();
@@ -9948,6 +9962,16 @@ fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
                             "Lock visual category"
                         };
                         let logo_options = brand_logo_options(page, holding_owner);
+                        let preview_identity = BrandIdentity {
+                            short_name: short_now.trim().to_owned(),
+                            tagline: tagline_now.trim().to_owned(),
+                            accent_color: accent_now.trim().to_owned(),
+                            logo_publication_id: if logo_now.trim().is_empty() {
+                                None
+                            } else {
+                                Some(logo_now.trim().to_owned())
+                            },
+                        };
                         let lock_receipt_line = lock_receipt_now.as_ref().map(|change| {
                             format!(
                                 "Category {} {} — version {}.",
@@ -9957,7 +9981,7 @@ fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
                             )
                         });
                         rsx! {
-                            {brand_workspace_view(page, holding_owner)}
+                            {brand_workspace_view(page, holding_owner, preview)}
                             div { class: "ad-actions",
                                 h2 { class: "ad-h2", "New Brand draft" }
                                 label { class: "ad-label", for: "ad-brand-short-name", "Short name" }
@@ -10021,6 +10045,10 @@ fn brand_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Eleme
                                         let mut value = save_reason;
                                         value.set(event.value());
                                     },
+                                }
+                                if preview && (page.can_manage || holding_owner) {
+                                    h3 { class: "ad-h3", "Identity preview" }
+                                    {brand_identity_view(&preview_identity)}
                                 }
                                 if let Some(note) = &save_note {
                                     p { class: "ad-muted", "{note}" }
@@ -10483,7 +10511,7 @@ fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: S
         _ => false,
     };
     if index {
-        return BrandWorkspaceScreen(port.clone(), holding_slug.clone());
+        return BrandWorkspaceIndexScreen(port.clone(), holding_slug.clone());
     }
     rsx! {
         div { class: "ad-root",
@@ -10501,6 +10529,16 @@ fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: S
                         let publish_note = brand_publish_note(page.can_manage, &page.actor_id, row);
                         let cancel_note = brand_cancel_note(page.can_manage, row);
                         let logo_options = brand_logo_options(page, holding_owner);
+                        let preview_identity = BrandIdentity {
+                            short_name: short_now.trim().to_owned(),
+                            tagline: tagline_now.trim().to_owned(),
+                            accent_color: accent_now.trim().to_owned(),
+                            logo_publication_id: if logo_now.trim().is_empty() {
+                                None
+                            } else {
+                                Some(logo_now.trim().to_owned())
+                            },
+                        };
                         rsx! {
                             {brand_draft_view(row)}
                             div { class: "ad-actions",
@@ -10566,6 +10604,10 @@ fn brand_draft_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: S
                                         let mut value = edit_reason;
                                         value.set(event.value());
                                     },
+                                }
+                                if page.can_manage || holding_owner {
+                                    h3 { class: "ad-h3", "Identity preview" }
+                                    {brand_identity_view(&preview_identity)}
                                 }
                                 if let Some(note) = &edit_note {
                                     p { class: "ad-muted", "{note}" }
@@ -10840,7 +10882,7 @@ fn brand_version_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id:
         _ => false,
     };
     if index {
-        return BrandWorkspaceScreen(port.clone(), holding_slug.clone());
+        return BrandWorkspaceIndexScreen(port.clone(), holding_slug.clone());
     }
     rsx! {
         div { class: "ad-root",
@@ -15406,7 +15448,7 @@ mod tests {
     #[test]
     fn every_screen_entry_is_keyed_by_scope() {
         let source = include_str!("screens.rs");
-        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 43);
+        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 44);
     }
 
     #[test]
@@ -15476,7 +15518,7 @@ mod tests {
         assert!(draft.contains("detail_index_fallback(error)"));
         assert_eq!(
             draft
-                .matches("BrandWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .matches("BrandWorkspaceIndexScreen(port.clone(), holding_slug.clone())")
                 .count(),
             1
         );
@@ -15486,7 +15528,7 @@ mod tests {
         assert!(version.contains("detail_index_fallback(error)"));
         assert_eq!(
             version
-                .matches("BrandWorkspaceScreen(port.clone(), holding_slug.clone())")
+                .matches("BrandWorkspaceIndexScreen(port.clone(), holding_slug.clone())")
                 .count(),
             1
         );

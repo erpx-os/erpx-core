@@ -6,6 +6,7 @@
 .ad-card{background:var(--ui-card,#fff);border:1px solid var(--ui-line,#dce2e9);border-radius:var(--ui-radius-lg,12px);box-sizing:border-box;min-width:0;padding:16px;margin:16px 0;transition:border-color var(--ui-motion-fast,140ms) var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))}
 .ad-card:focus-within{border-color:var(--ui-line-strong,#b9c4d1)}
 .ad-h2{font-size:18px;margin:0 0 12px;overflow-wrap:anywhere}
+.ad-h3{font-size:15px;margin:16px 0 8px;overflow-wrap:anywhere}
 .ad-btn{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:0;max-width:100%;overflow-wrap:anywhere;min-height:var(--ui-control-height,44px);background:var(--ui-brand,#2f69f5);color:var(--ui-on-brand,#fff);border:0;border-radius:var(--ui-radius-md,9px);padding:10px 16px;cursor:pointer;font:inherit;font-size:14px;transition:background-color var(--ui-motion-fast,140ms) var(--ui-ease-standard,cubic-bezier(0.2,0,0,1)),border-color var(--ui-motion-fast,140ms) var(--ui-ease-standard,cubic-bezier(0.2,0,0,1)),color var(--ui-motion-fast,140ms) var(--ui-ease-standard,cubic-bezier(0.2,0,0,1))}
 .ad-btn:hover{background:var(--ui-brand-strong,#2457d6)}
 .ad-btn-ghost{background:none;color:var(--ui-brand,#2f69f5);border:1px solid var(--ui-line-strong,#b9c4d1)}

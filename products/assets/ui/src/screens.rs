@@ -3055,6 +3055,33 @@ pub fn maintenance_resumed_readback(
         && maintenance_retained_block_event(view).is_some()
 }
 
+pub fn maintenance_started_event(view: &WorkDetailView) -> Option<&WorkEvent> {
+    if view.work.state.trim() != "in_progress" {
+        return None;
+    }
+    view.history.iter().rev().find(|event| {
+        event.action == "start"
+            && event.status == "in_progress"
+            && event.version == view.work.version
+            && !event.reason.trim().is_empty()
+    })
+}
+
+pub fn maintenance_started_readback(
+    reference: &MaintenanceReference,
+    view: &WorkDetailView,
+) -> bool {
+    maintenance_work_id(reference) == view.work.id.trim()
+        && reference.title == view.work.title
+        && reference.priority == view.work.priority
+        && reference.owner_id == view.work.owner_id
+        && reference.scheduled_at == view.work.scheduled_at
+        && reference.version < view.work.version
+        && matches!(reference.status.trim(), "open" | "scheduled")
+        && view.work.blocked_reason.trim().is_empty()
+        && maintenance_started_event(view).is_some()
+}
+
 pub fn selected_maintenance_history<'a>(
     view: &'a AssetDetailView,
     picked: &Option<String>,
@@ -3066,7 +3093,8 @@ pub fn selected_maintenance_history<'a>(
         && (maintenance_detail_matches(reference, selected)
             || maintenance_terminal_readback(reference, selected)
             || maintenance_blocked_readback(reference, selected)
-            || maintenance_resumed_readback(reference, selected)))
+            || maintenance_resumed_readback(reference, selected)
+            || maintenance_started_readback(reference, selected)))
         .then_some(selected)
 }
 
@@ -13525,23 +13553,48 @@ fn DowntimeEvidencePanel(port: Arc<dyn AssetsPort>, holding_slug: String) -> Ele
 
 #[allow(non_snake_case)]
 pub fn WorkList(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
-    let scope = port_scope(&holding_slug, &port, "");
+    WorkListStatus(port, holding_slug, String::new())
+}
+
+pub fn holding_slug_ok(holding_slug: &str) -> bool {
+    !holding_slug.is_empty()
+        && holding_slug.len() <= 128
+        && holding_slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
+pub fn WorkListStatus(port: Arc<dyn AssetsPort>, holding_slug: String, status: String) -> Element {
+    let status = status.trim().to_owned();
+    if !holding_slug_ok(&holding_slug) {
+        return rsx! {
+            div { class: "ast-root",
+                style { "{CSS}" }
+                {head("Maintenance", &holding_slug)}
+                section { class: "ast-card", aria_label: "Maintenance",
+                    {record_unavailable_block()}
+                }
+            }
+        };
+    }
+    let scope = port_scope(&holding_slug, &port, &format!("status:{status}"));
     rsx! {
         WorkListBodyView {
             key: "{scope}",
             port: AssignPort(port),
             holding_slug,
+            status,
         }
     }
 }
 
 #[component]
-fn WorkListBodyView(port: AssignPort, holding_slug: String) -> Element {
-    WorkListBody(port.0, holding_slug)
+fn WorkListBodyView(port: AssignPort, holding_slug: String, status: String) -> Element {
+    WorkListBody(port.0, holding_slug, status)
 }
 
 #[allow(non_snake_case)]
-fn WorkListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
+fn WorkListBody(port: Arc<dyn AssetsPort>, holding_slug: String, status: String) -> Element {
     let mut live_port = use_signal(|| port.clone());
     let list = use_resource(move || {
         let p = live_port.peek().clone();
@@ -13552,7 +13605,7 @@ fn WorkListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let mut pending_close = use_signal(|| None::<Option<String>>);
     let mut shown = use_signal(|| LIST_PAGE_SIZE);
     let mut term = use_signal(String::new);
-    let mut state = use_signal(String::new);
+    let mut state = use_signal(|| status.clone());
     let mut priority = use_signal(String::new);
     let record = use_resource(move || {
         let p = live_port.peek().clone();
@@ -15884,6 +15937,22 @@ mod list_discovery_tests {
     }
 
     #[test]
+    fn holding_slug_ok_accepts_selected_holdings_only() {
+        assert!(holding_slug_ok("acme"));
+        assert!(holding_slug_ok("acme-1_a"));
+        assert!(holding_slug_ok(&"a".repeat(128)));
+        assert!(!holding_slug_ok(""));
+        assert!(!holding_slug_ok("   "));
+        assert!(!holding_slug_ok(" acme "));
+        assert!(!holding_slug_ok("ACME"));
+        assert!(!holding_slug_ok("a/b"));
+        assert!(!holding_slug_ok("a b"));
+        assert!(!holding_slug_ok(".."));
+        assert!(!holding_slug_ok("acme\u{301}"));
+        assert!(!holding_slug_ok(&"a".repeat(129)));
+    }
+
+    #[test]
     fn plan_matches_search_and_exact_filters() {
         let page = PlanPage {
             items: vec![
@@ -16649,6 +16718,130 @@ mod asset_maintenance_tests {
         }));
         assert!(
             selected_maintenance_history(&asset, &picked, Some(&drifted_title)).is_none()
+        );
+    }
+
+    #[test]
+    fn selected_maintenance_history_reads_back_started_detail_after_stale_scheduled_reference() {
+        let mut scheduled_reference = reference("w1");
+        scheduled_reference.title = "Fix pump".to_owned();
+        scheduled_reference.status = "scheduled".to_owned();
+        scheduled_reference.version = 2;
+        let asset = asset_view(vec![scheduled_reference]);
+        let picked = Some("w1".to_owned());
+        let mut start_event = event("start", "Started from register", 3);
+        start_event.status = "in_progress".to_owned();
+        let started = work_view(
+            "in_progress",
+            vec![event("created", "Opened from register", 1), start_event],
+        );
+        let got = Ok(Some(started.clone()));
+        assert!(
+            selected_maintenance_detail(&asset, &picked, Some(&got)).is_none(),
+            "strict selector keeps the stale scheduled reference unmatched"
+        );
+        assert_eq!(
+            selected_maintenance_history(&asset, &picked, Some(&got))
+                .map(|detail| detail.work.state.as_str()),
+            Some("in_progress")
+        );
+        let no_event = Ok(Some({
+            let mut view = started.clone();
+            view.history = vec![event("created", "Opened from register", 1)];
+            view
+        }));
+        assert!(selected_maintenance_history(&asset, &picked, Some(&no_event)).is_none());
+        let wrong_event_version = Ok(Some({
+            let mut view = started.clone();
+            view.history[1].version = 2;
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&wrong_event_version)).is_none()
+        );
+        let wrong_event_status = Ok(Some({
+            let mut view = started.clone();
+            view.history[1].status = "start".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&wrong_event_status)).is_none()
+        );
+        let wrong_event_action = Ok(Some({
+            let mut view = started.clone();
+            view.history[1].action = "resume".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&wrong_event_action)).is_none()
+        );
+        let blank_reason = Ok(Some({
+            let mut view = started.clone();
+            view.history[1].reason = "  ".to_owned();
+            view
+        }));
+        assert!(selected_maintenance_history(&asset, &picked, Some(&blank_reason)).is_none());
+        let carrying_reason = Ok(Some({
+            let mut view = started.clone();
+            view.work.blocked_reason = "Waiting on seal".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&carrying_reason)).is_none()
+        );
+        let drifted_title = Ok(Some({
+            let mut view = started.clone();
+            view.work.title = "Other task".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&drifted_title)).is_none()
+        );
+        let drifted_priority = Ok(Some({
+            let mut view = started.clone();
+            view.work.priority = "low".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&drifted_priority)).is_none()
+        );
+        let drifted_owner = Ok(Some({
+            let mut view = started.clone();
+            view.work.owner_id = "u9".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&drifted_owner)).is_none()
+        );
+        let drifted_schedule = Ok(Some({
+            let mut view = started.clone();
+            view.work.scheduled_at = Some(1_735_689_600_000);
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&drifted_schedule)).is_none()
+        );
+        let foreign = Ok(Some({
+            let mut view = started.clone();
+            view.work.asset_id = "ast2".to_owned();
+            view
+        }));
+        assert!(selected_maintenance_history(&asset, &picked, Some(&foreign)).is_none());
+        let mut same_version_reference = reference("w1");
+        same_version_reference.title = "Fix pump".to_owned();
+        same_version_reference.status = "scheduled".to_owned();
+        same_version_reference.version = 3;
+        let same_version_asset = asset_view(vec![same_version_reference]);
+        assert!(
+            selected_maintenance_history(&same_version_asset, &picked, Some(&got)).is_none()
+        );
+        let mut completed_reference = reference("w1");
+        completed_reference.title = "Fix pump".to_owned();
+        completed_reference.status = "completed".to_owned();
+        completed_reference.version = 2;
+        let completed_asset = asset_view(vec![completed_reference]);
+        assert!(
+            selected_maintenance_history(&completed_asset, &picked, Some(&got)).is_none()
         );
     }
 

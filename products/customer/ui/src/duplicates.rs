@@ -535,10 +535,21 @@ pub(crate) fn dup_receipt_of(data: &Value) -> Result<DupReceipt, CustomerError> 
         canonical_customer_id: receipt_opt("canonicalCustomerId")?,
         merged_customer_id: receipt_opt("mergedCustomerId")?,
     };
+    let shape_ok = match receipt.status.as_str() {
+        "merged" => {
+            receipt.canonical_customer_id.is_some() && receipt.merged_customer_id.is_some()
+        }
+        "duplicate" => receipt.merged_customer_id.is_none(),
+        "pending" | "distinct" => {
+            receipt.canonical_customer_id.is_none() && receipt.merged_customer_id.is_none()
+        }
+        _ => false,
+    };
     if !valid_id(&receipt.id)
         || !DUP_STATUSES.contains(&receipt.status.as_str())
         || receipt.version < 1
         || receipt.version > MAX_SAFE
+        || !shape_ok
         || receipt
             .canonical_customer_id
             .as_deref()
@@ -614,34 +625,49 @@ pub fn dup_change_view_for(
     result: Option<&Result<Option<DupReceipt>, CustomerError>>,
 ) -> DupChangeView {
     if let Some(intent) = intent {
-        if intent.input.id == row.id
+        let matches_row = intent.input.id == row.id
             && intent.input.expected_version == row.version
-            && dup_allowed_actions(row).contains(&intent.input.action.as_str())
-        {
+            && dup_allowed_actions(row).contains(&intent.input.action.as_str());
+        if !matches_row {
             return match result {
-                None => DupChangeView::Sending,
-                Some(Ok(Some(outcome))) => {
-                    let status_ok = dup_action_status(&intent.input.action)
-                        == Some(outcome.status.as_str());
-                    let merge_ok = if intent.input.action == "merge" {
-                        row.merge_target().as_ref().is_some_and(|(canonical, merged)| {
-                            outcome.canonical_customer_id.as_deref() == Some(canonical.as_str())
-                                && outcome.merged_customer_id.as_deref() == Some(merged.as_str())
-                        })
-                    } else {
-                        true
-                    };
-                    if outcome.id == row.id && status_ok && merge_ok {
-                        DupChangeView::Recorded(outcome.clone())
-                    } else {
-                        DupChangeView::Failed(bad_receipt())
-                    }
-                }
-                Some(Ok(None)) => DupChangeView::Sending,
                 Some(Err(error)) => DupChangeView::Failed(error.clone()),
+                _ => DupChangeView::Hidden,
             };
         }
-        return DupChangeView::Hidden;
+        return match result {
+            None => DupChangeView::Sending,
+            Some(Ok(Some(outcome))) => {
+                let status_ok =
+                    dup_action_status(&intent.input.action) == Some(outcome.status.as_str());
+                let pair_ok = match intent.input.action.as_str() {
+                    "merge" => row.merge_target().as_ref().is_some_and(|(canonical, merged)| {
+                        outcome.canonical_customer_id.as_deref() == Some(canonical.as_str())
+                            && outcome.merged_customer_id.as_deref() == Some(merged.as_str())
+                    }),
+                    "duplicate" => {
+                        outcome.merged_customer_id.is_none()
+                            && outcome
+                                .canonical_customer_id
+                                .as_deref()
+                                .is_none_or(|canonical| {
+                                    Some(canonical)
+                                        == intent.input.canonical_customer_id.as_deref()
+                                })
+                    }
+                    _ => {
+                        outcome.canonical_customer_id.is_none()
+                            && outcome.merged_customer_id.is_none()
+                    }
+                };
+                if outcome.id == row.id && status_ok && pair_ok {
+                    DupChangeView::Recorded(outcome.clone())
+                } else {
+                    DupChangeView::Failed(bad_receipt())
+                }
+            }
+            Some(Ok(None)) => DupChangeView::Sending,
+            Some(Err(error)) => DupChangeView::Failed(error.clone()),
+        };
     }
     if dup_allowed_actions(row).is_empty() {
         DupChangeView::Hidden
@@ -930,7 +956,13 @@ fn change_section(
         DupChangeView::Recorded(outcome) => rsx! {
             div { class: "cus-ack", role: "status",
                 p { class: "cus-empty-title", "Decision recorded" }
-                p { class: "cus-muted", "Review recorded {outcome.id} ({outcome.status}). Reload the reviews to see the updated record." }
+                p { class: "cus-muted", "Review recorded {outcome.id} ({outcome.status}, version {outcome.version}). The updated record is loading." }
+                if let Some(keep) = &outcome.canonical_customer_id {
+                    p { class: "cus-muted", "Record to keep {side_name(row, keep)}" }
+                }
+                if let (Some(merged), Some(keep)) = (&outcome.merged_customer_id, &outcome.canonical_customer_id) {
+                    p { class: "cus-muted", "{side_name(row, merged)} merged into {side_name(row, keep)}" }
+                }
                 div { class: "cus-ack-actions",
                     button {
                         class: "cus-btn cus-btn-ghost",
@@ -960,13 +992,11 @@ fn change_section(
                                 "Try again"
                             }
                         }
-                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
-                            button {
-                                class: "cus-btn cus-btn-ghost",
-                                type: "button",
-                                onclick: move |_| on_refresh.call(()),
-                                "Reload reviews"
-                            }
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| on_refresh.call(()),
+                            "Reload reviews"
                         }
                     }
                 }
@@ -992,8 +1022,13 @@ fn local_change_state(
 }
 
 #[component]
-fn DupReviewView(port: DocPort, review_id: String, on_refresh: Callback<()>) -> Element {
-    DupReview(port.0, review_id, on_refresh)
+fn DupReviewView(
+    port: DocPort,
+    review_id: String,
+    on_refresh: Callback<()>,
+    on_list_refresh: Callback<()>,
+) -> Element {
+    DupReviewInner(port.0, review_id, on_refresh, Some(on_list_refresh))
 }
 
 #[allow(non_snake_case)]
@@ -1001,6 +1036,16 @@ pub fn DupReview(
     port: Arc<dyn CustomerPort>,
     review_id: String,
     on_refresh: Callback<()>,
+) -> Element {
+    DupReviewInner(port, review_id, on_refresh, None)
+}
+
+#[allow(non_snake_case)]
+fn DupReviewInner(
+    port: Arc<dyn CustomerPort>,
+    review_id: String,
+    on_refresh: Callback<()>,
+    on_list_refresh: Option<Callback<()>>,
 ) -> Element {
     let scope = use_signal(|| (port.clone(), port.scope_stamp(), review_id.clone()));
     let load = use_resource(move || async move {
@@ -1016,6 +1061,7 @@ pub fn DupReview(
     });
     let mut change_intent = use_signal(|| None::<DupChangeIntent>);
     let mut change_local = use_signal(|| None::<CustomerError>);
+    let mut readback_done = use_signal(|| None::<String>);
     let mut ch_action = use_signal(String::new);
     let mut ch_canonical = use_signal(String::new);
     let mut ch_reason = use_signal(String::new);
@@ -1054,6 +1100,8 @@ pub fn DupReview(
             next_canonical.set(String::new());
             let mut next_reason = ch_reason;
             next_reason.set(String::new());
+            let mut next_readback = readback_done;
+            next_readback.set(None);
             let mut next_load = load;
             next_load.restart();
             let mut next_change = change_submit;
@@ -1087,6 +1135,60 @@ pub fn DupReview(
     let retry_change = Callback::new(move |_: ()| {
         let mut c = change_submit;
         c.restart();
+    });
+    let readback_port = port.clone();
+    let readback_review = review_id.clone();
+    use_effect(move || {
+        let (stamp, detail) = {
+            let got_load = load.read();
+            match (*got_load).as_ref() {
+                Some((seen_port, seen_stamp, seen_review, Ok(Some(detail))))
+                    if Arc::ptr_eq(seen_port, &readback_port)
+                        && *seen_stamp == readback_port.scope_stamp()
+                        && *seen_review == readback_review =>
+                {
+                    (seen_stamp.clone(), detail.clone())
+                }
+                _ => return,
+            }
+        };
+        let got_change = change_submit.read();
+        let fresh = (*got_change).as_ref().and_then(
+            |(seen_port, seen_stamp, seen_review, outcome)| {
+                if *seen_review != readback_review {
+                    None
+                } else {
+                    fresh_scoped(seen_port, seen_stamp, &readback_port, outcome)
+                }
+            },
+        );
+        let state = local_change_state(
+            &detail.row,
+            change_intent.read().as_ref(),
+            change_local.read().as_ref(),
+            fresh,
+        );
+        let DupChangeView::Recorded(outcome) = state else {
+            return;
+        };
+        let marker = format!("{stamp}|change:{}@{}", outcome.id, outcome.version);
+        if readback_done.read().as_deref() == Some(marker.as_str()) {
+            return;
+        }
+        drop(got_change);
+        readback_done.set(Some(marker));
+        change_intent.set(None);
+        change_local.set(None);
+        ch_action.set(String::new());
+        ch_canonical.set(String::new());
+        ch_reason.set(String::new());
+        let mut c = change_submit;
+        c.restart();
+        let mut r = load;
+        r.restart();
+        if let Some(refresh_list) = on_list_refresh {
+            refresh_list.call(());
+        }
     });
     match view(fresh_load) {
         View::Wait => rsx! {
@@ -1381,6 +1483,10 @@ fn dup_body(
         let mut s = request_submit;
         s.restart();
     });
+    let refresh_list = Callback::new(move |_: ()| {
+        let mut r = load;
+        r.restart();
+    });
     match view(fresh_load) {
         View::Wait => rsx! {
             div { class: "cus-notes",
@@ -1500,6 +1606,7 @@ fn dup_body(
                                 port: DocPort(detail_port.clone()),
                                 review_id: review_id.clone(),
                                 on_refresh: refresh,
+                                on_list_refresh: refresh_list,
                             }
                         }
                     }
@@ -1791,6 +1898,110 @@ mod tests {
         found.status = "duplicate".to_owned();
         found.canonical_customer_id = Some("c1".to_owned());
         assert_eq!(dup_merged_pair(&found), None);
+    }
+
+    #[test]
+    fn duplicate_receipt_canonical_must_match_selected_record() {
+        let found = row("c1", "c2");
+        let input =
+            dup_change_input_for(&found, "duplicate", Some("c1"), "Same customer record")
+                .unwrap();
+        let intent = DupChangeIntent {
+            input,
+            key: "k".to_owned(),
+        };
+        let wrong = DupReceipt {
+            id: found.id.clone(),
+            status: "duplicate".to_owned(),
+            version: 2,
+            canonical_customer_id: Some("c2".to_owned()),
+            merged_customer_id: None,
+        };
+        assert_eq!(
+            dup_change_view_for(&found, Some(&intent), Some(&Ok(Some(wrong)))),
+            DupChangeView::Failed(bad_receipt())
+        );
+        let absent = DupReceipt {
+            canonical_customer_id: None,
+            ..DupReceipt {
+                id: found.id.clone(),
+                status: "duplicate".to_owned(),
+                version: 2,
+                canonical_customer_id: None,
+                merged_customer_id: None,
+            }
+        };
+        assert_eq!(
+            dup_change_view_for(&found, Some(&intent), Some(&Ok(Some(absent.clone())))),
+            DupChangeView::Recorded(absent)
+        );
+    }
+
+    #[test]
+    fn distinct_receipt_with_merged_customer_is_rejected() {
+        let found = row("c1", "c2");
+        let input = dup_change_input_for(&found, "distinct", None, "Different companies")
+            .unwrap();
+        let intent = DupChangeIntent {
+            input,
+            key: "k".to_owned(),
+        };
+        let receipt = DupReceipt {
+            id: found.id.clone(),
+            status: "distinct".to_owned(),
+            version: 2,
+            canonical_customer_id: None,
+            merged_customer_id: Some("c2".to_owned()),
+        };
+        assert_eq!(
+            dup_change_view_for(&found, Some(&intent), Some(&Ok(Some(receipt)))),
+            DupChangeView::Failed(bad_receipt())
+        );
+    }
+
+    #[test]
+    fn stale_intent_error_stays_visible_after_row_moves_on() {
+        let found = row("c1", "c2");
+        let input = dup_change_input_for(&found, "distinct", None, "Different companies")
+            .unwrap();
+        let intent = DupChangeIntent {
+            input,
+            key: "k".to_owned(),
+        };
+        let mut moved = found.clone();
+        moved.version = 2;
+        let error = CustomerError::Conflict("changed".to_owned());
+        assert_eq!(
+            dup_change_view_for(
+                &moved,
+                Some(&intent),
+                Some(&Err(error.clone()))
+            ),
+            DupChangeView::Failed(error)
+        );
+        assert_eq!(
+            dup_change_view_for(&moved, Some(&intent), None),
+            DupChangeView::Hidden
+        );
+    }
+
+    #[test]
+    fn receipt_shape_requires_merged_pair_only_for_merged_status() {
+        let merged_incomplete = serde_json::json!({
+            "id": "rev-1", "status": "merged", "version": 4,
+            "canonicalCustomerId": "c1"
+        });
+        assert!(dup_receipt_of(&merged_incomplete).is_err());
+        let merged_pair = serde_json::json!({
+            "id": "rev-1", "status": "merged", "version": 4,
+            "canonicalCustomerId": "c1", "mergedCustomerId": "c2"
+        });
+        assert!(dup_receipt_of(&merged_pair).is_ok());
+        let duplicate_pair = serde_json::json!({
+            "id": "rev-1", "status": "duplicate", "version": 4,
+            "canonicalCustomerId": "c1", "mergedCustomerId": "c2"
+        });
+        assert!(dup_receipt_of(&duplicate_pair).is_err());
     }
 
     #[test]

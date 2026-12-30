@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use crate::plan::{shift_plan_date, valid_plan_date};
 use crate::port::{
-    AppsPort, ExecutiveData, ExecutiveFilters, ExecutiveLibrary, ExecutiveReport,
-    ExecutiveSummary, ExecutiveWidget,
+    AppsPort, ExecutiveData, ExecutiveDowntimeItem, ExecutiveDowntimeQuery, ExecutiveFilters,
+    ExecutiveLibrary, ExecutiveReport, ExecutiveSummary, ExecutiveWidget,
 };
 use crate::screens::{Row, View, fail_block, list_cleared, menu_stamp, showing_line, view};
 
@@ -75,6 +75,36 @@ pub fn executive_draft(from: &str, to: &str, currency: &str) -> Result<Executive
 pub fn executive_value_text(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_default()
 }
+
+pub fn downtime_row(item: &ExecutiveDowntimeItem) -> Row {
+    Row {
+        id: item.id.clone(),
+        title: item.title.clone(),
+        sub: format!("{} \u{00b7} {} \u{00b7} {}", item.asset_code, item.asset_name, item.status),
+        meta: item.status.clone(),
+    }
+}
+
+fn downtime_record_ok(record_id: &str) -> bool {
+    let record_id = record_id.trim();
+    !record_id.is_empty()
+        && record_id.chars().count() <= 320
+        && !record_id
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+fn downtime_query_ok(text: &str) -> bool {
+    text.trim().chars().count() <= 100 && !text.chars().any(char::is_control)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DowntimeWant {
+    filters: ExecutiveFilters,
+    query: String,
+}
+
+type DowntimeOpenWant = (DowntimeWant, String);
 
 fn head(title: &str, slug: &str) -> Element {
     rsx! {
@@ -527,6 +557,338 @@ pub fn ExecutiveDataSection(
 }
 
 #[allow(non_snake_case)]
+pub fn ExecutiveDowntimeEvidenceSection(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    id: String,
+    stored: ExecutiveFilters,
+) -> Element {
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut draft_from = use_signal(|| stored.from.clone());
+    let mut draft_to = use_signal(|| stored.to.clone());
+    let mut draft_currency = use_signal(|| stored.currency.clone());
+    let mut search_text = use_signal(String::new);
+    let mut record_text = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut submitted = use_signal(|| None::<DowntimeWant>);
+    let mut pages = use_signal(|| 0_usize);
+    let mut open_want = use_signal(|| None::<DowntimeOpenWant>);
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let reset_from = stored.from.clone();
+    let reset_to = stored.to.clone();
+    let reset_currency = stored.currency.clone();
+    let evidence_id = id.clone();
+    let found = use_resource(move || {
+        let p = live_port.read().clone();
+        let want_id = evidence_id.clone();
+        async move {
+            let base = submitted.read().clone();
+            let page_count = *pages.read();
+            let Some(base) = base else {
+                return Ok(None);
+            };
+            if page_count == 0 {
+                return Ok(None);
+            }
+            let started = (base.clone(), page_count);
+            let mut cursor: Option<String> = None;
+            let mut items: Vec<ExecutiveDowntimeItem> = Vec::new();
+            let mut more = false;
+            for _ in 0..page_count {
+                let query = ExecutiveDowntimeQuery {
+                    filters: base.filters.clone(),
+                    query: base.query.clone(),
+                    cursor: cursor.take(),
+                    limit: 25,
+                };
+                let page_result = p
+                    .search_executive_downtime(&want_id, &query)
+                    .await;
+                let now = (submitted.read().clone(), *pages.read());
+                if now.0.as_ref() != Some(&started.0) || now.1 != started.1 {
+                    return Ok(None);
+                }
+                let page = page_result?;
+                cursor = page.next_cursor.clone();
+                more = page.has_more;
+                items.extend(page.items);
+                if !more {
+                    break;
+                }
+            }
+            Ok(Some((items, more)))
+        }
+    });
+    let report_id = id.clone();
+    let opened = use_resource(move || {
+        let p = live_port.read().clone();
+        let want_id = report_id.clone();
+        async move {
+            let want = open_want.read().clone();
+            let Some((draft, record_id)) = want.clone() else {
+                return Ok(None);
+            };
+            let result = p
+                .read_executive_downtime(&want_id, &record_id, &draft.filters)
+                .await;
+            if open_want.read().clone() != want {
+                return Ok(None);
+            }
+            result.map(Some)
+        }
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        draft_from.set(reset_from.clone());
+        draft_to.set(reset_to.clone());
+        draft_currency.set(reset_currency.clone());
+        search_text.set(String::new());
+        record_text.set(String::new());
+        validation.set(String::new());
+        submitted.set(None);
+        pages.set(0);
+        open_want.set(None);
+        let mut next_found = found;
+        next_found.restart();
+        let mut next_opened = opened;
+        next_opened.restart();
+    });
+    let retry_found = Callback::new(move |_: ()| {
+        let mut r = found;
+        r.restart();
+    });
+    let retry_opened = Callback::new(move |_: ()| {
+        let mut r = opened;
+        r.restart();
+    });
+    let from_now = draft_from.read().clone();
+    let to_now = draft_to.read().clone();
+    let currency_now = draft_currency.read().clone();
+    let search_now = search_text.read().clone();
+    let record_now = record_text.read().clone();
+    let validation_now = validation.read().clone();
+    let submitted_now = submitted.read().clone();
+    let pages_now = *pages.read();
+    let open_want_now = open_want.read().clone();
+    let got_found = found.read();
+    let got_opened = opened.read();
+    let found_more = match view((*got_found).as_ref()) {
+        View::Ready(Some((_, more))) => *more,
+        _ => false,
+    };
+    let found_loading = matches!(view((*got_found).as_ref()), View::Wait);
+    let draft_filters = executive_draft(&from_now, &to_now, &currency_now);
+    let draft_ok = draft_filters.is_ok() && downtime_query_ok(&search_now);
+    let open_ok = downtime_record_ok(&record_now);
+    let from_id = format!("app-exec-downtime-from-{id}");
+    let to_id = format!("app-exec-downtime-to-{id}");
+    let currency_id = format!("app-exec-downtime-currency-{id}");
+    let search_id = format!("app-exec-downtime-search-{id}");
+    let record_id_field = format!("app-exec-downtime-record-{id}");
+    rsx! {
+        div { class: "app-exec-data",
+            p { class: "app-muted", "Asset downtime evidence" }
+            p { class: "app-muted", "Recorded downtime behind this report. Opening a record is recorded for this workspace." }
+            div { class: "app-form-field",
+                label { r#for: "{from_id}", "From" }
+                input {
+                    id: "{from_id}",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "2026-01-01",
+                    value: "{from_now}",
+                    oninput: move |evt| {
+                        draft_from.set(evt.value());
+                        validation.set(String::new());
+                    },
+                }
+            }
+            div { class: "app-form-field",
+                label { r#for: "{to_id}", "To" }
+                input {
+                    id: "{to_id}",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "2026-12-31",
+                    value: "{to_now}",
+                    oninput: move |evt| {
+                        draft_to.set(evt.value());
+                        validation.set(String::new());
+                    },
+                }
+            }
+            div { class: "app-form-field",
+                label { r#for: "{currency_id}", "Currency" }
+                input {
+                    id: "{currency_id}",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "THB",
+                    value: "{currency_now}",
+                    oninput: move |evt| {
+                        draft_currency.set(evt.value());
+                        validation.set(String::new());
+                    },
+                }
+            }
+            div { class: "app-form-field",
+                label { r#for: "{search_id}", "Search downtime" }
+                input {
+                    id: "{search_id}",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "Work order, asset or status (optional)",
+                    value: "{search_now}",
+                    oninput: move |evt| {
+                        search_text.set(evt.value());
+                        validation.set(String::new());
+                    },
+                }
+            }
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            button {
+                class: "app-btn",
+                disabled: !draft_ok,
+                onclick: move |_| {
+                    let text_ok = downtime_query_ok(&search_text.read());
+                    let text = search_text.read().trim().to_owned();
+                    match executive_draft(
+                        &draft_from.read(),
+                        &draft_to.read(),
+                        &draft_currency.read(),
+                    ) {
+                        Ok(filters) if text_ok => {
+                            validation.set(String::new());
+                            submitted.set(Some(DowntimeWant {
+                                filters,
+                                query: text,
+                            }));
+                            pages.set(1);
+                            open_want.set(None);
+                        }
+                        Ok(_) => {
+                            validation.set("Review the downtime search.".to_owned());
+                        }
+                        Err(message) => {
+                            validation.set(message);
+                        }
+                    }
+                },
+                "Search downtime evidence"
+            }
+            if submitted_now.is_some() {
+                match view((*got_found).as_ref()) {
+                    View::Wait => rsx! { p { class: "app-muted", role: "status", "Loading\u{2026}" } },
+                    View::Fail(error) => rsx! { {fail_block(error, retry_found)} },
+                    View::Ready(Some((items, _))) => rsx! {
+                        if items.is_empty() {
+                            p { class: "app-muted", "No downtime records match these filters." }
+                        } else {
+                            div { class: "app-rows",
+                                for item in items.iter() {
+                                    {
+                                        let row = downtime_row(item);
+                                        let want = submitted_now.clone().map(|draft| (draft, item.id.clone()));
+                                        let active = open_want_now == want;
+                                        rsx! {
+                                            button {
+                                                key: "exec-downtime-{row.id}",
+                                                class: if active { "app-row app-row-active" } else { "app-row" },
+                                                aria_pressed: if active { "true" } else { "false" },
+                                                disabled: want.is_none(),
+                                                onclick: move |_| {
+                                                    if let Some(next) = want.clone() {
+                                                        record_text.set(next.1.clone());
+                                                        open_want.set(Some(next));
+                                                    }
+                                                },
+                                                span {
+                                                    span { class: "app-row-title", "{row.title}" }
+                                                    span { class: "app-row-sub", "{row.sub}" }
+                                                }
+                                                span { class: "app-row-amount", "{row.meta}" }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    View::Ready(None) => rsx! { p { class: "app-muted", "Downtime evidence is not loaded yet." } },
+                }
+                button {
+                    class: "app-btn app-btn-ghost",
+                    disabled: found_loading || !found_more,
+                    onclick: move |_| {
+                        let mut count = pages;
+                        count.set(pages_now + 1);
+                    },
+                    "Load more downtime evidence"
+                }
+            }
+            div { class: "app-form-field",
+                label { r#for: "{record_id_field}", "Downtime record id" }
+                input {
+                    id: "{record_id_field}",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "Work order id from the downtime list",
+                    value: "{record_now}",
+                    oninput: move |evt| record_text.set(evt.value()),
+                }
+            }
+            button {
+                class: "app-btn",
+                disabled: submitted_now.is_none() || !open_ok,
+                onclick: move |_| {
+                    let Some(draft) = submitted_now.clone() else {
+                        return;
+                    };
+                    open_want.set(Some((draft, record_now.trim().to_owned())));
+                },
+                "Open downtime evidence"
+            }
+            if open_want_now.is_some() {
+                match view((*got_opened).as_ref()) {
+                    View::Wait => rsx! { p { class: "app-muted", role: "status", "Loading\u{2026}" } },
+                    View::Fail(error) => rsx! { {fail_block(error, retry_opened)} },
+                    View::Ready(Some(record)) => rsx! {
+                        dl { class: "app-fields",
+                            div { class: "app-field", dt { "Title" } dd { "{record.title}" } }
+                            div { class: "app-field", dt { "Status" } dd { "{record.status}" } }
+                            div { class: "app-field", dt { "Asset" } dd { "{record.asset_code} \u{00b7} {record.asset_name}" } }
+                            div { class: "app-field", dt { "Downtime started" } dd { "{record.downtime_started_at}" } }
+                            div { class: "app-field", dt { "Downtime ended" } dd { "{record.downtime_ended_at}" } }
+                            div { class: "app-field", dt { "Duration (ms)" } dd { "{record.duration_ms}" } }
+                            div { class: "app-field", dt { "Version" } dd { "{record.version}" } }
+                        }
+                        p { class: "app-muted",
+                            a { href: "{record.href}", "{record.href}" }
+                        }
+                    },
+                    View::Ready(None) => rsx! { p { class: "app-muted", "Downtime evidence is not loaded yet." } },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn ExecutiveRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String) -> Element {
     let first = port.clone();
     let want = id.clone();
@@ -552,6 +914,7 @@ pub fn ExecutiveRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
                     View::Ready(Some(report)) => rsx! {
                         {executive_detail(report)}
                         {ExecutiveDataSection(port.clone(), holding_slug.clone(), id.clone(), report.filters.clone(), report.locked_filters)}
+                        {ExecutiveDowntimeEvidenceSection(port.clone(), holding_slug.clone(), id.clone(), report.filters.clone())}
                     },
                     View::Ready(None) => not_found("Report not found"),
                 }

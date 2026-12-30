@@ -13,14 +13,21 @@ use crate::port::{
     AdvanceWorkspace, BatchMoveInput, BatchMoveItem, BatchMovePreview, BatchSupersede,
     EVALUATION_EVIDENCE_SOURCES, EVALUATION_TRANSITIONS, EXPLORER_KINDS, EvaluationCreate,
     EvaluationAssessment, EvaluationDetail, EvaluationEmployee, EvaluationEvidenceAdd,
+    EvaluationDefinition, EvaluationDefinitionData, EvaluationDefinitionsWorkspace,
     EvaluationGraphRow, EvaluationGraphWorkspace, EvaluationRow, EvaluationTransition,
     EvaluationWorkspace, ExplorerDetail, HR_TOPICS,
+    AuthorityRosterPerson, AuthorityRosterPosition, AuthoritySeat, DepartmentAuthorityOverview,
+    OrgDraftReview, authority_can_appoint, authority_can_publish, authority_history_line,
+    authority_policy_for, authority_seat_label, authority_seat_rows, authority_selector_name,
+    evaluation_can_view_criteria, evaluation_criteria_definitions,
+    evaluation_purchase_allows_new_work,
     HrTopicData, HrTopicRow, LEAVE_DECIDE_ACTIONS,
     LeaveAdminData, LeaveCalendar, LeaveCalendarCreate, LeaveCancel, LeaveCommand, LeaveCreate,
     LeaveDetail, LeaveHolidayCreate, LeaveItem, LeavePreview, LeaveSubmit,
     LeavePreviewRequest, LeaveSettingsData, LeaveSummary, LeaveType, LeaveTypeCreate,
     LifecycleClearanceOwners, LifecycleData, LifecycleInput,
-    LifecyclePreview, LifecycleTask, LIFECYCLE_DEPARTURE_REASONS, LIFECYCLE_KINDS,
+    LifecyclePreview, LifecycleTask, LifecycleTaskPlan, FinalPayPrepare,
+    EngagementLevelAssign, LIFECYCLE_DEPARTURE_REASONS, LIFECYCLE_KINDS,
     LIFECYCLE_PLACEMENT_KINDS, NamedRow, ORG_DRAFT_SAVE_ACTIONS,
     OrgDraft, OrgDraftContinue, OrgDraftItem, OrgDraftPreview, OrgDraftPreviewRequest,
     OrgDraftRequest, OrgDraftSave, OrgDraftSubmit, OrgDraftView, OrgMove, OrgMoveCancel,
@@ -49,6 +56,9 @@ use crate::port::{
     RosterTemplate, RosterWeek, Run, RunApprove, RunApproved, RunCalculate, RunCalculated,
     RunCancel, RunCancelled, CORRECTION_ACTIONS, RunCorrection, RunCorrectionDecision,
     RunCorrectionRequest, RunCorrectionView, RunCreate, RunDetail, RunPage, RunPost, RunPosted,
+    AccountingPost, AdjustmentCreate, AdjustmentEdit, FinalPayCancel, OtherBankIgnore,
+    OtherBankImport,
+    OtherRemit, RunRemit,
     RunReadiness, RunReadinessBlocker,
     RunSubmitReview, RunSubmitted,
     BenefitCommand, BenefitDependent, BenefitDependentCreate, BenefitDetail, BenefitElection,
@@ -216,8 +226,15 @@ pub fn person_record_scoped_view<'a>(
 }
 
 pub fn money(minor: i64, currency: &str) -> String {
-    let sign = if minor < 0 { "-" } else { "" };
-    let abs = minor.unsigned_abs();
+    money_fmt(minor.unsigned_abs(), minor < 0, currency)
+}
+
+fn money_abs(minor: i64, currency: &str) -> String {
+    money_fmt(minor.unsigned_abs(), false, currency)
+}
+
+fn money_fmt(abs: u64, neg: bool, currency: &str) -> String {
+    let sign = if neg { "-" } else { "" };
     let whole = grouped(abs / 100);
     let text = format!("{sign}{whole}.{:02}", abs % 100);
     if currency.trim().is_empty() {
@@ -391,6 +408,26 @@ pub fn is_restricted(person: &Person) -> bool {
         && person.job_title.trim().is_empty()
         && person.branch.trim().is_empty()
         && person.state.trim().is_empty()
+}
+
+pub fn facts_restricted(facts: &PersonDirectoryFacts) -> bool {
+    facts.legal_name.trim().is_empty()
+        && facts.email.trim().is_empty()
+        && facts.job_title.trim().is_empty()
+        && facts.branch_id.trim().is_empty()
+        && facts.status.trim().is_empty()
+}
+
+pub fn sensitive_person_panels_visible(person: Option<&Person>, id: &str) -> bool {
+    matches!(person, Some(found) if selected_person(found, id) && !is_restricted(found))
+}
+
+pub fn has_effective_permission(permissions: &[String], permission: &str) -> bool {
+    permissions.iter().any(|held| held == permission)
+}
+
+pub fn can_act_on_person_facts(facts: &PersonDirectoryFacts) -> bool {
+    can_manage_person_directory(facts) && !facts_restricted(facts)
 }
 
 pub fn selected_person(person: &Person, id: &str) -> bool {
@@ -874,7 +911,9 @@ pub fn PersonList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     )
     .cloned();
     let profile_ready = match (&want, &record_paired) {
-        (Some(pid), Some(Ok(Some(person)))) => selected_person(person, pid),
+        (Some(pid), Some(Ok(Some(person)))) => {
+            selected_person(person, pid) && !is_restricted(person)
+        }
         _ => false,
     };
     let refresh_list = {
@@ -1093,7 +1132,11 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
     let profile_raw = (*got_profile).clone().flatten();
     let profile_paired = profile_scoped_view(&profile_raw, scope_now, &id).cloned();
     let profile_ready = match scoped_view((*got).as_ref(), scope_now) {
-        View::Ready(Some(person)) => selected_person(person, &id),
+        View::Ready(Some(person)) => selected_person(person, &id) && !is_restricted(person),
+        _ => false,
+    };
+    let sensitive_visible = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(Some(person)) => sensitive_person_panels_visible(Some(person), &id),
         _ => false,
     };
     let view_profile = {
@@ -1139,6 +1182,13 @@ pub fn PersonRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String)
             }
             {PersonManageForm(port.clone(), id.clone())}
             {PersonAccessPanel(port.clone(), id.clone())}
+            if sensitive_visible {
+                {PersonLifecyclePanel(port.clone(), id.clone())}
+                {PersonLevelPanel(port.clone(), id.clone())}
+                {PersonCostPanel(port.clone(), id.clone())}
+                {PersonCompensationPanel(port.clone(), id.clone())}
+                {PersonTimePanel(port.clone(), id.clone())}
+            }
         }
     }
 }
@@ -1160,6 +1210,968 @@ fn person_record_denied(holding_slug: &str) -> Element {
             section { class: "ppl-card", aria_label: "Person record",
                 {not_found("Person")}
                 a { class: "ppl-btn ppl-btn-ghost", href: "{back}", "Back to people" }
+            }
+        }
+    }
+}
+
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonLevelDraft {
+    pub req: EngagementLevelAssign,
+    pub key: String,
+}
+
+pub fn plan_person_level(
+    current: &Option<PersonLevelDraft>,
+    engagement_id: &str,
+    expected_version: i64,
+    level_id: &str,
+    reason: &str,
+) -> Option<PersonLevelDraft> {
+    let req = EngagementLevelAssign {
+        engagement_id: engagement_id.trim().to_owned(),
+        level_id: level_id.trim().to_owned(),
+        expected_version,
+        reason: reason.trim().to_owned(),
+    };
+    if req.engagement_id.is_empty() || req.level_id.is_empty() || req.expected_version < 1 {
+        return None;
+    }
+    if !(3..=1000).contains(&req.reason.chars().count()) {
+        return None;
+    }
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-engagement-level")?;
+    Some(PersonLevelDraft { req, key })
+}
+
+#[allow(non_snake_case)]
+pub fn PersonLifecyclePanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_lifecycle().await) }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let cases_now: Vec<crate::port::LifecycleCase> = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) => found
+            .cases
+            .iter()
+            .filter(|case| case.person_id == id)
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    };
+    rsx! {
+        section { class: "ppl-card", aria_label: "Person lifecycle",
+            h3 { class: "ppl-h2", "Lifecycle" }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(_) => rsx! {
+                    if cases_now.is_empty() {
+                        p { class: "ppl-muted", "No lifecycle cases for this person." }
+                    }
+                    div { class: "ppl-rows",
+                        for case in cases_now.clone() {
+                            div { key: "{case.id}", class: "ppl-row ppl-row-static",
+                                span {
+                                    span { class: "ppl-row-title", "{case.kind} · {case.status}" }
+                                    span { class: "ppl-row-sub", "{case.id}" }
+                                }
+                                span { class: "ppl-row-amount", "v{case.version}" }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PersonLevelPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = id.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let facts = p.get_person_directory(&want).await;
+            let levels = p.get_levels().await;
+            (fetched, facts, levels)
+        }
+    });
+    let mut level_text = use_signal(String::new);
+    let mut reason_text = use_signal(String::new);
+    let mut held = use_signal(|| None::<PersonLevelDraft>);
+    let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        level_text.set(String::new());
+        reason_text.set(String::new());
+        held.set(None);
+    }
+    let second = port.clone();
+    let sent = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.assign_engagement_level(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let ready_now = match (*got).as_ref() {
+        Some((fetched, Ok(facts), Ok(levels))) if *fetched == scope_now && facts.person_id == id => {
+            Some((facts.clone(), levels.clone()))
+        }
+        _ => None,
+    };
+    let held_now = held.read().clone();
+    let paired = (*sent.read()).clone().flatten();
+    let result_now = match (&paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let busy = held_now.is_some() && result_now.is_none();
+    let level_now = level_text.read().clone();
+    let reason_now = reason_text.read().clone();
+    let note_now = note.read().clone();
+    let submit = {
+        let ready_snap = ready_now.clone();
+        let sent_res = sent;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some((facts, _levels)) = ready_snap.clone() else {
+                note.set("Reload this person before changing the staff level.".to_owned());
+                return;
+            };
+            if !can_act_on_person_facts(&facts) {
+                note.set("This action is not available for this person.".to_owned());
+                return;
+            }
+            let (Some(engagement_id), Some(version)) = (
+                facts.engagement_id.clone(),
+                facts.engagement_version,
+            ) else {
+                note.set("This person has no current engagement.".to_owned());
+                return;
+            };
+            let held_now = held.read().clone();
+            match plan_person_level(
+                &held_now,
+                &engagement_id,
+                version,
+                &level_text.read(),
+                &reason_text.read(),
+            ) {
+                Some(draft) => {
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    note.set("Choose an active level and enter a change reason.".to_owned());
+                }
+            }
+        })
+    };
+    rsx! {
+        section { class: "ppl-card", aria_label: "Person staff level",
+            h3 { class: "ppl-h2", "Staff level" }
+            match (*got).as_ref() {
+                None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                Some((fetched, Err(error), _)) if *fetched == scope_now => fail_block(error, retry),
+                Some((fetched, Ok(_facts), Err(error))) if *fetched == scope_now => fail_block(error, retry),
+                Some((fetched, Ok(facts), Ok(levels))) if *fetched == scope_now && facts.person_id == id => rsx! {
+                    if facts_restricted(facts) {
+                        {restricted_notice()}
+                    } else if facts.engagement_id.is_none() {
+                        p { class: "ppl-muted", "No current engagement for this person." }
+                    } else {
+                        div { class: "ppl-filters",
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-level-pick", "New level" }
+                                select {
+                                    id: "ppl-level-pick",
+                                    class: "ppl-input",
+                                    value: "{level_now}",
+                                    onchange: move |event| level_text.set(event.value()),
+                                    option { value: "", "Choose a level" }
+                                    for level in levels.levels.clone() {
+                                        if level.active {
+                                            option { key: "{level.id}", value: "{level.id}", "{level.name}" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-level-reason", "Change reason" }
+                                input {
+                                    id: "ppl-level-reason",
+                                    class: "ppl-input",
+                                    value: "{reason_now}",
+                                    oninput: move |event| reason_text.set(event.value()),
+                                }
+                            }
+                        }
+                        if !note_now.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{note_now}" }
+                        }
+                        if let Some(Ok(done)) = &result_now {
+                            p { class: "ppl-muted", role: "status", "Level change recorded · {done.operation} · version {done.version}" }
+                        }
+                        if let Some(Err(error)) = &result_now {
+                            p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn",
+                                disabled: busy || !can_act_on_person_facts(facts),
+                                onclick: move |_| submit.call(()),
+                                if busy { "Recording…" } else { "Record level change" }
+                            }
+                        }
+                    }
+                },
+                _ => rsx! { p { class: "ppl-muted", "Loading…" } },
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CostVerifyDraft {
+    pub req: CostAssignmentVerify,
+    pub key: String,
+}
+
+pub fn plan_cost_verify(
+    current: &Option<CostVerifyDraft>,
+    row: &CostAssignmentRow,
+    evidence_ref: &str,
+) -> Option<CostVerifyDraft> {
+    if !can_verify_cost_assignment(row) || row.version < 1 {
+        return None;
+    }
+    let evidence_ref = evidence_ref.trim();
+    if !(8..=500).contains(&evidence_ref.chars().count()) {
+        return None;
+    }
+    let req = CostAssignmentVerify {
+        id: row.id.clone(),
+        expected_version: row.version,
+        evidence_ref: evidence_ref.to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-cost-verify")?;
+    Some(CostVerifyDraft { req, key })
+}
+
+#[allow(non_snake_case)]
+pub fn PersonCostPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = id.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let facts = p.get_person_directory(&want).await;
+            let rows = match &facts {
+                Ok(found) => match found.engagement_id.as_deref() {
+                    Some(engagement_id) => Some(p.list_cost_assignments(engagement_id).await),
+                    None => None,
+                },
+                Err(_) => None,
+            };
+            (fetched, facts, rows)
+        }
+    });
+    let mut verify_pick = use_signal(String::new);
+    let mut evidence_text = use_signal(String::new);
+    let mut held = use_signal(|| None::<CostVerifyDraft>);
+    let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        verify_pick.set(String::new());
+        evidence_text.set(String::new());
+        held.set(None);
+    }
+    let second = port.clone();
+    let sent = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.verify_cost_assignment(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let rows_now: Vec<CostAssignmentRow> = match (*got).as_ref() {
+        Some((fetched, Ok(_), Some(Ok(rows)))) if *fetched == scope_now => rows.clone(),
+        _ => Vec::new(),
+    };
+    let manageable_now = match (*got).as_ref() {
+        Some((fetched, Ok(facts), _)) if *fetched == scope_now && facts.person_id == id => {
+            can_act_on_person_facts(facts)
+        }
+        _ => false,
+    };
+    let held_now = held.read().clone();
+    let paired = (*sent.read()).clone().flatten();
+    let result_now = match (&paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let busy = held_now.is_some() && result_now.is_none();
+    let verify_now = verify_pick.read().clone();
+    let evidence_now = evidence_text.read().clone();
+    let note_now = note.read().clone();
+    let submit = {
+        let rows_snap = rows_now.clone();
+        let manageable_snap = manageable_now;
+        let sent_res = sent;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            if !manageable_snap {
+                note.set("This action is not available for this person.".to_owned());
+                return;
+            }
+            let Some(row) = rows_snap
+                .iter()
+                .find(|candidate| candidate.id == verify_pick.read().trim())
+                .cloned()
+            else {
+                note.set("Choose the legacy assignment to verify.".to_owned());
+                return;
+            };
+            let held_now = held.read().clone();
+            match plan_cost_verify(&held_now, &row, &evidence_text.read()) {
+                Some(draft) => {
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    note.set("Enter an evidence reference of at least 8 characters.".to_owned());
+                }
+            }
+        })
+    };
+    rsx! {
+        section { class: "ppl-card", aria_label: "Person payroll cost assignments",
+            h3 { class: "ppl-h2", "Payroll cost assignments" }
+            p { class: "ppl-muted", "Review the effective branch and department for each period. Verify imported legacy assignments with a real evidence reference." }
+            match (*got).as_ref() {
+                None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                Some((fetched, Err(error), _)) if *fetched == scope_now => fail_block(error, retry),
+                Some((fetched, Ok(facts), None)) if *fetched == scope_now && facts.person_id == id => rsx! {
+                    p { class: "ppl-muted", "No current engagement for this person." }
+                },
+                Some((fetched, Ok(_facts), Some(Err(error)))) if *fetched == scope_now => fail_block(error, retry),
+                Some((fetched, Ok(facts), Some(Ok(_rows)))) if *fetched == scope_now && facts.person_id == id && facts_restricted(facts) => rsx! {
+                    {restricted_notice()}
+                },
+                Some((fetched, Ok(_facts), Some(Ok(_rows)))) if *fetched == scope_now => rsx! {
+                    if rows_now.is_empty() {
+                        p { class: "ppl-muted", "No cost assignments recorded." }
+                    }
+                    div { class: "ppl-rows",
+                        for row in rows_now.clone() {
+                            div { key: "{row.id}", class: "ppl-row ppl-row-static",
+                                span {
+                                    span { class: "ppl-row-title", "{row.effective_from} – ", {row.effective_to.clone().unwrap_or_else(|| "present".to_owned())} }
+                                    span { class: "ppl-row-sub", "Branch: ", {row.branch_id.clone().unwrap_or_else(|| "—".to_owned())}, " · Department: ", {row.department_id.clone().unwrap_or_else(|| "—".to_owned())}, " · Evidence: {row.evidence_status} · Source: {row.source}" }
+                                }
+                                span { class: "ppl-row-amount", "v{row.version}" }
+                            }
+                        }
+                    }
+                    {
+                        let pending: Vec<CostAssignmentRow> = rows_now
+                            .iter()
+                            .filter(|row| can_verify_cost_assignment(row))
+                            .cloned()
+                            .collect();
+                        if !pending.is_empty() {
+                            rsx! {
+                                div { class: "ppl-filters",
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-cost-pick", "Legacy assignment" }
+                                        select {
+                                            id: "ppl-cost-pick",
+                                            class: "ppl-input",
+                                            value: "{verify_now}",
+                                            onchange: move |event| verify_pick.set(event.value()),
+                                            option { value: "", "Choose assignment" }
+                                            for row in pending.clone() {
+                                                option { key: "{row.id}", value: "{row.id}", "{row.effective_from} · {row.source}" }
+                                            }
+                                        }
+                                    }
+                                    div { class: "ppl-filter",
+                                        label { class: "ppl-label", r#for: "ppl-cost-evidence", "Evidence reference supporting unit and dates" }
+                                        input {
+                                            id: "ppl-cost-evidence",
+                                            class: "ppl-input",
+                                            value: "{evidence_now}",
+                                            oninput: move |event| evidence_text.set(event.value()),
+                                        }
+                                    }
+                                }
+                                if !note_now.is_empty() {
+                                    p { class: "ppl-error", role: "alert", "{note_now}" }
+                                }
+                                if let Some(Ok(done)) = &result_now {
+                                    p { class: "ppl-muted", role: "status", "Assignment verified · {done.status} · version {done.version}" }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| retry.call(()),
+                                        "Reload assignments"
+                                    }
+                                }
+                                if let Some(Err(error)) = &result_now {
+                                    p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                }
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: busy || !manageable_now,
+                                        onclick: move |_| submit.call(()),
+                                        if busy { "Verifying…" } else { "Verify assignment" }
+                                    }
+                                }
+                            }
+                        } else {
+                            rsx! {}
+                        }
+                    }
+                },
+                _ => rsx! { p { class: "ppl-muted", "Loading…" } },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PersonCompensationPanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = id.clone();
+    let facts = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_person_directory(&want).await) }
+    });
+    let mut form = use_signal(CompensationCreateForm::new);
+    let mut held = use_signal(|| None::<CompensationCreateDraft>);
+    let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        form.set(CompensationCreateForm::new());
+        held.set(None);
+    }
+    let second = port.clone();
+    let sent = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_compensation(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = facts.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = facts;
+        r.restart();
+    });
+    let now_now: Option<EngagementNow> = match (*got).as_ref() {
+        Some((fetched, Ok(found))) if *fetched == scope_now && found.person_id == id => {
+            engagement_now_from_facts(found)
+        }
+        _ => None,
+    };
+    let manageable_now = match (*got).as_ref() {
+        Some((fetched, Ok(found))) if *fetched == scope_now && found.person_id == id => {
+            can_act_on_person_facts(found)
+        }
+        _ => false,
+    };
+    let held_now = held.read().clone();
+    let paired = (*sent.read()).clone().flatten();
+    let result_now = match (&paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let busy = held_now.is_some() && result_now.is_none();
+    let form_now = form.read().clone();
+    let note_now = note.read().clone();
+    let submit = {
+        let now_snap = now_now.clone();
+        let manageable_snap = manageable_now;
+        let sent_res = sent;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            if !manageable_snap {
+                note.set("This action is not available for this person.".to_owned());
+                return;
+            }
+            let Some(now) = now_snap.clone() else {
+                note.set("Reload this person before creating compensation.".to_owned());
+                return;
+            };
+            let form_now = form.read().clone();
+            if let Some(message) = form_now.error(&now) {
+                note.set(message);
+                return;
+            }
+            let held_now = held.read().clone();
+            match plan_compensation_create(&held_now, &now, &form_now) {
+                Some(draft) => {
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    note.set("Review the compensation amounts and dates.".to_owned());
+                }
+            }
+        })
+    };
+    rsx! {
+        section { class: "ppl-card", aria_label: "Person compensation",
+            h3 { class: "ppl-h2", "Compensation" }
+            match (*got).as_ref() {
+                None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                Some((fetched, Err(error))) if *fetched == scope_now => fail_block(error, retry),
+                Some((fetched, Ok(found))) if *fetched == scope_now && found.person_id == id => rsx! {
+                    if facts_restricted(found) {
+                        {restricted_notice()}
+                    } else if now_now.is_none() {
+                        p { class: "ppl-muted", "No current engagement for this person." }
+                    } else {
+                        div { class: "ppl-filters",
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-from", "Effective from" }
+                                input {
+                                    id: "ppl-comp-from",
+                                    class: "ppl-input",
+                                    r#type: "date",
+                                    value: "{form_now.effective_from}",
+                                    onchange: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.effective_from = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-to", "Effective to" }
+                                input {
+                                    id: "ppl-comp-to",
+                                    class: "ppl-input",
+                                    r#type: "date",
+                                    value: "{form_now.effective_to}",
+                                    onchange: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.effective_to = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-freq", "Pay frequency" }
+                                select {
+                                    id: "ppl-comp-freq",
+                                    class: "ppl-input",
+                                    value: "{form_now.pay_frequency}",
+                                    onchange: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.pay_frequency = event.value();
+                                        form.set(next);
+                                    },
+                                    for freq in COMPENSATION_PAY_FREQUENCIES {
+                                        option { key: "{freq}", value: "{freq}", "{freq}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-currency", "Currency" }
+                                input {
+                                    id: "ppl-comp-currency",
+                                    class: "ppl-input",
+                                    value: "{form_now.currency}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.currency = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-base", "Base amount" }
+                                input {
+                                    id: "ppl-comp-base",
+                                    class: "ppl-input",
+                                    value: "{form_now.base_amount}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.base_amount = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-hourly", "Hourly rate" }
+                                input {
+                                    id: "ppl-comp-hourly",
+                                    class: "ppl-input",
+                                    value: "{form_now.hourly_rate}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.hourly_rate = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-daily", "Daily rate" }
+                                input {
+                                    id: "ppl-comp-daily",
+                                    class: "ppl-input",
+                                    value: "{form_now.daily_rate}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.daily_rate = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-stdhours", "Standard daily hours" }
+                                input {
+                                    id: "ppl-comp-stdhours",
+                                    class: "ppl-input",
+                                    value: "{form_now.standard_daily_hours}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.standard_daily_hours = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-comp-exphours", "Expected hours" }
+                                input {
+                                    id: "ppl-comp-exphours",
+                                    class: "ppl-input",
+                                    value: "{form_now.expected_hours}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.expected_hours = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                        }
+                        if !note_now.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{note_now}" }
+                        }
+                        if let Some(Ok(done)) = &result_now {
+                            p { class: "ppl-muted", role: "status", "Compensation created · {done.status} · version {done.version}" }
+                        }
+                        if let Some(Err(error)) = &result_now {
+                            p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn",
+                                disabled: busy || !manageable_now,
+                                onclick: move |_| submit.call(()),
+                                if busy { "Creating…" } else { "Create compensation" }
+                            }
+                        }
+                    }
+                },
+                _ => rsx! { p { class: "ppl-muted", "Loading…" } },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PersonTimePanel(port: Arc<dyn PeoplePort>, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = id.clone();
+    let facts = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_person_directory(&want).await) }
+    });
+    let mut form = use_signal(|| TimeEntryCreateForm {
+        engagement_id: String::new(),
+        work_date: String::new(),
+        regular_hours: String::new(),
+        overtime_hours: String::new(),
+        note: String::new(),
+    });
+    let mut held = use_signal(|| None::<TimeEntryCreateDraft>);
+    let mut note = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        held.set(None);
+    }
+    let second = port.clone();
+    let sent = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_time_entry(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let got = facts.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = facts;
+        r.restart();
+    });
+    let engagement_now: Option<String> = match (*got).as_ref() {
+        Some((fetched, Ok(found))) if *fetched == scope_now && found.person_id == id => {
+            found.engagement_id.clone()
+        }
+        _ => None,
+    };
+    let manageable_now = match (*got).as_ref() {
+        Some((fetched, Ok(found))) if *fetched == scope_now && found.person_id == id => {
+            can_act_on_person_facts(found)
+        }
+        _ => false,
+    };
+    let held_now = held.read().clone();
+    let paired = (*sent.read()).clone().flatten();
+    let result_now = match (&paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let busy = held_now.is_some() && result_now.is_none();
+    let form_now = form.read().clone();
+    let note_now = note.read().clone();
+    let submit = {
+        let engagement_snap = engagement_now.clone();
+        let manageable_snap = manageable_now;
+        let sent_res = sent;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_res.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            if !manageable_snap {
+                note.set("This action is not available for this person.".to_owned());
+                return;
+            }
+            let Some(engagement_id) = engagement_snap.clone() else {
+                note.set("Reload this person before adding time.".to_owned());
+                return;
+            };
+            let mut next = form.read().clone();
+            next.engagement_id = engagement_id;
+            if let Some(message) = next.error() {
+                note.set(message);
+                return;
+            }
+            let held_now = held.read().clone();
+            match plan_time_entry_create(&held_now, &next) {
+                Some(draft) => {
+                    let paired = (*sent_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    note.set("Review the work date and hours.".to_owned());
+                }
+            }
+        })
+    };
+    rsx! {
+        section { class: "ppl-card", aria_label: "Person time entry",
+            h3 { class: "ppl-h2", "Time entry" }
+            match (*got).as_ref() {
+                None => rsx! { p { class: "ppl-muted", "Loading…" } },
+                Some((fetched, Err(error))) if *fetched == scope_now => fail_block(error, retry),
+                Some((fetched, Ok(found))) if *fetched == scope_now && found.person_id == id => rsx! {
+                    if facts_restricted(found) {
+                        {restricted_notice()}
+                    } else if engagement_now.is_none() {
+                        p { class: "ppl-muted", "No current engagement for this person." }
+                    } else {
+                        div { class: "ppl-filters",
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-time-date", "Work date" }
+                                input {
+                                    id: "ppl-time-date",
+                                    class: "ppl-input",
+                                    r#type: "date",
+                                    value: "{form_now.work_date}",
+                                    onchange: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.work_date = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-time-regular", "Regular hours" }
+                                input {
+                                    id: "ppl-time-regular",
+                                    class: "ppl-input",
+                                    value: "{form_now.regular_hours}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.regular_hours = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-time-overtime", "Overtime hours" }
+                                input {
+                                    id: "ppl-time-overtime",
+                                    class: "ppl-input",
+                                    value: "{form_now.overtime_hours}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.overtime_hours = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                            div { class: "ppl-filter",
+                                label { class: "ppl-label", r#for: "ppl-time-note", "Note" }
+                                input {
+                                    id: "ppl-time-note",
+                                    class: "ppl-input",
+                                    value: "{form_now.note}",
+                                    oninput: move |event| {
+                                        let mut next = form.read().clone();
+                                        next.note = event.value();
+                                        form.set(next);
+                                    },
+                                }
+                            }
+                        }
+                        if !note_now.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{note_now}" }
+                        }
+                        if let Some(Ok(done)) = &result_now {
+                            p { class: "ppl-muted", role: "status", "Time entry submitted · {done.id} · {done.status} · version {done.version}" }
+                        }
+                        if let Some(Err(error)) = &result_now {
+                            p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn",
+                                disabled: busy || !manageable_now,
+                                onclick: move |_| submit.call(()),
+                                if busy { "Submitting…" } else { "Submit time entry" }
+                            }
+                        }
+                    }
+                },
+                _ => rsx! { p { class: "ppl-muted", "Loading…" } },
             }
         }
     }
@@ -4741,9 +5753,27 @@ pub fn RunRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) ->
                                             retry_post,
                                         )}
                                         {RunCorrectionsPanel(port.clone(), run.id.clone())}
+                                        if detail.mode == "final_pay" {
+                                            {RunFinalPayPanel(port.clone(), run.id.clone())}
+                                        }
+                                        if detail.state == "approved" {
+                                            {RunAccountingPanel(port.clone(), detail.clone(), run.period_end.clone())}
+                                        }
                                         if detail.state == "posted" {
                                             {PaymentBatchPanel(port.clone(), run.id.clone())}
                                         }
+                                        if detail.state == "posted" || detail.adjustment_of_run_id.is_some() {
+                                            {RunAdjustmentPanel(port.clone(), holding_slug.clone(), detail.clone())}
+                                        }
+                                        if detail.adjustment_of_run_id.is_some() {
+                                            {RunAdjustmentEditPanel(port.clone(), detail.clone())}
+                                        }
+                                        if detail.state == "posted" {
+                                            {RunLiabilitiesPanel(port.clone(), run.id.clone())}
+                                            {RunOtherRemittancesPanel(port.clone(), run.id.clone(), run.period_end.clone())}
+                                            {RunPayslipsPanel(port.clone(), holding_slug.clone(), run.id.clone())}
+                                        }
+                                        {RunFlowPanel(port.clone(), run.id.clone())}
                                     }
                                 }
                             }
@@ -9989,8 +11019,29 @@ pub fn can_continue_org_draft(draft: &OrgDraft) -> bool {
 pub fn can_submit_org_draft(draft: &OrgDraft, preview: &OrgDraftPreview) -> bool {
     can_edit_org_draft(draft)
         && preview.ready
+        && preview.blockers.is_empty()
+        && preview.diff.iter().all(|row| row.blockers.is_empty())
+        && preview.stale_sources.is_empty()
         && !preview.token.trim().is_empty()
         && preview.version == draft.version
+}
+
+pub fn org_draft_review_path(
+    holding_slug: &str,
+    draft: &OrgDraft,
+    preview: &OrgDraftPreview,
+) -> Option<String> {
+    if !can_submit_org_draft(draft, preview)
+        || !people_move_id_ok(holding_slug)
+        || !people_move_id_ok(&draft.id)
+    {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{}/people-organization/people/organization/drafts/{}/review",
+        holding_slug.trim(),
+        draft.id.trim()
+    ))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -10322,6 +11373,7 @@ pub fn OrgDraftList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
                     },
                 }
             }
+            {DepartmentAuthorityPanel(port.clone(), holding_slug.clone())}
         }
     }
 }
@@ -10632,6 +11684,11 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
+    let review_path = preview_done.as_ref().and_then(|preview| {
+        detail_now
+            .as_ref()
+            .and_then(|draft| org_draft_review_path(&holding_slug, draft, preview))
+    });
     rsx! {
         div { class: "ppl-root",
             style { "{CSS}" }
@@ -10718,6 +11775,9 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                                                 onclick: move |_| submit_now.call(()),
                                                 "Submit draft"
                                             }
+                                            if let Some(review) = &review_path {
+                                                a { class: "ppl-btn ppl-btn-ghost", href: "{review}", "Review changes" }
+                                            }
                                         }
                                     }
                                     if can_continue_org_draft(draft) {
@@ -10772,6 +11832,478 @@ pub fn OrgDraftRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                             not_found("Organization draft not found")
                         }
                     },
+                }
+            }
+        }
+    }
+}
+
+pub fn org_review_diff_row(row: &crate::port::OrgDraftDiffRow) -> Row {
+    Row {
+        id: row.key.clone(),
+        title: row.label.clone(),
+        sub: format!(
+            "{} · {} employees · {} → {}",
+            row.kind,
+            row.affected.len(),
+            row.before,
+            row.after
+        ),
+        amount: row.id.clone(),
+    }
+}
+
+pub fn org_review_diff_rows(review: &OrgDraftReview) -> Vec<Row> {
+    review.preview.diff.iter().map(org_review_diff_row).collect()
+}
+
+pub fn org_review_affected_row(person: &crate::port::OrgDraftAffectedPerson) -> Row {
+    Row {
+        id: person.id.clone(),
+        title: person.name.clone(),
+        sub: if person.direct {
+            "Direct move".to_owned()
+        } else {
+            "Moves with structure".to_owned()
+        },
+        amount: person.after.position_id.clone().unwrap_or_default(),
+    }
+}
+
+pub fn org_review_affected_rows(review: &OrgDraftReview) -> Vec<Row> {
+    review
+        .preview
+        .affected_people
+        .iter()
+        .map(org_review_affected_row)
+        .collect()
+}
+
+pub fn org_review_request_rows(review: &OrgDraftReview) -> Vec<Row> {
+    review.requests.iter().map(org_request_row).collect()
+}
+
+pub fn org_review_recent_rows(review: &OrgDraftReview) -> Vec<Row> {
+    review.recent.iter().map(org_recent_row).collect()
+}
+
+pub fn org_review_headline(review: &OrgDraftReview) -> String {
+    format!(
+        "{} direct changes · {} employees affected",
+        review.draft.definition.items.len(),
+        review.preview.affected_people.len()
+    )
+}
+
+pub fn org_review_policy_note(review: &OrgDraftReview) -> String {
+    format!(
+        "IT policy assignments: {} added · {} removed · {} retained. Delivery follows the HR change.",
+        review.preview.policy_impact.added,
+        review.preview.policy_impact.removed,
+        review.preview.policy_impact.retained
+    )
+}
+
+#[allow(non_snake_case)]
+pub fn OrgDraftReviewRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = id.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            let key = mint_key_for("people-org-review").unwrap_or_default();
+            (fetched, p.get_org_draft_review(&want, &key).await)
+        }
+    });
+    let mut submit_held = use_signal(|| None::<OrgDraftSubmitDraft>);
+    let mut submit_error = use_signal(String::new);
+    let second = port.clone();
+    let submitted = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match submit_held.read().clone() {
+                Some(draft) => {
+                    let result = p.submit_org_draft(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        submit_held.set(None);
+    }
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let review_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let submit_held_now = submit_held.read().clone();
+    let got_submit = submitted.read();
+    let submit_paired = (*got_submit).clone().flatten();
+    let submit_result = match (&submit_paired, &submit_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let submitting = submit_held_now.is_some() && submit_result.is_none();
+    let submit_note = submit_error.read().clone();
+    let submit_done = match &submit_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let submit_call_error = match &submit_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let submit_now = {
+        let review_val = review_now.clone();
+        let want_now = id.clone();
+        let submitted_res = submitted;
+        Callback::new(move |_: ()| {
+            if submit_held.read().is_some() && (*submitted_res.read()).is_none() {
+                return;
+            }
+            submit_error.set(String::new());
+            let Some(review_val) = review_val.clone() else {
+                return;
+            };
+            let held_now = submit_held.read().clone();
+            match plan_org_draft_submit(
+                &held_now,
+                &review_val.draft,
+                &review_val.preview,
+                &want_now,
+            ) {
+                Some(draft) => {
+                    let paired = (*submitted_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        submit_held.set(Some(draft));
+                        if same {
+                            let mut r = submitted_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    submit_error.set("Preview this draft before submitting.".to_owned());
+                }
+            }
+        })
+    };
+    let retry_submitted = Callback::new(move |_: ()| {
+        let mut r = submitted;
+        r.restart();
+    });
+    let diff_rows = review_now
+        .as_ref()
+        .map(org_review_diff_rows)
+        .unwrap_or_default();
+    let affected_rows = review_now
+        .as_ref()
+        .map(org_review_affected_rows)
+        .unwrap_or_default();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Review changes", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Organization draft review",
+                match scoped_view((*got).as_ref(), scope_now) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(review) = &review_now {
+                            if !selected_org_draft(&review.draft, &id) {
+                                p { class: "ppl-muted", "Loading…" }
+                            } else {
+                                {org_draft_detail(&review.draft)}
+                                p { class: "ppl-muted", role: "status", "{org_review_headline(review)}" }
+                                p { class: "ppl-muted",
+                                    "Approved salaries stay unchanged. Department moves require independent approval; dependent changes wait for that approval."
+                                }
+                                if diff_rows.is_empty() {
+                                    div { class: "ppl-empty",
+                                        p { class: "ppl-empty-title", "No changes to review" }
+                                        p { class: "ppl-muted", "This draft has no direct changes." }
+                                    }
+                                }
+                                div { class: "ppl-rows",
+                                    for row in diff_rows.clone() {
+                                        div { key: "{row.id}", class: "ppl-row",
+                                            span {
+                                                span { class: "ppl-row-title", "{row.title}" }
+                                                span { class: "ppl-row-sub", "{row.sub}" }
+                                            }
+                                            span { class: "ppl-row-amount", "{row.amount}" }
+                                        }
+                                    }
+                                }
+                                for row in review.preview.diff.clone() {
+                                    for blocker in row.blockers.clone() {
+                                        p { key: "{row.key}-{blocker}", class: "ppl-error", role: "alert", "{blocker}" }
+                                    }
+                                }
+                                h2 { class: "ppl-h2", "Employee impact" }
+                                if affected_rows.is_empty() {
+                                    p { class: "ppl-muted", "No employees are affected by this draft." }
+                                }
+                                div { class: "ppl-rows",
+                                    for row in affected_rows.clone() {
+                                        div { key: "{row.id}", class: "ppl-row",
+                                            span {
+                                                span { class: "ppl-row-title", "{row.title}" }
+                                                span { class: "ppl-row-sub", "{row.sub}" }
+                                            }
+                                            span { class: "ppl-row-amount", "{row.amount}" }
+                                        }
+                                    }
+                                }
+                                for impact in review.preview.leave_impact.clone() {
+                                    p { key: "{impact.engagement_id}", class: "ppl-muted", "{impact.note}" }
+                                }
+                                if !review.preview.stale_sources.is_empty() {
+                                    p { class: "ppl-error", role: "alert",
+                                        "Some sources changed since this draft was prepared. Reload the draft and review again before submitting."
+                                    }
+                                }
+                                p { class: "ppl-muted", "{org_review_policy_note(review)}" }
+                                p { class: "ppl-muted", aria_live: "polite", "{org_preview_note(&review.preview)}" }
+                                for blocker in review.preview.blockers.clone() {
+                                    p { key: "preview-{blocker}", class: "ppl-error", role: "alert", "{blocker}" }
+                                }
+                                if !org_review_request_rows(review).is_empty() {
+                                    h2 { class: "ppl-h2", "Submission requests" }
+                                    div { class: "ppl-rows",
+                                        for row in org_review_request_rows(review) {
+                                            div { key: "{row.id}", class: "ppl-row",
+                                                span {
+                                                    span { class: "ppl-row-title", "{row.title}" }
+                                                    span { class: "ppl-row-sub", "{row.sub}" }
+                                                }
+                                                span { class: "ppl-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if !org_review_recent_rows(review).is_empty() {
+                                    h2 { class: "ppl-h2", "Previous submissions" }
+                                    div { class: "ppl-rows",
+                                        for row in org_review_recent_rows(review) {
+                                            div { key: "{row.id}", class: "ppl-row",
+                                                span {
+                                                    span { class: "ppl-row-title", "{row.title}" }
+                                                    span { class: "ppl-row-sub", "{row.sub}" }
+                                                }
+                                                span { class: "ppl-row-amount", "{row.amount}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if can_submit_org_draft(&review.draft, &review.preview) && submit_done.is_none() {
+                                    if !submit_note.is_empty() {
+                                        p { class: "ppl-error", role: "alert", "{submit_note}" }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: submitting,
+                                            onclick: move |_| submit_now.call(()),
+                                            "Confirm and submit all"
+                                        }
+                                    }
+                                }
+                                if let Some(done) = &submit_done {
+                                    p { class: "ppl-muted", aria_live: "polite", "Submitted — {done.state} (version {done.version})" }
+                                }
+                                if let Some(error) = &submit_call_error {
+                                    {fail_block(error, retry_submitted)}
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn authority_seat_view_row(seat: &AuthoritySeat) -> Row {
+    let mut title = authority_seat_label(&seat.kind).to_owned();
+    if let Some(department) = &seat.department_name {
+        title = format!("{title} · {department}");
+    }
+    Row {
+        id: format!("{}:{}", seat.kind, seat.scope_id),
+        title,
+        sub: seat.person_name.clone().unwrap_or_else(|| "Vacant".to_owned()),
+        amount: format!("version {}", seat.version),
+    }
+}
+
+#[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn DepartmentAuthorityPanel(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.get_department_authority().await)
+        }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+    }
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    match scoped_view((*got).as_ref(), scope_now) {
+        View::Wait => rsx! {
+            section { class: "ppl-card", aria_label: "Department authority",
+                p { class: "ppl-muted", "Loading…" }
+            }
+        },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready(found) => match found.clone() {
+            Some(data) => DepartmentAuthorityWorkspace(
+                holding_slug.clone(),
+                data.overview.clone(),
+                data.people.clone(),
+                data.positions.clone(),
+            ),
+            None => rsx! {
+                section { class: "ppl-card", aria_label: "Department authority",
+                    h2 { class: "ppl-h2", "Department authority" }
+                    p { class: "ppl-muted", "No department authority is assigned for this company." }
+                }
+            },
+        },
+    }
+}
+
+pub fn DepartmentAuthorityWorkspace(
+    holding_slug: String,
+    overview: DepartmentAuthorityOverview,
+    people: Vec<AuthorityRosterPerson>,
+    positions: Vec<AuthorityRosterPosition>,
+) -> Element {
+    let seats = authority_seat_rows(&overview);
+    let appointable: Vec<AuthoritySeat> = seats
+        .iter()
+        .filter(|seat| authority_can_appoint(&overview, &seat.kind))
+        .cloned()
+        .collect();
+    let read_only_seats: Vec<AuthoritySeat> = seats
+        .iter()
+        .filter(|seat| !authority_can_appoint(&overview, &seat.kind))
+        .cloned()
+        .collect();
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Appointments & department flows", &holding_slug)}
+            section { class: "ppl-card", aria_label: "Appointments and department approval flows",
+                p { class: "ppl-muted", "Publish ordered approvers for new department requests." }
+                h2 { class: "ppl-h2", "Appointments" }
+                p { class: "ppl-muted", "Appointment authority applies immediately. Directory work has a separate delivery status." }
+                if !appointable.is_empty() {
+                    div { class: "ppl-rows",
+                        for seat in appointable.clone() {
+                            {
+                                let row = authority_seat_view_row(&seat);
+                                rsx! {
+                                    div { key: "{row.id}", class: "ppl-row",
+                                        span {
+                                            span { class: "ppl-row-title", "{row.title}" }
+                                            span { class: "ppl-row-sub", "Current: {row.sub}" }
+                                        }
+                                        span { class: "ppl-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !read_only_seats.is_empty() {
+                    div { class: "ppl-rows",
+                        for seat in read_only_seats.clone() {
+                            {
+                                let row = authority_seat_view_row(&seat);
+                                rsx! {
+                                    div { key: "{row.id}", class: "ppl-row",
+                                        span {
+                                            span { class: "ppl-row-title", "{row.title}" }
+                                        }
+                                        span { class: "ppl-row-amount", "{row.sub}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                h2 { class: "ppl-h2", "Department approval flows" }
+                p { class: "ppl-muted", "Choose people or positions in order. A position must have one active holder when a request is sent." }
+                for department in overview.departments.clone() {
+                    {
+                        let policy = authority_policy_for(&overview, &department.id).cloned();
+                        let publishable = authority_can_publish(&overview, &department.id);
+                        let policy_line = match &policy {
+                            Some(found) => format!("Policy version {}", found.version),
+                            None => "No published flow".to_owned(),
+                        };
+                        let step_names: Vec<String> = policy
+                            .as_ref()
+                            .map(|found| {
+                                found
+                                    .steps
+                                    .iter()
+                                    .map(|step| authority_selector_name(step, &people, &positions))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let steps_text = step_names.join(" → ");
+                        rsx! {
+                            div { key: "{department.id}", class: "ppl-row",
+                                span {
+                                    span { class: "ppl-row-title", "{department.display_name}" }
+                                    span { class: "ppl-row-sub", "{policy_line}" }
+                                    if publishable && !steps_text.is_empty() {
+                                        span { class: "ppl-row-sub", "{steps_text}" }
+                                    }
+                                    if !publishable {
+                                        span { class: "ppl-row-sub",
+                                            "Read only: the appointed department head, or CEO while the head seat is vacant, can publish. Appointment authority does not grant publishing authority."
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !overview.history.is_empty() {
+                    h2 { class: "ppl-h2", "Appointment history" }
+                    div { class: "ppl-rows",
+                        for item in overview.history.clone() {
+                            div { key: "{item.id}", class: "ppl-row",
+                                span { span { class: "ppl-row-sub", "{authority_history_line(&item)}" } }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -15891,6 +17423,14 @@ mod tests {
     use super::*;
     use crate::port::Fut;
 
+    #[test]
+    fn money_handles_i64_min() {
+        assert_eq!(money(i64::MIN, "THB"), "-92,233,720,368,547,758.08 THB");
+        assert_eq!(money_abs(i64::MIN, "THB"), "92,233,720,368,547,758.08 THB");
+        assert_eq!(money_abs(-150, ""), "1.50");
+        assert_eq!(money_abs(150, ""), "1.50");
+    }
+
     fn facts(status: &str, engagement_status: Option<&str>) -> PersonDirectoryFacts {
         PersonDirectoryFacts {
             person_id: "person-1".to_owned(),
@@ -16155,6 +17695,74 @@ mod tests {
         assert!(explorer_view(&stale_fail, 9, "person", "p1", "Profile").is_none());
         let none = None;
         assert!(explorer_view(&none, 9, "person", "p1", "Profile").is_none());
+    }
+
+    #[test]
+    fn restricted_person_hides_sensitive_panels_and_actions() {
+        let restricted = Person {
+            id: "person-1".to_owned(),
+            name: String::new(),
+            email: String::new(),
+            job_title: String::new(),
+            branch: String::new(),
+            state: String::new(),
+        };
+        assert!(is_restricted(&restricted));
+        assert!(!sensitive_person_panels_visible(Some(&restricted), "person-1"));
+        assert!(!sensitive_person_panels_visible(None, "person-1"));
+        let mut full = restricted.clone();
+        full.name = "Ada Lovelace".to_owned();
+        assert!(sensitive_person_panels_visible(Some(&full), "person-1"));
+        assert!(!sensitive_person_panels_visible(Some(&full), "person-2"));
+        let facts = PersonDirectoryFacts {
+            person_id: "person-1".to_owned(),
+            version: 1,
+            status: String::new(),
+            engagement_id: Some("eng-1".to_owned()),
+            engagement_version: Some(1),
+            engagement_status: Some("active".to_owned()),
+            legal_name: String::new(),
+            preferred_name: None,
+            email: String::new(),
+            phone: None,
+            work_email: None,
+            work_phone: None,
+            country_code: "TH".to_owned(),
+            branch_id: String::new(),
+            department_id: None,
+            job_title: String::new(),
+            worker_type: "employee".to_owned(),
+            employment_type: "salaried".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            currency: "THB".to_owned(),
+            manager_person_id: None,
+            level_id: None,
+            position_id: None,
+        };
+        assert!(facts_restricted(&facts));
+        assert!(!can_act_on_person_facts(&facts));
+        let mut whitespace = restricted.clone();
+        whitespace.name = "   ".to_owned();
+        assert!(is_restricted(&whitespace));
+        assert!(!sensitive_person_panels_visible(Some(&whitespace), "person-1"));
+        let mut actionable = facts.clone();
+        actionable.legal_name = "Ada Lovelace".to_owned();
+        actionable.email = "ada@example.com".to_owned();
+        actionable.job_title = "Engineer".to_owned();
+        actionable.branch_id = "branch-1".to_owned();
+        actionable.status = "active".to_owned();
+        assert!(!facts_restricted(&actionable));
+        assert!(can_manage_person_directory(&actionable));
+        assert!(can_act_on_person_facts(&actionable));
+        assert!(has_effective_permission(
+            &["payroll.prepare".to_owned()],
+            "payroll.prepare"
+        ));
+        assert!(!has_effective_permission(
+            &["payroll.prepare".to_owned()],
+            "payroll.approve"
+        ));
+        assert!(!has_effective_permission(&[], "payroll.prepare"));
     }
 
     #[test]
@@ -17033,6 +18641,79 @@ mod tests {
             adjustment_of_run_id: None,
             net_minor: None,
         }
+    }
+
+    #[test]
+    fn adjustment_edit_gate_prefill_and_replay() {
+        let mut detail = run_detail("draft", "production", 3);
+        detail.adjustment_of_run_id = Some("run-0".to_owned());
+        let source = crate::port::AdjustmentSource {
+            taxable_arrears_minor: 50000,
+            non_taxable_arrears_minor: 0,
+            social_security_wage_minor: 10000,
+            time_entry_ids: vec!["time-1".to_owned()],
+            reason: "Missing wages for January run".to_owned(),
+            evidence_ref: "EVIDENCE-1".to_owned(),
+            source_ref: "CORRECTION-1".to_owned(),
+            source_revision: 2,
+        };
+        let inputs = crate::port::AdjustmentInputs {
+            run_id: "run-1".to_owned(),
+            country_pack_id: Some("thai".to_owned()),
+            items: Vec::new(),
+            source: Some(source.clone()),
+        };
+        assert!(can_edit_adjustment(&detail, &inputs));
+        let form = AdjustmentEditForm::from_source(&source);
+        assert_eq!(form.taxable_text, "500.00");
+        assert_eq!(form.sso_text, "100.00");
+        let draft = plan_adjustment_edit(
+            &None,
+            &detail,
+            &inputs,
+            &form.taxable_text,
+            &form.exempt_text,
+            &form.sso_text,
+            &form.evidence_ref,
+            &form.reason,
+        )
+        .expect("draft");
+        assert_eq!(draft.req.expected_version, 3);
+        assert_eq!(draft.req.time_entry_ids, vec!["time-1".to_owned()]);
+        let replay = plan_adjustment_edit(
+            &Some(draft.clone()),
+            &detail,
+            &inputs,
+            &form.taxable_text,
+            &form.exempt_text,
+            &form.sso_text,
+            &form.evidence_ref,
+            &form.reason,
+        )
+        .expect("replay");
+        assert_eq!(replay.key, draft.key);
+
+        let mut submitted = detail.clone();
+        submitted.submitted_by = Some("user-1".to_owned());
+        assert!(!can_edit_adjustment(&submitted, &inputs));
+        assert_eq!(
+            plan_adjustment_edit(
+                &None,
+                &detail,
+                &inputs,
+                "10.00",
+                "",
+                "99.00",
+                "EVIDENCE-1",
+                "Missing wages for January run"
+            ),
+            None
+        );
+        let no_source = crate::port::AdjustmentInputs {
+            source: None,
+            ..inputs.clone()
+        };
+        assert!(!can_edit_adjustment(&detail, &no_source));
     }
 
     #[test]
@@ -18445,31 +20126,66 @@ pub fn selected_recovery<'a>(
     workspace.items.iter().find(|item| item.id == id)
 }
 
-pub fn can_consent_recovery(item: &RecoveryItem) -> bool {
+fn recovery_actor_ok(actor_id: &str, permissions: &[String], permission: &str) -> bool {
+    !actor_id.trim().is_empty()
+        && actor_id.trim() == actor_id
+        && permissions.iter().any(|held| held == permission)
+}
+
+pub fn can_consent_recovery(item: &RecoveryItem, actor_id: &str, permissions: &[String]) -> bool {
     item.status == "consent_pending"
         && !item.employee_user_id.trim().is_empty()
         && !item.legal_name.trim().is_empty()
+        && recovery_actor_ok(actor_id, permissions, "self.requests")
+        && actor_id == item.employee_user_id
 }
 
-pub fn can_review_recovery(item: &RecoveryItem, action: &str) -> bool {
+pub fn can_review_recovery(
+    item: &RecoveryItem,
+    action: &str,
+    actor_id: &str,
+    permissions: &[String],
+) -> bool {
     match action.trim() {
-        "cancel" => matches!(
-            item.status.as_str(),
-            "consent_pending" | "review_pending" | "approved"
-        ) && item.journal_id.is_none(),
-        "approve" | "reject" => item.status == "review_pending",
+        "cancel" => {
+            matches!(
+                item.status.as_str(),
+                "consent_pending" | "review_pending" | "approved"
+            ) && item.journal_id.is_none()
+                && recovery_actor_ok(actor_id, permissions, "payroll.prepare")
+                && actor_id == item.requested_by
+        }
+        "approve" | "reject" => {
+            item.status == "review_pending"
+                && recovery_actor_ok(actor_id, permissions, "payroll.approve")
+                && !item.requested_by.trim().is_empty()
+                && !item.employee_user_id.trim().is_empty()
+                && actor_id != item.requested_by
+                && actor_id != item.employee_user_id
+        }
         _ => false,
     }
 }
 
-pub fn recovery_review_actions(item: &RecoveryItem) -> Vec<&'static str> {
+pub fn recovery_review_actions(
+    item: &RecoveryItem,
+    actor_id: &str,
+    permissions: &[String],
+) -> Vec<&'static str> {
     RECOVERY_REVIEW_ACTIONS
         .into_iter()
-        .filter(|action| can_review_recovery(item, action))
+        .filter(|action| can_review_recovery(item, action, actor_id, permissions))
         .collect()
 }
 
-pub fn can_recognize_recovery(item: &RecoveryItem) -> bool {
+pub fn can_recognize_recovery(item: &RecoveryItem, actor_id: &str, permissions: &[String]) -> bool {
+    let separate = ![
+        item.requested_by.as_str(),
+        item.reviewed_by.as_deref().unwrap_or(""),
+        item.employee_user_id.as_str(),
+    ]
+    .iter()
+    .any(|user| !user.is_empty() && actor_id == *user);
     item.status == "approved"
         && item.journal_id.is_none()
         && item.reviewed_by.is_some()
@@ -18477,6 +20193,8 @@ pub fn can_recognize_recovery(item: &RecoveryItem) -> bool {
             .legal_basis_ref
             .as_deref()
             .is_some_and(|basis| !basis.trim().is_empty())
+        && recovery_actor_ok(actor_id, permissions, "finance.approve")
+        && separate
 }
 
 pub fn posted_recovery_runs(runs: &[Run]) -> Vec<Run> {
@@ -18590,8 +20308,13 @@ pub struct RecoveryConsentForm {
 }
 
 impl RecoveryConsentForm {
-    pub fn error(&self, item: &RecoveryItem) -> Option<String> {
-        if !can_consent_recovery(item) {
+    pub fn error(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> Option<String> {
+        if !can_consent_recovery(item, actor_id, permissions) {
             return Some("This recovery is not waiting for employee consent.".to_owned());
         }
         if !RECOVERY_CONSENT_ACTIONS.contains(&self.action.trim()) {
@@ -18613,12 +20336,22 @@ impl RecoveryConsentForm {
         None
     }
 
-    pub fn ok(&self, item: &RecoveryItem) -> bool {
-        self.error(item).is_none()
+    pub fn ok(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> bool {
+        self.error(item, actor_id, permissions).is_none()
     }
 
-    pub fn request(&self, item: &RecoveryItem) -> Option<RecoveryConsent> {
-        if !self.ok(item) {
+    pub fn request(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> Option<RecoveryConsent> {
+        if !self.ok(item, actor_id, permissions) {
             return None;
         }
         Some(RecoveryConsent {
@@ -18642,8 +20375,10 @@ pub fn plan_recovery_consent(
     current: &Option<RecoveryConsentDraft>,
     item: &RecoveryItem,
     form: &RecoveryConsentForm,
+    actor_id: &str,
+    permissions: &[String],
 ) -> Option<RecoveryConsentDraft> {
-    let req = form.request(item)?;
+    let req = form.request(item, actor_id, permissions)?;
     if let Some(held) = current {
         if held.req == req && key_ok(&held.key) {
             return Some(held.clone());
@@ -18662,8 +20397,13 @@ pub struct RecoveryReviewForm {
 }
 
 impl RecoveryReviewForm {
-    pub fn error(&self, item: &RecoveryItem) -> Option<String> {
-        if !can_review_recovery(item, &self.action) {
+    pub fn error(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> Option<String> {
+        if !can_review_recovery(item, &self.action, actor_id, permissions) {
             return Some("This recovery cannot take that review decision now.".to_owned());
         }
         if !(10..=2000).contains(&self.reason.trim().chars().count()) {
@@ -18679,12 +20419,22 @@ impl RecoveryReviewForm {
         None
     }
 
-    pub fn ok(&self, item: &RecoveryItem) -> bool {
-        self.error(item).is_none()
+    pub fn ok(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> bool {
+        self.error(item, actor_id, permissions).is_none()
     }
 
-    pub fn request(&self, item: &RecoveryItem) -> Option<RecoveryReview> {
-        if !self.ok(item) {
+    pub fn request(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> Option<RecoveryReview> {
+        if !self.ok(item, actor_id, permissions) {
             return None;
         }
         let basis = self.legal_basis_ref.trim();
@@ -18709,8 +20459,10 @@ pub fn plan_recovery_review(
     current: &Option<RecoveryReviewDraft>,
     item: &RecoveryItem,
     form: &RecoveryReviewForm,
+    actor_id: &str,
+    permissions: &[String],
 ) -> Option<RecoveryReviewDraft> {
-    let req = form.request(item)?;
+    let req = form.request(item, actor_id, permissions)?;
     if let Some(held) = current {
         if held.req == req && key_ok(&held.key) {
             return Some(held.clone());
@@ -18728,8 +20480,13 @@ pub struct RecoveryRecognizeForm {
 }
 
 impl RecoveryRecognizeForm {
-    pub fn error(&self, item: &RecoveryItem) -> Option<String> {
-        if !can_recognize_recovery(item) {
+    pub fn error(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> Option<String> {
+        if !can_recognize_recovery(item, actor_id, permissions) {
             return Some("Only an approved recovery without a journal can be recognized.".to_owned());
         }
         if !valid_date(self.entry_date.trim()) {
@@ -18744,12 +20501,22 @@ impl RecoveryRecognizeForm {
         None
     }
 
-    pub fn ok(&self, item: &RecoveryItem) -> bool {
-        self.error(item).is_none()
+    pub fn ok(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> bool {
+        self.error(item, actor_id, permissions).is_none()
     }
 
-    pub fn request(&self, item: &RecoveryItem) -> Option<RecoveryRecognize> {
-        if !self.ok(item) {
+    pub fn request(
+        &self,
+        item: &RecoveryItem,
+        actor_id: &str,
+        permissions: &[String],
+    ) -> Option<RecoveryRecognize> {
+        if !self.ok(item, actor_id, permissions) {
             return None;
         }
         Some(RecoveryRecognize {
@@ -18772,8 +20539,10 @@ pub fn plan_recovery_recognize(
     current: &Option<RecoveryRecognizeDraft>,
     item: &RecoveryItem,
     form: &RecoveryRecognizeForm,
+    actor_id: &str,
+    permissions: &[String],
 ) -> Option<RecoveryRecognizeDraft> {
-    let req = form.request(item)?;
+    let req = form.request(item, actor_id, permissions)?;
     if let Some(held) = current {
         if held.req == req && key_ok(&held.key) {
             return Some(held.clone());
@@ -18800,6 +20569,18 @@ fn recovery_detail(item: &RecoveryItem, events: usize) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn recovery_record_list_path(holding_slug: &str) -> String {
+    format!("/holdings/{holding_slug}/people-organization/people/payroll/recoveries")
+}
+
+pub fn recovery_record_path(holding_slug: &str, id: &str) -> String {
+    format!("{}/{id}", recovery_record_list_path(holding_slug))
+}
+
+pub fn recovery_record_section_ok(section: &str) -> bool {
+    section.is_empty() || section == "overview"
+}
+
 pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut scope_sig = use_signal(|| port_scope(&port));
     let scope_now = port_scope(&port);
@@ -19041,7 +20822,9 @@ pub fn RecoveryList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element 
                             for row in page_rows.clone() {
                                 div { key: "{row.id}", class: "ppl-row",
                                     span {
-                                        span { class: "ppl-row-title", "{row.title}" }
+                                        span { class: "ppl-row-title",
+                                            a { href: "{recovery_record_path(&holding_slug, &row.id)}", "{row.title}" }
+                                        }
                                         span { class: "ppl-row-sub", "{row.sub}" }
                                     }
                                     span { class: "ppl-row-amount", "{row.amount}" }
@@ -19253,6 +21036,14 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
         let mut r = loaded;
         r.restart();
     });
+    let (actor_id_now, permissions_now) = match &workspace_now {
+        Some(found) => (found.actor_id.clone(), found.permissions.clone()),
+        None => (String::new(), Vec::new()),
+    };
+    let refresh_record = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
     let c_result = match (&(*c_sent.read()).clone().flatten(), &c_held.read().clone()) {
         (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
         _ => None,
@@ -19267,6 +21058,8 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     };
     let submit_consent = {
         let item_snap = item_now.clone();
+        let actor_snap = actor_id_now.clone();
+        let permissions_snap = permissions_now.clone();
         let sent_res = c_sent;
         Callback::new(move |_: ()| {
             if c_held.read().is_some() && (*sent_res.read()).is_none() {
@@ -19281,7 +21074,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                 reason: c_reason.read().clone(),
             };
             let held_now = c_held.read().clone();
-            match plan_recovery_consent(&held_now, &item, &form) {
+            match plan_recovery_consent(&held_now, &item, &form, &actor_snap, &permissions_snap) {
                 Some(draft) => {
                     let paired = (*sent_res.read()).clone().flatten();
                     let replacing = held_now.as_ref() != Some(&draft);
@@ -19296,7 +21089,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                 }
                 None => {
                     c_note.set(
-                        form.error(&item)
+                        form.error(&item, &actor_snap, &permissions_snap)
                             .unwrap_or_else(|| "Review this consent and try again.".to_owned()),
                     );
                 }
@@ -19305,6 +21098,8 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     };
     let submit_review = {
         let item_snap = item_now.clone();
+        let actor_snap = actor_id_now.clone();
+        let permissions_snap = permissions_now.clone();
         let sent_res = r_sent;
         Callback::new(move |_: ()| {
             if r_held.read().is_some() && (*sent_res.read()).is_none() {
@@ -19319,7 +21114,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                 reviewed_permissibility: *r_perm.read(),
             };
             let held_now = r_held.read().clone();
-            match plan_recovery_review(&held_now, &item, &form) {
+            match plan_recovery_review(&held_now, &item, &form, &actor_snap, &permissions_snap) {
                 Some(draft) => {
                     let paired = (*sent_res.read()).clone().flatten();
                     let replacing = held_now.as_ref() != Some(&draft);
@@ -19334,7 +21129,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                 }
                 None => {
                     r_note.set(
-                        form.error(&item)
+                        form.error(&item, &actor_snap, &permissions_snap)
                             .unwrap_or_else(|| "Review this decision and try again.".to_owned()),
                     );
                 }
@@ -19343,6 +21138,8 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
     };
     let submit_recognize = {
         let item_snap = item_now.clone();
+        let actor_snap = actor_id_now.clone();
+        let permissions_snap = permissions_now.clone();
         let sent_res = z_sent;
         Callback::new(move |_: ()| {
             if z_held.read().is_some() && (*sent_res.read()).is_none() {
@@ -19356,7 +21153,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                 reason: z_reason.read().clone(),
             };
             let held_now = z_held.read().clone();
-            match plan_recovery_recognize(&held_now, &item, &form) {
+            match plan_recovery_recognize(&held_now, &item, &form, &actor_snap, &permissions_snap) {
                 Some(draft) => {
                     let paired = (*sent_res.read()).clone().flatten();
                     let replacing = held_now.as_ref() != Some(&draft);
@@ -19371,13 +21168,20 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                 }
                 None => {
                     z_note.set(
-                        form.error(&item)
+                        form.error(&item, &actor_snap, &permissions_snap)
                             .unwrap_or_else(|| "Review this recognition and try again.".to_owned()),
                     );
                 }
             }
         })
     };
+    let review_actions_now = match &item_now {
+        Some(item) => recovery_review_actions(item, &actor_id_now, &permissions_now),
+        None => Vec::new(),
+    };
+    if !review_actions_now.is_empty() && !review_actions_now.contains(&r_action.read().trim()) {
+        r_action.set(review_actions_now[0].to_owned());
+    }
     let c_action_text = c_action.read().clone();
     let c_name_text = c_name.read().clone();
     let c_ack_now = *c_ack.read();
@@ -19406,7 +21210,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                     View::Ready(_) => rsx! {
                         if let Some(item) = &item_now {
                             {recovery_detail(item, events_now)}
-                            if can_consent_recovery(item) {
+                            if can_consent_recovery(item, &actor_id_now, &permissions_now) {
                                 h3 { class: "ppl-h2", "Employee agreement" }
                                 p { class: "ppl-muted", "Only the original employee may consent or decline, signing with their current legal name. Consent alone does not classify the debt." }
                                 div { class: "ppl-filters",
@@ -19458,6 +21262,11 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                                 }
                                 if let Some(Ok(done)) = &c_result {
                                     p { class: "ppl-muted", role: "status", "Recorded · {done.status} · version {done.version}" }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| refresh_record.call(()),
+                                        "Refresh recovery"
+                                    }
                                 }
                                 if let Some(Err(error)) = &c_result {
                                     p { class: "ppl-error", role: "alert", "{error_line(error)}" }
@@ -19472,7 +21281,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                                 }
                             }
                             {
-                                let actions = recovery_review_actions(item);
+                                let actions = recovery_review_actions(item, &actor_id_now, &permissions_now);
                                 if !actions.is_empty() {
                                     rsx! {
                                         h3 { class: "ppl-h2", "Independent review" }
@@ -19526,6 +21335,11 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                                         }
                                         if let Some(Ok(done)) = &r_result {
                                             p { class: "ppl-muted", role: "status", "Recorded · {done.status} · version {done.version}" }
+                                            button {
+                                                class: "ppl-btn ppl-btn-ghost",
+                                                onclick: move |_| refresh_record.call(()),
+                                                "Refresh recovery"
+                                            }
                                         }
                                         if let Some(Err(error)) = &r_result {
                                             p { class: "ppl-error", role: "alert", "{error_line(error)}" }
@@ -19543,7 +21357,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                                     rsx! {}
                                 }
                             }
-                            if can_recognize_recovery(item) {
+                            if can_recognize_recovery(item, &actor_id_now, &permissions_now) {
                                 h3 { class: "ppl-h2", "Finance recognition" }
                                 p { class: "ppl-muted", "A separate Finance reviewer recognizes the recovery and creates its journal and advance." }
                                 div { class: "ppl-filters",
@@ -19583,6 +21397,11 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                                 }
                                 if let Some(Ok(done)) = &z_result {
                                     p { class: "ppl-muted", role: "status", "Recognized · journal {done.journal_id} · advance {done.advance_id}" }
+                                    button {
+                                        class: "ppl-btn ppl-btn-ghost",
+                                        onclick: move |_| refresh_record.call(()),
+                                        "Refresh recovery"
+                                    }
                                 }
                                 if let Some(Err(error)) = &z_result {
                                     p { class: "ppl-error", role: "alert", "{error_line(error)}" }
@@ -19598,6 +21417,7 @@ pub fn RecoveryRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Strin
                             }
                         } else {
                             {not_found("Payroll recovery")}
+                            a { class: "ppl-btn ppl-btn-ghost", href: "{recovery_record_list_path(&holding_slug)}", "Back to payroll recoveries" }
                         }
                     },
                 }
@@ -19680,33 +21500,67 @@ mod recovery_case_tests {
         assert_eq!(listed[0].state, "posted");
     }
 
+    fn perms(list: &[&str]) -> Vec<String> {
+        list.iter().map(|item| item.to_string()).collect()
+    }
+
     #[test]
     fn recovery_sections_fail_closed_without_identity_or_review() {
         let pending = item("consent_pending");
-        assert!(can_consent_recovery(&pending));
+        let employee = perms(&["self.requests"]);
+        assert!(can_consent_recovery(&pending, "employee-1", &employee));
+        assert!(!can_consent_recovery(&pending, "employee-1", &[]));
+        assert!(!can_consent_recovery(&pending, "requester-1", &employee));
+        assert!(!can_consent_recovery(&pending, "", &employee));
+        assert!(!can_consent_recovery(&pending, " employee-1", &employee));
         let anonymous = RecoveryItem {
             employee_user_id: String::new(),
             ..item("consent_pending")
         };
-        assert!(!can_consent_recovery(&anonymous));
+        assert!(!can_consent_recovery(&anonymous, "employee-1", &employee));
         let unnamed = RecoveryItem {
             legal_name: String::new(),
             ..item("consent_pending")
         };
-        assert!(!can_consent_recovery(&unnamed));
+        assert!(!can_consent_recovery(&unnamed, "employee-1", &employee));
+
+        let reviewable = item("review_pending");
+        let approver = perms(&["payroll.approve"]);
+        assert!(can_review_recovery(&reviewable, "approve", "reviewer-1", &approver));
+        assert!(can_review_recovery(&reviewable, "reject", "reviewer-1", &approver));
+        assert!(!can_review_recovery(&reviewable, "cancel", "reviewer-1", &approver));
+        assert!(!can_review_recovery(&reviewable, "approve", "reviewer-1", &[]));
+        assert!(!can_review_recovery(&reviewable, "approve", "requester-1", &approver));
+        assert!(!can_review_recovery(&reviewable, "approve", "employee-1", &approver));
+        let preparer = perms(&["payroll.prepare"]);
+        assert!(can_review_recovery(&reviewable, "cancel", "requester-1", &preparer));
+        assert!(!can_review_recovery(&reviewable, "cancel", "requester-1", &approver));
+        assert!(!can_review_recovery(&pending, "cancel", "reviewer-1", &preparer));
+        assert!(can_review_recovery(&pending, "cancel", "requester-1", &preparer));
+        assert_eq!(
+            recovery_review_actions(&reviewable, "requester-1", &preparer),
+            vec!["cancel"]
+        );
+
+        let finance = perms(&["finance.approve"]);
         let approved = item("approved");
-        assert!(!can_recognize_recovery(&approved));
+        assert!(!can_recognize_recovery(&approved, "finance-1", &finance));
         let reviewed = RecoveryItem {
             reviewed_by: Some("reviewer-1".to_owned()),
             legal_basis_ref: Some("labour-protection-76".to_owned()),
             ..item("approved")
         };
-        assert!(can_recognize_recovery(&reviewed));
+        assert!(can_recognize_recovery(&reviewed, "finance-1", &finance));
+        assert!(!can_recognize_recovery(&reviewed, "finance-1", &[]));
+        assert!(!can_recognize_recovery(&reviewed, "requester-1", &finance));
+        assert!(!can_recognize_recovery(&reviewed, "reviewer-1", &finance));
+        assert!(!can_recognize_recovery(&reviewed, "employee-1", &finance));
+        assert!(!can_recognize_recovery(&reviewed, "", &finance));
         let journaled = RecoveryItem {
             journal_id: Some("journal-1".to_owned()),
             ..reviewed.clone()
         };
-        assert!(!can_recognize_recovery(&journaled));
+        assert!(!can_recognize_recovery(&journaled, "finance-1", &finance));
     }
 }
 
@@ -20433,6 +22287,7 @@ pub fn EvaluationList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                     },
                 }
             }
+            {EvaluationCriteriaPanel(port.clone(), holding_slug.clone())}
         }
     }
 }
@@ -22297,6 +24152,173 @@ pub fn plan_clearance_complete(
     }
     let key = mint_key_for("people-lifecycle-task-complete")?;
     Some(ClearanceCompleteDraft { req, key })
+}
+
+pub fn can_plan_clearance_task(data: &LifecycleData, task: &LifecycleTask) -> bool {
+    data.can_manage && task.status == "pending"
+}
+
+pub fn clearance_plan_owners<'a>(
+    data: &'a LifecycleData,
+    task: &LifecycleTask,
+) -> Vec<&'a crate::port::LifecycleOwner> {
+    data.clearance_owners
+        .iter()
+        .filter(|owner| match task.clearance_type.as_deref() {
+            Some("payroll") => owner.payroll,
+            Some("finance") => owner.finance,
+            Some("equipment") => owner.equipment,
+            _ => false,
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClearancePlanDraft {
+    pub req: LifecycleTaskPlan,
+    pub key: String,
+}
+
+pub fn plan_clearance_plan(
+    current: &Option<ClearancePlanDraft>,
+    data: &LifecycleData,
+    task: &LifecycleTask,
+    assignee_id: Option<String>,
+    due_date: Option<String>,
+) -> Option<ClearancePlanDraft> {
+    if !can_plan_clearance_task(data, task) || task.version < 1 {
+        return None;
+    }
+    if let Some(assignee) = &assignee_id {
+        if !clearance_plan_owners(data, task)
+            .iter()
+            .any(|owner| owner.id == *assignee)
+        {
+            return None;
+        }
+    }
+    if let Some(due) = &due_date {
+        if !valid_date(due.trim()) {
+            return None;
+        }
+    }
+    let req = LifecycleTaskPlan {
+        id: task.id.clone(),
+        expected_version: task.version,
+        assignee_id,
+        due_date,
+        responsibility: task.clearance_type.clone().unwrap_or_default(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-lifecycle-task-plan")?;
+    Some(ClearancePlanDraft { req, key })
+}
+
+pub fn can_prepare_clearance_final_pay(data: &LifecycleData, task: &LifecycleTask) -> bool {
+    task.clearance_type.as_deref() == Some("payroll")
+        && can_complete_clearance_task(data, task)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClearanceFinalPayForm {
+    pub pay_group_id: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub pay_date: String,
+    pub currency: String,
+    pub reason: String,
+}
+
+impl ClearanceFinalPayForm {
+    pub fn new() -> Self {
+        Self {
+            pay_group_id: String::new(),
+            period_start: String::new(),
+            period_end: String::new(),
+            pay_date: String::new(),
+            currency: String::new(),
+            reason: "Final pay for the approved retirement clearance".to_owned(),
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        if self.pay_group_id.trim().is_empty() {
+            return Some("Enter the engagement pay group.".to_owned());
+        }
+        if !valid_date(self.period_start.trim())
+            || !valid_date(self.period_end.trim())
+            || !valid_date(self.pay_date.trim())
+        {
+            return Some("Enter valid period and pay dates.".to_owned());
+        }
+        if self.period_start.trim() > self.period_end.trim() {
+            return Some("Period start must not follow period end.".to_owned());
+        }
+        let currency = self.currency.trim().to_ascii_uppercase();
+        if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+            return Some("Enter a valid currency.".to_owned());
+        }
+        if !(3..=2000).contains(&self.reason.trim().chars().count()) {
+            return Some("Preparation reason needs between 3 and 2000 characters.".to_owned());
+        }
+        None
+    }
+
+    pub fn ok(&self) -> bool {
+        self.error().is_none()
+    }
+
+    pub fn request(&self, task: &LifecycleTask) -> Option<FinalPayPrepare> {
+        if !self.ok() || task.version < 1 {
+            return None;
+        }
+        Some(FinalPayPrepare {
+            task_id: task.id.clone(),
+            expected_version: task.version,
+            pay_group_id: self.pay_group_id.trim().to_owned(),
+            period_start: self.period_start.trim().to_owned(),
+            period_end: self.period_end.trim().to_owned(),
+            pay_date: self.pay_date.trim().to_owned(),
+            currency: self.currency.trim().to_ascii_uppercase(),
+            country_pack_id: None,
+            reason: self.reason.trim().to_owned(),
+        })
+    }
+}
+
+impl Default for ClearanceFinalPayForm {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClearanceFinalPayDraft {
+    pub req: FinalPayPrepare,
+    pub key: String,
+}
+
+pub fn plan_clearance_final_pay(
+    current: &Option<ClearanceFinalPayDraft>,
+    data: &LifecycleData,
+    task: &LifecycleTask,
+    form: &ClearanceFinalPayForm,
+) -> Option<ClearanceFinalPayDraft> {
+    if !can_prepare_clearance_final_pay(data, task) {
+        return None;
+    }
+    let req = form.request(task)?;
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-clearance-final-pay")?;
+    Some(ClearanceFinalPayDraft { req, key })
 }
 
 #[allow(non_snake_case)]
@@ -26717,6 +28739,7 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                                 p { class: "ppl-muted", "{found.unavailable_reason.clone().unwrap_or_default()}" }
                             }
                         }
+                        if found.available {
                         div { class: "ppl-filters",
                             div { class: "ppl-filter",
                                 label { class: "ppl-label", r#for: "ppl-posting-group", "Pay group" }
@@ -26911,6 +28934,7 @@ pub fn PayrollPosting(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elemen
                                 onclick: move |_| submit.call(()),
                                 if busy_any { "Creating…" } else { "Create {kind_now}" }
                             }
+                        }
                         }
                     },
                 }
@@ -31121,6 +33145,2490 @@ pub fn PaymentBatchPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRemitDraft {
+    pub req: RunRemit,
+    pub key: String,
+}
+
+pub fn plan_run_remit(
+    current: &Option<RunRemitDraft>,
+    view: &crate::port::RunLiabilities,
+    kind: &str,
+    amount: &str,
+    bank_account: &str,
+    bank_txn: &str,
+    bank_version: &str,
+    bank_ref: &str,
+) -> Option<RunRemitDraft> {
+    let obligation = view.obligations.iter().find(|entry| entry.kind == kind)?;
+    let amount_minor = amount_minor_of(amount)?;
+    let bank_version: i64 = bank_version.trim().parse().ok()?;
+    if view.run_id.trim().is_empty()
+        || view.run_version < 1
+        || obligation.outstanding_minor < 1
+        || amount_minor < 1
+        || amount_minor > obligation.outstanding_minor
+        || bank_version < 1
+        || bank_account.trim().is_empty()
+        || bank_txn.trim().is_empty()
+        || bank_ref.trim().is_empty()
+        || bank_ref.trim().chars().count() > 160
+    {
+        return None;
+    }
+    let req = RunRemit {
+        run_id: view.run_id.clone(),
+        kind: kind.to_owned(),
+        amount_minor,
+        expected_run_version: view.run_version,
+        bank_account_id: bank_account.trim().to_owned(),
+        bank_transaction_id: bank_txn.trim().to_owned(),
+        bank_version,
+        bank_reference: bank_ref.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-remit")?;
+    Some(RunRemitDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherRemitDraft {
+    pub req: OtherRemit,
+    pub key: String,
+}
+
+pub fn other_obligation<'a>(
+    view: &'a crate::port::OtherLiabilities,
+    kind: &str,
+    account_id: &str,
+) -> Option<&'a crate::port::OtherObligation> {
+    view.obligations
+        .iter()
+        .find(|entry| entry.kind == kind && entry.account_id == account_id)
+}
+
+pub fn plan_other_remit(
+    current: &Option<OtherRemitDraft>,
+    view: &crate::port::OtherLiabilities,
+    kind: &str,
+    account_id: &str,
+    evidence_id: &str,
+    reason: &str,
+) -> Option<OtherRemitDraft> {
+    let context_key = view.context_key.clone()?;
+    if !view.can_remit || !view.schema_available {
+        return None;
+    }
+    let obligation = other_obligation(view, kind, account_id)?;
+    let evidence = view.bank_evidence.iter().find(|entry| {
+        entry.id == evidence_id
+            && entry.kind == kind
+            && entry.liability_account_id == account_id
+            && entry.can_remit
+    })?;
+    let amount_minor = evidence.amount_minor.checked_neg()?;
+    if obligation.outstanding_minor < 1
+        || amount_minor < 1
+        || amount_minor > obligation.outstanding_minor
+        || reason.trim().chars().count() < 3
+        || reason.trim().chars().count() > 3000
+    {
+        return None;
+    }
+    let req = OtherRemit {
+        run_id: view.run_id.clone(),
+        kind: kind.to_owned(),
+        liability_account_id: account_id.to_owned(),
+        expected_run_version: view.run_version,
+        context_key,
+        reason: reason.trim().to_owned(),
+        amount_minor,
+        bank_account_id: evidence.bank_account_id.clone(),
+        bank_transaction_id: evidence.id.clone(),
+        bank_version: evidence.version,
+        bank_reference: evidence.reference.clone(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-other-remit")?;
+    Some(OtherRemitDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherImportDraft {
+    pub req: OtherBankImport,
+    pub key: String,
+}
+
+pub fn plan_other_import(
+    current: &Option<OtherImportDraft>,
+    view: &crate::port::OtherLiabilities,
+    kind: &str,
+    account_id: &str,
+    bank_account: &str,
+    amount: &str,
+    statement_number: &str,
+    statement_date: &str,
+    opening: &str,
+    closing: &str,
+    closing_fx_rate: &str,
+    source_hash: &str,
+    external_id: &str,
+    transaction_date: &str,
+    description: &str,
+    reason: &str,
+    period_end: &str,
+) -> Option<OtherImportDraft> {
+    let context_key = view.context_key.clone()?;
+    if !view.can_import_bank_evidence || !view.schema_available {
+        return None;
+    }
+    let obligation = other_obligation(view, kind, account_id)?;
+    if !view
+        .bank_accounts
+        .iter()
+        .any(|entry| entry.id == bank_account && entry.currency == view.currency)
+    {
+        return None;
+    }
+    let amount_minor = amount_minor_of(amount)?;
+    if obligation.outstanding_minor < 1
+        || amount_minor < 1
+        || amount_minor > obligation.outstanding_minor
+        || !valid_date(statement_date)
+        || statement_date < period_end
+        || !valid_date(transaction_date)
+        || transaction_date < period_end
+        || transaction_date > statement_date
+        || statement_number.trim().is_empty()
+        || opening.trim().is_empty()
+        || closing.trim().is_empty()
+        || source_hash.trim().chars().count() < 8
+        || external_id.trim().is_empty()
+        || external_id.trim().chars().count() > 160
+        || reason.trim().chars().count() < 3
+        || reason.trim().chars().count() > 3000
+    {
+        return None;
+    }
+    let whole = amount_minor / 100;
+    let fraction = amount_minor % 100;
+    let req = OtherBankImport {
+        run_id: view.run_id.clone(),
+        kind: kind.to_owned(),
+        liability_account_id: account_id.to_owned(),
+        expected_run_version: view.run_version,
+        context_key,
+        reason: reason.trim().to_owned(),
+        bank_account: bank_account.to_owned(),
+        statement_number: statement_number.trim().to_owned(),
+        statement_date: statement_date.to_owned(),
+        opening: opening.trim().to_owned(),
+        closing: closing.trim().to_owned(),
+        closing_fx_rate: if closing_fx_rate.trim().is_empty() {
+            None
+        } else {
+            Some(closing_fx_rate.trim().to_owned())
+        },
+        source_hash: source_hash.trim().to_owned(),
+        external_id: external_id.trim().to_owned(),
+        transaction_date: transaction_date.to_owned(),
+        description: if description.trim().is_empty() {
+            None
+        } else {
+            Some(description.trim().to_owned())
+        },
+        amount: format!("-{whole}.{fraction:02}"),
+        currency: view.currency.clone(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-other-bank")?;
+    Some(OtherImportDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OtherIgnoreDraft {
+    pub req: OtherBankIgnore,
+    pub key: String,
+}
+
+pub fn plan_other_ignore(
+    current: &Option<OtherIgnoreDraft>,
+    view: &crate::port::OtherLiabilities,
+    kind: &str,
+    account_id: &str,
+    evidence_id: &str,
+    reason: &str,
+) -> Option<OtherIgnoreDraft> {
+    let context_key = view.context_key.clone()?;
+    if !view.can_remit || !view.schema_available {
+        return None;
+    }
+    let evidence = view.bank_evidence.iter().find(|entry| {
+        entry.id == evidence_id
+            && entry.kind == kind
+            && entry.liability_account_id == account_id
+            && entry.can_ignore == Some(true)
+            && matches!(entry.match_status.as_str(), "unmatched" | "proposed")
+    })?;
+    if reason.trim().chars().count() < 3 || reason.trim().chars().count() > 3000 {
+        return None;
+    }
+    let req = OtherBankIgnore {
+        run_id: view.run_id.clone(),
+        kind: kind.to_owned(),
+        liability_account_id: account_id.to_owned(),
+        expected_run_version: view.run_version,
+        context_key,
+        reason: reason.trim().to_owned(),
+        bank_transaction_id: evidence.id.clone(),
+        bank_version: evidence.version,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-other-ignore")?;
+    Some(OtherIgnoreDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinalPayDraft {
+    pub req: FinalPayCancel,
+    pub key: String,
+}
+
+pub fn can_cancel_final_pay(view: &crate::port::FinalPayView) -> bool {
+    view.can_cancel
+        && view.schema_available
+        && matches!(
+            view.unavailable_reason.as_deref(),
+            None | Some("already-cancelled")
+        )
+}
+
+pub fn plan_final_pay_cancel(
+    current: &Option<FinalPayDraft>,
+    view: &crate::port::FinalPayView,
+    run_id: &str,
+    reason: &str,
+) -> Option<FinalPayDraft> {
+    if view.run_id != run_id || !can_cancel_final_pay(view) {
+        return None;
+    }
+    let reason = reason.trim();
+    if reason.chars().count() < 8 || reason.chars().count() > 1000 {
+        return None;
+    }
+    let req = FinalPayCancel {
+        run_id: run_id.to_owned(),
+        expected_version: view.version,
+        expected_run_version: view.run_version,
+        expected_task_version: view.task_version,
+        expected_case_version: view.case_version,
+        reason: reason.to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-final-pay-cancel")?;
+    Some(FinalPayDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountingDraft {
+    pub req: AccountingPost,
+    pub key: String,
+}
+
+pub fn plan_accounting(
+    current: &Option<AccountingDraft>,
+    req: AccountingPost,
+    prefix: &str,
+) -> Option<AccountingDraft> {
+    if req.run_id.trim().is_empty() || req.expected_version < 1 {
+        return None;
+    }
+    let ids = [
+        &req.chart_id,
+        &req.period_id,
+        &req.account_mapping_id,
+        &req.expense_account_id,
+        &req.net_payable_account_id,
+        &req.tax_payable_account_id,
+        &req.employer_contribution_account_id,
+        &req.employer_expense_account_id,
+        &req.social_security_payable_account_id,
+        &req.advance_receivable_account_id,
+        &req.benefit_payable_account_id,
+        &req.other_deduction_payable_account_id,
+        &req.service_charge_expense_account_id,
+        &req.overtime_expense_account_id,
+        &req.bonus_expense_account_id,
+    ];
+    if ids
+        .iter()
+        .any(|value| value.as_deref().is_some_and(|id| id.trim().is_empty() || id.trim() != id))
+    {
+        return None;
+    }
+    if req.entry_date.as_deref().is_some_and(|date| !valid_date(date)) {
+        return None;
+    }
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for(prefix)?;
+    Some(AccountingDraft { req, key })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentDraft {
+    pub req: AdjustmentCreate,
+    pub key: String,
+}
+
+pub fn can_create_adjustment(
+    detail: &RunDetail,
+    inputs: &crate::port::AdjustmentInputs,
+) -> bool {
+    detail.state == "posted"
+        && detail.mode == "production"
+        && detail.adjustment_of_run_id.is_none()
+        && inputs.run_id == detail.id
+        && inputs.country_pack_id.as_deref().is_some_and(|value| !value.trim().is_empty())
+        && !inputs.items.is_empty()
+}
+
+pub fn plan_adjustment_create(
+    current: &Option<AdjustmentDraft>,
+    detail: &RunDetail,
+    inputs: &crate::port::AdjustmentInputs,
+    item_id: &str,
+    pay_date: &str,
+    source_ref: &str,
+    taxable: &str,
+    exempt: &str,
+    sso: &str,
+    evidence_ref: &str,
+    reason: &str,
+) -> Option<AdjustmentDraft> {
+    if !can_create_adjustment(detail, inputs) {
+        return None;
+    }
+    if !inputs.items.iter().any(|entry| entry.id == item_id) {
+        return None;
+    }
+    let taxable_minor = amount_minor_of(taxable)?;
+    let exempt_minor = if exempt.trim().is_empty() {
+        0
+    } else {
+        amount_minor_of(exempt)?
+    };
+    let sso_minor = if sso.trim().is_empty() {
+        0
+    } else {
+        amount_minor_of(sso)?
+    };
+    if sso_minor > taxable_minor
+        || !valid_date(pay_date)
+        || !(8..=200).contains(&source_ref.trim().chars().count())
+        || !(10..=2000).contains(&reason.trim().chars().count())
+        || !(8..=2000).contains(&evidence_ref.trim().chars().count())
+    {
+        return None;
+    }
+    let req = AdjustmentCreate {
+        run_id: detail.id.clone(),
+        expected_version: detail.version,
+        original_item_id: item_id.to_owned(),
+        country_pack_id: inputs.country_pack_id.clone()?,
+        pay_date: pay_date.to_owned(),
+        source_ref: source_ref.trim().to_owned(),
+        taxable_arrears_minor: taxable_minor,
+        non_taxable_arrears_minor: exempt_minor,
+        social_security_wage_minor: sso_minor,
+        time_entry_ids: Vec::new(),
+        reason: reason.trim().to_owned(),
+        evidence_ref: evidence_ref.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-adjustment-create")?;
+    Some(AdjustmentDraft { req, key })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdjustmentEditForm {
+    pub taxable_text: String,
+    pub exempt_text: String,
+    pub sso_text: String,
+    pub evidence_ref: String,
+    pub reason: String,
+}
+
+impl AdjustmentEditForm {
+    pub fn from_source(source: &crate::port::AdjustmentSource) -> Self {
+        Self {
+            taxable_text: minor_text(source.taxable_arrears_minor),
+            exempt_text: minor_text(source.non_taxable_arrears_minor),
+            sso_text: minor_text(source.social_security_wage_minor),
+            evidence_ref: source.evidence_ref.clone(),
+            reason: source.reason.clone(),
+        }
+    }
+}
+
+fn minor_text(minor: i64) -> String {
+    if minor < 0 {
+        return String::new();
+    }
+    format!("{}.{:02}", minor / 100, minor % 100)
+}
+
+pub fn can_edit_adjustment(detail: &RunDetail, inputs: &crate::port::AdjustmentInputs) -> bool {
+    inputs.source.is_some()
+        && inputs.run_id == detail.id
+        && detail.submitted_by.is_none()
+        && matches!(detail.state.as_str(), "draft" | "calculating" | "preview" | "failed")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdjustmentEditDraft {
+    pub req: AdjustmentEdit,
+    pub key: String,
+}
+
+pub fn plan_adjustment_edit(
+    current: &Option<AdjustmentEditDraft>,
+    detail: &RunDetail,
+    inputs: &crate::port::AdjustmentInputs,
+    taxable: &str,
+    exempt: &str,
+    sso: &str,
+    evidence_ref: &str,
+    reason: &str,
+) -> Option<AdjustmentEditDraft> {
+    if !can_edit_adjustment(detail, inputs) {
+        return None;
+    }
+    let source = inputs.source.as_ref()?;
+    let taxable_minor = amount_minor_of(taxable)?;
+    let exempt_minor = if exempt.trim().is_empty() {
+        0
+    } else {
+        amount_minor_of(exempt)?
+    };
+    let sso_minor = if sso.trim().is_empty() {
+        0
+    } else {
+        amount_minor_of(sso)?
+    };
+    if sso_minor > taxable_minor
+        || !(10..=2000).contains(&reason.trim().chars().count())
+        || !(8..=2000).contains(&evidence_ref.trim().chars().count())
+    {
+        return None;
+    }
+    let req = AdjustmentEdit {
+        run_id: detail.id.clone(),
+        expected_version: detail.version,
+        taxable_arrears_minor: taxable_minor,
+        non_taxable_arrears_minor: exempt_minor,
+        social_security_wage_minor: sso_minor,
+        time_entry_ids: source.time_entry_ids.clone(),
+        reason: reason.trim().to_owned(),
+        evidence_ref: evidence_ref.trim().to_owned(),
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_key_for("people-payroll-adjustment-edit")?;
+    Some(AdjustmentEditDraft { req, key })
+}
+
+pub fn remit_label(kind: &str) -> &str {
+    match kind {
+        "withholding_tax" => "Withholding tax",
+        "social_security" => "Social security",
+        "benefit" => "Benefits",
+        "deduction_other" => "Other deductions",
+        "employer_other" => "Other employer liabilities",
+        other => other,
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RunLiabilitiesPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = run_id.clone();
+    let view_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_run_liabilities(&want).await) }
+    });
+    let mut held = use_signal(|| None::<RunRemitDraft>);
+    let mut note = use_signal(String::new);
+    let mut kind_pick = use_signal(|| "withholding_tax".to_owned());
+    let mut amount_text = use_signal(String::new);
+    let mut bank_account = use_signal(String::new);
+    let mut bank_txn = use_signal(String::new);
+    let mut bank_version = use_signal(String::new);
+    let mut bank_ref = use_signal(String::new);
+    let second = port.clone();
+    let sent_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.remit_run_liability(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        held.set(None);
+    }
+    let got = view_res.read();
+    let view_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) if found.run_id == run_id => Some(found.clone()),
+        _ => None,
+    };
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = view_res;
+        r.restart();
+    });
+    let held_now = held.read().clone();
+    let sent_paired = (*sent_res.read()).clone().flatten();
+    let sent_result = match (&sent_paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let busy = held_now.is_some() && sent_result.is_none();
+    let submit = {
+        let view_snap = view_now.clone();
+        let sent_capture = sent_res;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(view) = view_snap.clone() else { return };
+            let held_now = held.read().clone();
+            match plan_run_remit(
+                &held_now,
+                &view,
+                &kind_pick.read(),
+                &amount_text.read(),
+                &bank_account.read(),
+                &bank_txn.read(),
+                &bank_version.read(),
+                &bank_ref.read(),
+            ) {
+                Some(draft) => {
+                    let paired = (*sent_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set("Review the remittance evidence before recording it.".to_owned()),
+            }
+        })
+    };
+    let retry_sent = Callback::new(move |_: ()| {
+        let mut r = sent_res;
+        r.restart();
+    });
+    let kind_text = kind_pick.read().clone();
+    let amount_now = amount_text.read().clone();
+    let account_now = bank_account.read().clone();
+    let txn_now = bank_txn.read().clone();
+    let version_now = bank_version.read().clone();
+    let ref_now = bank_ref.read().clone();
+    let note_text = note.read().clone();
+    let selected_outstanding = view_now
+        .as_ref()
+        .and_then(|view| view.obligations.iter().find(|entry| entry.kind == kind_text))
+        .map(|entry| entry.outstanding_minor)
+        .unwrap_or(0);
+    rsx! {
+        section { class: "ppl-card", aria_label: "Statutory liabilities",
+            h3 { class: "ppl-h2", "Statutory liabilities" }
+            p { class: "ppl-muted", "Balances remain payable until bank evidence confirms remittance." }
+            div { class: "ppl-form-actions",
+                button {
+                    class: "ppl-btn ppl-btn-ghost",
+                    onclick: move |_| retry_view.call(()),
+                    "Reload liabilities"
+                }
+            }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading liabilities…" } },
+                View::Fail(error) => fail_block(error, retry_view),
+                View::Ready(_) => rsx! {
+                    if let Some(view) = &view_now {
+                        for obligation in view.obligations.clone() {
+                            div { class: "ppl-row",
+                                span { "{remit_label(&obligation.kind)}" }
+                                span { "Accrued {money(obligation.accrued_minor, &view.currency)} · Remitted {money(obligation.remitted_minor, &view.currency)}" }
+                                span { "Outstanding {money(obligation.outstanding_minor, &view.currency)}" }
+                            }
+                        }
+                        if view.obligations.iter().any(|entry| entry.outstanding_minor > 0) {
+                            div { class: "ppl-fields",
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-remit-kind", "Liability" }
+                                    select {
+                                        id: "ppl-remit-kind",
+                                        class: "ppl-input",
+                                        value: "{kind_text}",
+                                        onchange: move |event| kind_pick.set(event.value()),
+                                        for obligation in view.obligations.iter().filter(|entry| entry.outstanding_minor > 0) {
+                                            option { key: "{obligation.kind}", value: "{obligation.kind}", "{remit_label(&obligation.kind)}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-remit-amount", "Amount ({view.currency})" }
+                                    input {
+                                        id: "ppl-remit-amount",
+                                        class: "ppl-input",
+                                        r#type: "text",
+                                        value: "{amount_now}",
+                                        placeholder: "{money(selected_outstanding, \"\")}",
+                                        oninput: move |event| amount_text.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-remit-account", "Bank account ID" }
+                                    input {
+                                        id: "ppl-remit-account",
+                                        class: "ppl-input",
+                                        value: "{account_now}",
+                                        oninput: move |event| bank_account.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-remit-txn", "Bank transaction ID" }
+                                    input {
+                                        id: "ppl-remit-txn",
+                                        class: "ppl-input",
+                                        value: "{txn_now}",
+                                        oninput: move |event| bank_txn.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-remit-version", "Bank transaction version" }
+                                    input {
+                                        id: "ppl-remit-version",
+                                        class: "ppl-input",
+                                        r#type: "number",
+                                        min: "1",
+                                        step: "1",
+                                        value: "{version_now}",
+                                        oninput: move |event| bank_version.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-remit-ref", "Bank reference" }
+                                    input {
+                                        id: "ppl-remit-ref",
+                                        class: "ppl-input",
+                                        value: "{ref_now}",
+                                        oninput: move |event| bank_ref.set(event.value()),
+                                    }
+                                }
+                            }
+                            if !note_text.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{note_text}" }
+                            }
+                            if let Some(Ok(done)) = &sent_result {
+                                p { class: "ppl-muted", role: "status", "Recorded · {remit_label(&done.kind)} · remaining {money(done.remaining_minor, &view.currency)} · journal {done.journal_id}" }
+                            }
+                            if let Some(Err(error)) = &sent_result {
+                                {fail_block(error, retry_sent)}
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: busy,
+                                    onclick: move |_| submit.call(()),
+                                    if busy { "Recording…" } else { "Record remittance" }
+                                }
+                            }
+                            p { class: "ppl-muted", "Select an imported debit transaction from Finance · Cash & banking before recording." }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RunPayslipsPanel(port: Arc<dyn PeoplePort>, holding_slug: String, run_id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = run_id.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.list_run_payslips(&want).await) }
+    });
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let list_path = payslip_record_list_path(&holding_slug);
+    rsx! {
+        section { class: "ppl-card", aria_label: "Payslips",
+            h3 { class: "ppl-h2", "Payslips" }
+            p { class: "ppl-muted", "Issued employee copies retain the posted calculation and source digest. Employees see only their own copies through My payslips." }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading payslips…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(page) => rsx! {
+                    if page.items.is_empty() {
+                        p { class: "ppl-muted", "Copies are issued when the run is independently posted." }
+                    } else {
+                        for slip in page.items.clone() {
+                            div { class: "ppl-row",
+                                a { href: "{list_path}/{slip.id}", "{slip.employee_name} · issued revision {slip.run_revision}" }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RunFlowPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = run_id.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_run_flow(&want).await) }
+    });
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    rsx! {
+        section { class: "ppl-card", aria_label: "Approval details and history",
+            h3 { class: "ppl-h2", "Approval details and history" }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading history…" } },
+                View::Fail(error) => fail_block(error, retry),
+                View::Ready(flow) => rsx! {
+                    match flow {
+                        Some(flow) => rsx! {
+                            p { class: "ppl-muted", "State {flow.state} · record version {flow.record_version}" }
+                            if let Some(step) = &flow.current {
+                                p { "Current: {step.action} · {step.role} · {step.team_name} · {step.status}" }
+                            }
+                            if let Some(step) = &flow.next {
+                                p { "Next: {step.action} · {step.role} · {step.team_name} · {step.status}" }
+                            }
+                            if let Some(blocker) = &flow.blocker {
+                                p { class: "ppl-error", role: "alert", "{blocker}" }
+                            }
+                            for entry in flow.history.clone() {
+                                div { class: "ppl-row",
+                                    span { "{entry.action}" }
+                                    if let Some(actor) = &entry.actor_name {
+                                        span { "{actor}" }
+                                    }
+                                    if let Some(reason) = &entry.reason {
+                                        span { "{reason}" }
+                                    }
+                                }
+                            }
+                        },
+                        None => rsx! { p { class: "ppl-muted", "No approval history is available for this run." } },
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RunFinalPayPanel(port: Arc<dyn PeoplePort>, run_id: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = run_id.clone();
+    let view_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_run_final_pay(&want).await) }
+    });
+    let mut held = use_signal(|| None::<FinalPayDraft>);
+    let mut note = use_signal(String::new);
+    let mut reason_text = use_signal(String::new);
+    let mut confirm_open = use_signal(|| false);
+    let second = port.clone();
+    let sent_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.cancel_run_final_pay(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        held.set(None);
+        confirm_open.set(false);
+    }
+    let got = view_res.read();
+    let view_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(Some(found)) if found.run_id == run_id => Some(found.clone()),
+        _ => None,
+    };
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = view_res;
+        r.restart();
+    });
+    let held_now = held.read().clone();
+    let sent_paired = (*sent_res.read()).clone().flatten();
+    let sent_result = match (&sent_paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let busy = held_now.is_some() && sent_result.is_none();
+    let submit = {
+        let view_snap = view_now.clone();
+        let sent_capture = sent_res;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(view) = view_snap.clone() else { return };
+            let held_now = held.read().clone();
+            match plan_final_pay_cancel(&held_now, &view, &run_id, &reason_text.read()) {
+                Some(draft) => {
+                    let paired = (*sent_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set("Enter a reason between 8 and 1000 characters.".to_owned()),
+            }
+        })
+    };
+    let retry_sent = Callback::new(move |_: ()| {
+        let mut r = sent_res;
+        r.restart();
+    });
+    let reason_now = reason_text.read().clone();
+    let note_text = note.read().clone();
+    let open_now = *confirm_open.read();
+    rsx! {
+        section { class: "ppl-card", aria_label: "Close final-pay preparation",
+            h3 { class: "ppl-h2", "Close final-pay preparation for a cancelled case" }
+            p { class: "ppl-muted", "Use only after the original HR case and Payroll clearance task were normally cancelled. Active final pay continues through its original Payroll workflow." }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading final-pay status…" } },
+                View::Fail(error) => fail_block(error, retry_view),
+                View::Ready(found) => rsx! {
+                    match found {
+                        Some(view) => rsx! {
+                            if view.schema_available && view.unavailable_reason.as_deref() == Some("schema-required") {
+                                p { class: "ppl-muted", "Final-pay closure is not ready. Contact your administrator to finish setup." }
+                            }
+                            if view.status == "cancelled" && view.run_status == "cancelled" && view.unavailable_reason.as_deref() == Some("already-cancelled") {
+                                p { class: "ppl-muted", role: "status", "The final-pay preparation is closed. Its history remains available." }
+                            }
+                            if can_cancel_final_pay(view) {
+                                if !open_now {
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            onclick: move |_| confirm_open.set(true),
+                                            "Close cancelled preparation"
+                                        }
+                                    }
+                                } else {
+                                    div { class: "ppl-fields",
+                                        div { class: "ppl-field",
+                                            label { class: "ppl-label", r#for: "ppl-final-pay-reason", "Reason" }
+                                            textarea {
+                                                id: "ppl-final-pay-reason",
+                                                class: "ppl-input ppl-textarea",
+                                                value: "{reason_now}",
+                                                oninput: move |event| reason_text.set(event.value()),
+                                            }
+                                        }
+                                    }
+                                    p { class: "ppl-muted", "The HR case and clearance task stay cancelled. This retains the original source and cannot clear reviewed or posted money duties." }
+                                    if !note_text.is_empty() {
+                                        p { class: "ppl-error", role: "alert", "{note_text}" }
+                                    }
+                                    if let Some(Ok(done)) = &sent_result {
+                                        p { class: "ppl-muted", role: "status", "Closed · {done.status} · run version {done.run_version}" }
+                                    }
+                                    if let Some(Err(error)) = &sent_result {
+                                        {fail_block(error, retry_sent)}
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: busy,
+                                            onclick: move |_| submit.call(()),
+                                            if busy { "Closing…" } else { "Confirm preparation closure" }
+                                        }
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| confirm_open.set(false),
+                                            "Keep preparation"
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn ppl-btn-ghost",
+                                    onclick: move |_| retry_view.call(()),
+                                    "Review current status"
+                                }
+                            }
+                        },
+                        None => rsx! { p { class: "ppl-muted", "Final-pay closure is unavailable for this run." } },
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RunAdjustmentPanel(
+    port: Arc<dyn PeoplePort>,
+    holding_slug: String,
+    detail: RunDetail,
+) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = detail.id.clone();
+    let inputs_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_run_adjustment_inputs(&want).await) }
+    });
+    let mut held = use_signal(|| None::<AdjustmentDraft>);
+    let mut note = use_signal(String::new);
+    let mut item_pick = use_signal(String::new);
+    let mut pay_date = use_signal(String::new);
+    let mut source_ref = use_signal(String::new);
+    let mut taxable_text = use_signal(String::new);
+    let mut exempt_text = use_signal(String::new);
+    let mut sso_text = use_signal(String::new);
+    let mut evidence_text = use_signal(String::new);
+    let mut reason_text = use_signal(String::new);
+    let second = port.clone();
+    let sent_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.create_run_adjustment(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        held.set(None);
+    }
+    let got = inputs_res.read();
+    let inputs_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) if found.run_id == detail.id => Some(found.clone()),
+        _ => None,
+    };
+    let retry_inputs = Callback::new(move |_: ()| {
+        let mut r = inputs_res;
+        r.restart();
+    });
+    let held_now = held.read().clone();
+    let sent_paired = (*sent_res.read()).clone().flatten();
+    let sent_result = match (&sent_paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => Some(result.clone()),
+        _ => None,
+    };
+    let busy = held_now.is_some() && sent_result.is_none();
+    let submit = {
+        let detail_snap = detail.clone();
+        let inputs_snap = inputs_now.clone();
+        let sent_capture = sent_res;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(inputs) = inputs_snap.clone() else { return };
+            let picked = item_pick.read().clone();
+            let item_id = if picked.trim().is_empty() {
+                inputs.items.first().map(|entry| entry.id.clone()).unwrap_or_default()
+            } else {
+                picked
+            };
+            let held_now = held.read().clone();
+            match plan_adjustment_create(
+                &held_now,
+                &detail_snap,
+                &inputs,
+                &item_id,
+                &pay_date.read(),
+                &source_ref.read(),
+                &taxable_text.read(),
+                &exempt_text.read(),
+                &sso_text.read(),
+                &evidence_text.read(),
+                &reason_text.read(),
+            ) {
+                Some(draft) => {
+                    let paired = (*sent_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set("Review the correction values before preparing additional payroll.".to_owned()),
+            }
+        })
+    };
+    let retry_sent = Callback::new(move |_: ()| {
+        let mut r = sent_res;
+        r.restart();
+    });
+    let item_now = item_pick.read().clone();
+    let pay_date_now = pay_date.read().clone();
+    let source_now = source_ref.read().clone();
+    let taxable_now = taxable_text.read().clone();
+    let exempt_now = exempt_text.read().clone();
+    let sso_now = sso_text.read().clone();
+    let evidence_now = evidence_text.read().clone();
+    let reason_now = reason_text.read().clone();
+    let note_text = note.read().clone();
+    let run_path = format!("/holdings/{holding_slug}/people-organization/people/payroll/runs");
+    rsx! {
+        section { class: "ppl-card", aria_label: "Posted payroll corrections",
+            h3 { class: "ppl-h2", "Posted payroll corrections" }
+            p { class: "ppl-muted", "Missing pay is issued in a separate reviewed run. Original employee copies and payment records remain in history." }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading correction sources…" } },
+                View::Fail(error) => fail_block(error, retry_inputs),
+                View::Ready(_) => rsx! {
+                    if let Some(inputs) = &inputs_now {
+                        if can_create_adjustment(&detail, inputs) {
+                            div { class: "ppl-fields",
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-adj-item", "Employee correction source" }
+                                    select {
+                                        id: "ppl-adj-item",
+                                        class: "ppl-input",
+                                        value: "{item_now}",
+                                        onchange: move |event| item_pick.set(event.value()),
+                                        for item in inputs.items.clone() {
+                                            option { key: "{item.id}", value: "{item.id}", "{item.label}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-adj-paydate", "Additional pay date" }
+                                    input {
+                                        id: "ppl-adj-paydate",
+                                        class: "ppl-input",
+                                        r#type: "date",
+                                        value: "{pay_date_now}",
+                                        onchange: move |event| pay_date.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-adj-source", "Correction source reference" }
+                                    input {
+                                        id: "ppl-adj-source",
+                                        class: "ppl-input",
+                                        value: "{source_now}",
+                                        oninput: move |event| source_ref.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-adj-taxable", "Missing taxable wages (THB)" }
+                                    input {
+                                        id: "ppl-adj-taxable",
+                                        class: "ppl-input",
+                                        value: "{taxable_now}",
+                                        oninput: move |event| taxable_text.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-adj-exempt", "Missing exempt wages (THB)" }
+                                    input {
+                                        id: "ppl-adj-exempt",
+                                        class: "ppl-input",
+                                        value: "{exempt_now}",
+                                        oninput: move |event| exempt_text.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-adj-sso", "Section 33 wage portion (THB)" }
+                                    input {
+                                        id: "ppl-adj-sso",
+                                        class: "ppl-input",
+                                        value: "{sso_now}",
+                                        oninput: move |event| sso_text.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-adj-evidence", "Correction evidence reference" }
+                                    input {
+                                        id: "ppl-adj-evidence",
+                                        class: "ppl-input",
+                                        value: "{evidence_now}",
+                                        oninput: move |event| evidence_text.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-adj-reason", "Correction reason" }
+                                    textarea {
+                                        id: "ppl-adj-reason",
+                                        class: "ppl-input ppl-textarea",
+                                        value: "{reason_now}",
+                                        oninput: move |event| reason_text.set(event.value()),
+                                    }
+                                }
+                            }
+                            if !note_text.is_empty() {
+                                p { class: "ppl-error", role: "alert", "{note_text}" }
+                            }
+                            if let Some(Ok(done)) = &sent_result {
+                                p { class: "ppl-muted", role: "status",
+                                    "Correction prepared · "
+                                    a { href: "{run_path}/{done.id}", "{done.id}" }
+                                    " · {done.status}"
+                                }
+                            }
+                            if let Some(Err(error)) = &sent_result {
+                                {fail_block(error, retry_sent)}
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: busy,
+                                    onclick: move |_| submit.call(()),
+                                    if busy { "Preparing…" } else { "Create additional payroll" }
+                                }
+                            }
+                        } else {
+                            p { class: "ppl-muted", "Additional payroll preparation is unavailable for this run." }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[allow(non_snake_case)]
+pub fn RunAdjustmentEditPanel(port: Arc<dyn PeoplePort>, detail: RunDetail) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = detail.id.clone();
+    let inputs_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.get_run_adjustment_inputs(&want).await)
+        }
+    });
+    let mut held = use_signal(|| None::<AdjustmentEditDraft>);
+    let mut edit = use_signal(|| None::<AdjustmentEditForm>);
+    let mut note = use_signal(String::new);
+    let second = port.clone();
+    let sent_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match held.read().clone() {
+                Some(draft) => {
+                    let result = p.edit_run_adjustment(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        held.set(None);
+        edit.set(None);
+    }
+    let got = inputs_res.read();
+    let inputs_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) if found.run_id == detail.id => Some(found.clone()),
+        _ => None,
+    };
+    let retry_inputs = Callback::new(move |_: ()| {
+        let mut r = inputs_res;
+        r.restart();
+    });
+    let held_now = held.read().clone();
+    let sent_paired = (*sent_res.read()).clone().flatten();
+    let sent_result = match (&sent_paired, &held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let busy = held_now.is_some() && sent_result.is_none();
+    let source_now = inputs_now
+        .as_ref()
+        .and_then(|inputs| inputs.source.clone());
+    let form_now = match (edit.read().clone(), &source_now) {
+        (Some(form), _) => form,
+        (None, Some(source)) => AdjustmentEditForm::from_source(source),
+        (None, None) => AdjustmentEditForm::default(),
+    };
+    let submit = {
+        let detail_snap = detail.clone();
+        let inputs_snap = inputs_now.clone();
+        let form_snap = form_now.clone();
+        let sent_capture = sent_res;
+        Callback::new(move |_: ()| {
+            if held.read().is_some() && (*sent_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(inputs) = inputs_snap.clone() else {
+                return;
+            };
+            let held_now = held.read().clone();
+            match plan_adjustment_edit(
+                &held_now,
+                &detail_snap,
+                &inputs,
+                &form_snap.taxable_text,
+                &form_snap.exempt_text,
+                &form_snap.sso_text,
+                &form_snap.evidence_ref,
+                &form_snap.reason,
+            ) {
+                Some(draft) => {
+                    let paired = (*sent_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        held.set(Some(draft));
+                        if same {
+                            let mut r = sent_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set(
+                    "Review the correction values before saving a new revision.".to_owned(),
+                ),
+            }
+        })
+    };
+    let retry_sent = Callback::new(move |_: ()| {
+        let mut r = sent_res;
+        r.restart();
+    });
+    let note_text = note.read().clone();
+    let editable = inputs_now
+        .as_ref()
+        .is_some_and(|inputs| can_edit_adjustment(&detail, inputs));
+    let form_taxable = form_now.clone();
+    let form_exempt = form_now.clone();
+    let form_sso = form_now.clone();
+    let form_evidence = form_now.clone();
+    let form_reason = form_now.clone();
+    rsx! {
+        section { class: "ppl-card", aria_label: "Edit payroll correction",
+            h3 { class: "ppl-h2", "Edit payroll correction" }
+            p { class: "ppl-muted", "Only the preparer can revise this unsubmitted correction. Saving retains a new revision and recalculates the correction." }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading correction source…" } },
+                View::Fail(error) => fail_block(error, retry_inputs),
+                View::Ready(_) => rsx! {
+                    if editable {
+                        if let Some(source) = &source_now {
+                            p { class: "ppl-muted", role: "status",
+                                "Source {source.source_ref} · retained revision {source.source_revision}"
+                                if !source.time_entry_ids.is_empty() {
+                                    " · {source.time_entry_ids.len()} approved late overtime source(s)"
+                                }
+                            }
+                        }
+                        div { class: "ppl-fields",
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-adj-edit-taxable", "Missing taxable wages (THB)" }
+                                input {
+                                    id: "ppl-adj-edit-taxable",
+                                    class: "ppl-input",
+                                    value: "{form_now.taxable_text}",
+                                    oninput: move |event| {
+                                        let mut next = form_taxable.clone();
+                                        next.taxable_text = event.value();
+                                        edit.set(Some(next));
+                                    },
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-adj-edit-exempt", "Missing exempt wages (THB)" }
+                                input {
+                                    id: "ppl-adj-edit-exempt",
+                                    class: "ppl-input",
+                                    value: "{form_now.exempt_text}",
+                                    oninput: move |event| {
+                                        let mut next = form_exempt.clone();
+                                        next.exempt_text = event.value();
+                                        edit.set(Some(next));
+                                    },
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-adj-edit-sso", "Section 33 wage portion (THB)" }
+                                input {
+                                    id: "ppl-adj-edit-sso",
+                                    class: "ppl-input",
+                                    value: "{form_now.sso_text}",
+                                    oninput: move |event| {
+                                        let mut next = form_sso.clone();
+                                        next.sso_text = event.value();
+                                        edit.set(Some(next));
+                                    },
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-adj-edit-evidence", "Correction evidence reference" }
+                                input {
+                                    id: "ppl-adj-edit-evidence",
+                                    class: "ppl-input",
+                                    value: "{form_now.evidence_ref}",
+                                    oninput: move |event| {
+                                        let mut next = form_evidence.clone();
+                                        next.evidence_ref = event.value();
+                                        edit.set(Some(next));
+                                    },
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-adj-edit-reason", "Correction reason" }
+                                textarea {
+                                    id: "ppl-adj-edit-reason",
+                                    class: "ppl-input ppl-textarea",
+                                    value: "{form_now.reason}",
+                                    oninput: move |event| {
+                                        let mut next = form_reason.clone();
+                                        next.reason = event.value();
+                                        edit.set(Some(next));
+                                    },
+                                }
+                            }
+                        }
+                        if !note_text.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{note_text}" }
+                        }
+                        if let Some(Ok(done)) = &sent_result {
+                            p { class: "ppl-muted", role: "status",
+                                "Correction revision saved · {done.status} · version {done.version}"
+                            }
+                        }
+                        if let Some(Err(error)) = &sent_result {
+                            {fail_block(error, retry_sent)}
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn",
+                                disabled: busy,
+                                onclick: move |_| submit.call(()),
+                                if busy { "Saving…" } else { "Save correction revision" }
+                            }
+                        }
+                    } else {
+                        p { class: "ppl-muted", "Correction editing is unavailable for this run." }
+                    }
+                },
+            }
+        }
+    }
+}
+
+pub fn RunAccountingPanel(port: Arc<dyn PeoplePort>, detail: RunDetail, period_end: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let view_res = use_resource(move || {
+        let p = first.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_posting_prerequisites(None).await) }
+    });
+    let mut chart_pick = use_signal(String::new);
+    let mut period_pick = use_signal(String::new);
+    let mut entry_text = use_signal(String::new);
+    let mut expense_pick = use_signal(String::new);
+    let mut overtime_pick = use_signal(String::new);
+    let mut bonus_pick = use_signal(String::new);
+    let mut service_pick = use_signal(String::new);
+    let mut employer_exp_pick = use_signal(String::new);
+    let mut net_pick = use_signal(String::new);
+    let mut tax_pick = use_signal(String::new);
+    let mut employer_contrib_pick = use_signal(String::new);
+    let mut sso_pick = use_signal(String::new);
+    let mut advance_pick = use_signal(String::new);
+    let mut benefit_pick = use_signal(String::new);
+    let mut other_ded_pick = use_signal(String::new);
+    let mut preview_held = use_signal(|| None::<AccountingDraft>);
+    let mut post_held = use_signal(|| None::<AccountingDraft>);
+    let mut note = use_signal(String::new);
+    let second = port.clone();
+    let preview_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match preview_held.read().clone() {
+                Some(draft) => {
+                    let result = p.preview_run_accounting(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let post_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match post_held.read().clone() {
+                Some(draft) => {
+                    let result = p.post_run_accounting(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        preview_held.set(None);
+        post_held.set(None);
+    }
+    let got = view_res.read();
+    let view_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) if found.available => Some(found.clone()),
+        _ => None,
+    };
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = view_res;
+        r.restart();
+    });
+    let build = {
+        let detail_snap = detail.clone();
+        let view_snap = view_now.clone();
+        let period_end_snap = period_end.clone();
+        move || -> Option<AccountingPost> {
+            let view = view_snap.as_ref()?;
+            let chart_id = {
+                let picked = chart_pick.read().clone();
+                if picked.trim().is_empty() {
+                    view.charts.first().map(|entry| entry.id.clone()).unwrap_or_default()
+                } else {
+                    picked
+                }
+            };
+            let period = {
+                let picked = period_pick.read().clone();
+                if picked.trim().is_empty() {
+                    view.periods
+                        .iter()
+                        .find(|entry| entry.start_date.as_str() <= period_end_snap.as_str() && period_end_snap.as_str() <= entry.end_date.as_str())
+                        .or_else(|| view.periods.first())
+                } else {
+                    view.periods.iter().find(|entry| entry.id == picked)
+                }
+            };
+            let entry_date = {
+                let picked = entry_text.read().clone();
+                if !picked.trim().is_empty() {
+                    picked.trim().to_owned()
+                } else if let Some(period) = period {
+                    if period.start_date.as_str() > period_end_snap.as_str() {
+                        period.start_date.clone()
+                    } else {
+                        period_end_snap.clone()
+                    }
+                } else {
+                    period_end_snap.clone()
+                }
+            };
+            let pick = |signal: Signal<String>| {
+                let value = signal.read().clone();
+                if value.trim().is_empty() { None } else { Some(value) }
+            };
+            Some(AccountingPost {
+                run_id: detail_snap.id.clone(),
+                expected_version: detail_snap.version,
+                chart_id: if chart_id.trim().is_empty() { None } else { Some(chart_id) },
+                period_id: period.map(|entry| entry.id.clone()),
+                entry_date: Some(entry_date),
+                account_mapping_id: None,
+                expense_account_id: pick(expense_pick),
+                net_payable_account_id: pick(net_pick),
+                tax_payable_account_id: pick(tax_pick),
+                employer_contribution_account_id: pick(employer_contrib_pick),
+                employer_expense_account_id: pick(employer_exp_pick),
+                social_security_payable_account_id: pick(sso_pick),
+                advance_receivable_account_id: pick(advance_pick),
+                benefit_payable_account_id: pick(benefit_pick),
+                other_deduction_payable_account_id: pick(other_ded_pick),
+                service_charge_expense_account_id: pick(service_pick),
+                overtime_expense_account_id: pick(overtime_pick),
+                bonus_expense_account_id: pick(bonus_pick),
+            })
+        }
+    };
+    let preview_held_now = preview_held.read().clone();
+    let preview_paired = (*preview_res.read()).clone().flatten();
+    let preview_result = match (&preview_paired, &preview_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let preview_done = match &preview_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let preview_busy = preview_held_now.is_some() && preview_result.is_none();
+    let post_held_now = post_held.read().clone();
+    let post_paired = (*post_res.read()).clone().flatten();
+    let post_result = match (&post_paired, &post_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let post_busy = post_held_now.is_some() && post_result.is_none();
+    let build_now = build();
+    let preview_current = match (&preview_done, &build_now) {
+        (Some(done), Some(req)) => done.run_id == req.run_id && done.run_version == req.expected_version && preview_held_now.as_ref().is_some_and(|draft| draft.req == *req),
+        _ => false,
+    };
+    let preview_balanced = preview_done
+        .as_ref()
+        .is_some_and(|done| done.debit_minor == done.credit_minor);
+    let submit_preview = {
+        let build_capture = build;
+        let res_capture = preview_res;
+        Callback::new(move |_: ()| {
+            if preview_held.read().is_some() && (*res_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(req) = build_capture() else { return };
+            let held_now = preview_held.read().clone();
+            match plan_accounting(&held_now, req, "people-payroll-accounting-preview") {
+                Some(draft) => {
+                    let paired = (*res_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        preview_held.set(Some(draft));
+                        if same {
+                            let mut r = res_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set("Review the posting accounts before previewing.".to_owned()),
+            }
+        })
+    };
+    let submit_post = {
+        let res_capture = post_res;
+        Callback::new(move |_: ()| {
+            if post_held.read().is_some() && (*res_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(held_preview) = preview_held.read().clone() else { return };
+            let held_now = post_held.read().clone();
+            match plan_accounting(&held_now, held_preview.req.clone(), "people-payroll-accounting-post") {
+                Some(draft) => {
+                    let paired = (*res_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        post_held.set(Some(draft));
+                        if same {
+                            let mut r = res_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set("Preview the accounting entry before posting.".to_owned()),
+            }
+        })
+    };
+    let retry_preview = Callback::new(move |_: ()| {
+        let mut r = preview_res;
+        r.restart();
+    });
+    let retry_post = Callback::new(move |_: ()| {
+        let mut r = post_res;
+        r.restart();
+    });
+    let chart_now = chart_pick.read().clone();
+    let chart_eff = if !chart_now.trim().is_empty() {
+        chart_now.clone()
+    } else {
+        view_now
+            .as_ref()
+            .and_then(|view| view.charts.first())
+            .map(|entry| entry.id.clone())
+            .unwrap_or_default()
+    };
+    let expense_now = expense_pick.read().clone();
+    let overtime_now = overtime_pick.read().clone();
+    let bonus_now = bonus_pick.read().clone();
+    let service_now = service_pick.read().clone();
+    let employer_exp_now = employer_exp_pick.read().clone();
+    let net_now = net_pick.read().clone();
+    let tax_now = tax_pick.read().clone();
+    let employer_contrib_now = employer_contrib_pick.read().clone();
+    let sso_now = sso_pick.read().clone();
+    let advance_now = advance_pick.read().clone();
+    let benefit_now = benefit_pick.read().clone();
+    let other_ded_now = other_ded_pick.read().clone();
+    let period_now = period_pick.read().clone();
+    let entry_now = entry_text.read().clone();
+    let note_text = note.read().clone();
+    rsx! {
+        section { class: "ppl-card", aria_label: "Accounting preview",
+            h3 { class: "ppl-h2", "Accounting preview" }
+            p { class: "ppl-muted", "Accrue at work-period end or adjust in an open period." }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading posting options…" } },
+                View::Fail(error) => fail_block(error, retry_view),
+                View::Ready(found) => rsx! {
+                    if !found.available {
+                        p { class: "ppl-muted", "An active chart and open period are required." }
+                        if let Some(reason) = &found.unavailable_reason {
+                            p { class: "ppl-muted", "{reason}" }
+                        }
+                    } else if let Some(view) = &view_now {
+                        div { class: "ppl-fields",
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-chart", "Chart" }
+                                select {
+                                    id: "ppl-acct-chart",
+                                    class: "ppl-input",
+                                    value: "{chart_now}",
+                                    onchange: move |event| chart_pick.set(event.value()),
+                                    for chart in view.charts.clone() {
+                                        option { key: "{chart.id}", value: "{chart.id}", "{chart.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-period", "Period" }
+                                select {
+                                    id: "ppl-acct-period",
+                                    class: "ppl-input",
+                                    value: "{period_now}",
+                                    onchange: move |event| period_pick.set(event.value()),
+                                    for period in view.periods.clone() {
+                                        option { key: "{period.id}", value: "{period.id}", "{period.name} · {period.start_date} – {period.end_date}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-entry", "Entry date" }
+                                input {
+                                    id: "ppl-acct-entry",
+                                    class: "ppl-input",
+                                    r#type: "date",
+                                    value: "{entry_now}",
+                                    onchange: move |event| entry_text.set(event.value()),
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-expense", "Wages expense" }
+                                select {
+                                    id: "ppl-acct-expense",
+                                    class: "ppl-input",
+                                    value: "{expense_now}",
+                                    onchange: move |event| expense_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "expense") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-overtime", "OT expense" }
+                                select {
+                                    id: "ppl-acct-overtime",
+                                    class: "ppl-input",
+                                    value: "{overtime_now}",
+                                    onchange: move |event| overtime_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "expense") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-bonus", "Bonus expense" }
+                                select {
+                                    id: "ppl-acct-bonus",
+                                    class: "ppl-input",
+                                    value: "{bonus_now}",
+                                    onchange: move |event| bonus_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "expense") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-service", "Service charge expense" }
+                                select {
+                                    id: "ppl-acct-service",
+                                    class: "ppl-input",
+                                    value: "{service_now}",
+                                    onchange: move |event| service_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "expense") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-employer-exp", "Employer contribution expense" }
+                                select {
+                                    id: "ppl-acct-employer-exp",
+                                    class: "ppl-input",
+                                    value: "{employer_exp_now}",
+                                    onchange: move |event| employer_exp_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "expense") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-net", "Net pay payable" }
+                                select {
+                                    id: "ppl-acct-net",
+                                    class: "ppl-input",
+                                    value: "{net_now}",
+                                    onchange: move |event| net_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "liability") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-tax", "Withholding tax payable" }
+                                select {
+                                    id: "ppl-acct-tax",
+                                    class: "ppl-input",
+                                    value: "{tax_now}",
+                                    onchange: move |event| tax_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "liability") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-employer-contrib", "Employer contributions payable" }
+                                select {
+                                    id: "ppl-acct-employer-contrib",
+                                    class: "ppl-input",
+                                    value: "{employer_contrib_now}",
+                                    onchange: move |event| employer_contrib_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "liability") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-sso", "Social security payable" }
+                                select {
+                                    id: "ppl-acct-sso",
+                                    class: "ppl-input",
+                                    value: "{sso_now}",
+                                    onchange: move |event| sso_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "liability") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-advance", "Advance receivable" }
+                                select {
+                                    id: "ppl-acct-advance",
+                                    class: "ppl-input",
+                                    value: "{advance_now}",
+                                    onchange: move |event| advance_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "asset") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-benefit", "Benefits payable" }
+                                select {
+                                    id: "ppl-acct-benefit",
+                                    class: "ppl-input",
+                                    value: "{benefit_now}",
+                                    onchange: move |event| benefit_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "liability") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-field",
+                                label { class: "ppl-label", r#for: "ppl-acct-other-ded", "Other deductions payable" }
+                                select {
+                                    id: "ppl-acct-other-ded",
+                                    class: "ppl-input",
+                                    value: "{other_ded_now}",
+                                    onchange: move |event| other_ded_pick.set(event.value()),
+                                    option { value: "", "Use approved mapping" }
+                                    for account in view.accounts.iter().filter(|entry| entry.chart_id == chart_eff && entry.category == "liability") {
+                                        option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name}" }
+                                    }
+                                }
+                            }
+                        }
+                        if !note_text.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{note_text}" }
+                        }
+                        div { class: "ppl-form-actions",
+                            button {
+                                class: "ppl-btn ppl-btn-ghost",
+                                disabled: preview_busy,
+                                onclick: move |_| submit_preview.call(()),
+                                if preview_busy { "Previewing…" } else { "Preview accounting entry" }
+                            }
+                        }
+                        if let Some(Err(error)) = &preview_result {
+                            {fail_block(error, retry_preview)}
+                        }
+                        if let Some(preview) = &preview_done {
+                            for line in preview.lines.clone() {
+                                div { class: "ppl-row",
+                                    span { "{line.account_id}" }
+                                    span { "{line.description}" }
+                                    span { "Debit {line.debit} · Credit {line.credit}" }
+                                }
+                            }
+                            p { class: "ppl-muted", "Debit {money(preview.debit_minor, \"\")} = Credit {money(preview.credit_minor, \"\")}" }
+                            if !preview_balanced {
+                                p { class: "ppl-error", role: "alert", "Journal debits and credits do not balance." }
+                            }
+                            if preview_current && preview_balanced {
+                                div { class: "ppl-form-actions",
+                                    button {
+                                        class: "ppl-btn",
+                                        disabled: post_busy,
+                                        onclick: move |_| submit_post.call(()),
+                                        if post_busy { "Posting…" } else { "Post payroll journal" }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(Ok(done)) = &post_result {
+                            p { class: "ppl-muted", role: "status", "Posted · journal {done.journal_id} · net payable {done.net_payable_minor}" }
+                        }
+                        if let Some(Err(error)) = &post_result {
+                            {fail_block(error, retry_post)}
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+pub fn split_other_obligation(value: &str) -> (String, String) {
+    match value.split_once('|') {
+        Some((kind, account)) => (kind.to_owned(), account.to_owned()),
+        None => (String::new(), String::new()),
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn RunOtherRemittancesPanel(port: Arc<dyn PeoplePort>, run_id: String, period_end: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let want = run_id.clone();
+    let view_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move { let fetched = *scope_sig.read(); (fetched, p.get_run_other_liabilities(&want).await) }
+    });
+    let mut reason_text = use_signal(String::new);
+    let mut remit_obligation = use_signal(String::new);
+    let mut remit_evidence = use_signal(String::new);
+    let mut imp_obligation = use_signal(String::new);
+    let mut imp_bank = use_signal(String::new);
+    let mut imp_amount = use_signal(String::new);
+    let mut imp_stmt_no = use_signal(String::new);
+    let mut imp_stmt_date = use_signal(String::new);
+    let mut imp_opening = use_signal(String::new);
+    let mut imp_closing = use_signal(String::new);
+    let mut imp_fx = use_signal(String::new);
+    let mut imp_hash = use_signal(String::new);
+    let mut imp_external = use_signal(String::new);
+    let mut imp_txn_date = use_signal(String::new);
+    let mut imp_desc = use_signal(String::new);
+    let mut remit_held = use_signal(|| None::<OtherRemitDraft>);
+    let mut import_held = use_signal(|| None::<OtherImportDraft>);
+    let mut ignore_held = use_signal(|| None::<OtherIgnoreDraft>);
+    let mut note = use_signal(String::new);
+    let second = port.clone();
+    let remit_res = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match remit_held.read().clone() {
+                Some(draft) => {
+                    let result = p.remit_run_other(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let import_res = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match import_held.read().clone() {
+                Some(draft) => {
+                    let result = p.import_run_other_bank(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let fourth = port.clone();
+    let ignore_res = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match ignore_held.read().clone() {
+                Some(draft) => {
+                    let result = p.ignore_run_other_bank(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        remit_held.set(None);
+        import_held.set(None);
+        ignore_held.set(None);
+    }
+    let got = view_res.read();
+    let view_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) if found.run_id == run_id => Some(found.clone()),
+        _ => None,
+    };
+    let retry_view = Callback::new(move |_: ()| {
+        let mut r = view_res;
+        r.restart();
+    });
+    let remit_held_now = remit_held.read().clone();
+    let remit_paired = (*remit_res.read()).clone().flatten();
+    let remit_result = match (&remit_paired, &remit_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let remit_busy = remit_held_now.is_some() && remit_result.is_none();
+    let import_held_now = import_held.read().clone();
+    let import_paired = (*import_res.read()).clone().flatten();
+    let import_result = match (&import_paired, &import_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let import_busy = import_held_now.is_some() && import_result.is_none();
+    let ignore_held_now = ignore_held.read().clone();
+    let ignore_paired = (*ignore_res.read()).clone().flatten();
+    let ignore_result = match (&ignore_paired, &ignore_held_now) {
+        (Some((draft, result)), Some(held)) if draft == held => Some(result.clone()),
+        _ => None,
+    };
+    let ignore_busy = ignore_held_now.is_some() && ignore_result.is_none();
+    let busy_any = remit_busy || import_busy || ignore_busy;
+    let submit_remit = {
+        let view_snap = view_now.clone();
+        let res_capture = remit_res;
+        Callback::new(move |_: ()| {
+            if remit_held.read().is_some() && (*res_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(view) = view_snap.clone() else { return };
+            let (kind, account) = split_other_obligation(&remit_obligation.read().clone());
+            let held_now = remit_held.read().clone();
+            match plan_other_remit(&held_now, &view, &kind, &account, &remit_evidence.read(), &reason_text.read()) {
+                Some(draft) => {
+                    let paired = (*res_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        remit_held.set(Some(draft));
+                        if same {
+                            let mut r = res_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set("Choose current bank evidence for this liability account.".to_owned()),
+            }
+        })
+    };
+    let submit_import = {
+        let view_snap = view_now.clone();
+        let period_snap = period_end.clone();
+        let res_capture = import_res;
+        Callback::new(move |_: ()| {
+            if import_held.read().is_some() && (*res_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(view) = view_snap.clone() else { return };
+            let (kind, account) = split_other_obligation(&imp_obligation.read().clone());
+            let held_now = import_held.read().clone();
+            match plan_other_import(
+                &held_now,
+                &view,
+                &kind,
+                &account,
+                &imp_bank.read(),
+                &imp_amount.read(),
+                &imp_stmt_no.read(),
+                &imp_stmt_date.read(),
+                &imp_opening.read(),
+                &imp_closing.read(),
+                &imp_fx.read(),
+                &imp_hash.read(),
+                &imp_external.read(),
+                &imp_txn_date.read(),
+                &imp_desc.read(),
+                &reason_text.read(),
+                &period_snap,
+            ) {
+                Some(draft) => {
+                    let paired = (*res_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        import_held.set(Some(draft));
+                        if same {
+                            let mut r = res_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set("Choose an available bank account and an amount within the outstanding liability.".to_owned()),
+            }
+        })
+    };
+    let submit_ignore = {
+        let view_snap = view_now.clone();
+        let res_capture = ignore_res;
+        Callback::new(move |(kind, account, evidence): (String, String, String)| {
+            if ignore_held.read().is_some() && (*res_capture.read()).is_none() {
+                return;
+            }
+            note.set(String::new());
+            let Some(view) = view_snap.clone() else { return };
+            let held_now = ignore_held.read().clone();
+            match plan_other_ignore(&held_now, &view, &kind, &account, &evidence, &reason_text.read()) {
+                Some(draft) => {
+                    let paired = (*res_capture.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        ignore_held.set(Some(draft));
+                        if same {
+                            let mut r = res_capture;
+                            r.restart();
+                        }
+                    }
+                }
+                None => note.set("Choose current unused bank evidence for this liability account.".to_owned()),
+            }
+        })
+    };
+    let retry_remit = Callback::new(move |_: ()| {
+        let mut r = remit_res;
+        r.restart();
+    });
+    let retry_import = Callback::new(move |_: ()| {
+        let mut r = import_res;
+        r.restart();
+    });
+    let retry_ignore = Callback::new(move |_: ()| {
+        let mut r = ignore_res;
+        r.restart();
+    });
+    let note_text = note.read().clone();
+    let reason_now = reason_text.read().clone();
+    let remit_obligation_now = remit_obligation.read().clone();
+    let remit_evidence_now = remit_evidence.read().clone();
+    let imp_obligation_now = imp_obligation.read().clone();
+    let imp_bank_now = imp_bank.read().clone();
+    let imp_amount_now = imp_amount.read().clone();
+    let imp_stmt_no_now = imp_stmt_no.read().clone();
+    let imp_stmt_date_now = imp_stmt_date.read().clone();
+    let imp_opening_now = imp_opening.read().clone();
+    let imp_closing_now = imp_closing.read().clone();
+    let imp_fx_now = imp_fx.read().clone();
+    let imp_hash_now = imp_hash.read().clone();
+    let imp_external_now = imp_external.read().clone();
+    let imp_txn_date_now = imp_txn_date.read().clone();
+    let imp_desc_now = imp_desc.read().clone();
+    rsx! {
+        section { class: "ppl-card", aria_label: "Account-specific Payroll liabilities",
+            h3 { class: "ppl-h2", "Account-specific Payroll liabilities" }
+            p { class: "ppl-muted", "Remit posted benefits, other deductions and other employer liabilities. Bank evidence is scoped to this run and liability account." }
+            div { class: "ppl-form-actions",
+                button {
+                    class: "ppl-btn ppl-btn-ghost",
+                    onclick: move |_| retry_view.call(()),
+                    "Refresh current status"
+                }
+            }
+            match scoped_view((*got).as_ref(), scope_now) {
+                View::Wait => rsx! { p { class: "ppl-muted", "Loading liabilities…" } },
+                View::Fail(error) => fail_block(error, retry_view),
+                View::Ready(_) => rsx! {
+                    if let Some(view) = &view_now {
+                        if view.unavailable_reason.as_deref() == Some("schema-required") {
+                            p { class: "ppl-muted", "Account-specific remittance is not ready. Contact your administrator to finish setup." }
+                        }
+                        if view.schema_available && view.obligations.is_empty() {
+                            p { class: "ppl-muted", "This run has no liabilities of these kinds." }
+                        }
+                        for obligation in view.obligations.clone() {
+                            div { class: "ppl-row",
+                                span { "{remit_label(&obligation.kind)} · {obligation.account_code} {obligation.account_name}" }
+                                span { "Accrued {money(obligation.accrued_minor, &view.currency)} · Remitted {money(obligation.remitted_minor, &view.currency)}" }
+                                span { "Outstanding {money(obligation.outstanding_minor, &view.currency)}" }
+                            }
+                            for entry in view.bank_evidence.iter().filter(|item| item.kind == obligation.kind && item.liability_account_id == obligation.account_id).cloned().collect::<Vec<_>>() {
+                                div { class: "ppl-row",
+                                    span { "{entry.transaction_date} · {entry.reference} · {money_abs(entry.amount_minor, &entry.currency)} · {entry.match_status}" }
+                                    if view.can_remit && view.schema_available && view.context_key.is_some() && entry.can_ignore == Some(true) {
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            disabled: busy_any,
+                                            onclick: {
+                                                let cb = submit_ignore;
+                                                let kind = entry.kind.clone();
+                                                let account = entry.liability_account_id.clone();
+                                                let evidence = entry.id.clone();
+                                                move |_| cb.call((kind.clone(), account.clone(), evidence.clone()))
+                                            },
+                                            "Ignore unused evidence"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !note_text.is_empty() {
+                            p { class: "ppl-error", role: "alert", "{note_text}" }
+                        }
+                        if let Some(Ok(done)) = &remit_result {
+                            p { class: "ppl-muted", role: "status", "Recorded · remaining {money(done.remaining_minor, &view.currency)} · journal {done.journal_id}. Refresh current status before another submission." }
+                        }
+                        if let Some(Err(error)) = &remit_result {
+                            {fail_block(error, retry_remit)}
+                        }
+                        if let Some(Ok(done)) = &import_result {
+                            p { class: "ppl-muted", role: "status", "Bank evidence imported · {done.bank_transaction_id}. Refresh current status before another submission." }
+                        }
+                        if let Some(Err(error)) = &import_result {
+                            {fail_block(error, retry_import)}
+                        }
+                        if let Some(Ok(done)) = &ignore_result {
+                            p { class: "ppl-muted", role: "status", "Bank evidence ignored · {done.id}. Refresh current status before another submission." }
+                        }
+                        if let Some(Err(error)) = &ignore_result {
+                            {fail_block(error, retry_ignore)}
+                        }
+                        div { class: "ppl-field",
+                            label { class: "ppl-label", r#for: "ppl-other-reason", "Reason" }
+                            input {
+                                id: "ppl-other-reason",
+                                class: "ppl-input",
+                                value: "{reason_now}",
+                                oninput: move |event| reason_text.set(event.value()),
+                            }
+                        }
+                        if view.can_remit && view.schema_available && view.context_key.is_some() && view.obligations.iter().any(|entry| entry.outstanding_minor > 0) {
+                            h4 { class: "ppl-h2", "Record remittance" }
+                            div { class: "ppl-fields",
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-remit-obligation", "Liability" }
+                                    select {
+                                        id: "ppl-other-remit-obligation",
+                                        class: "ppl-input",
+                                        value: "{remit_obligation_now}",
+                                        onchange: move |event| remit_obligation.set(event.value()),
+                                        option { value: "", "Choose liability" }
+                                        for obligation in view.obligations.iter().filter(|entry| entry.outstanding_minor > 0) {
+                                            option { key: "{obligation.kind}-{obligation.account_id}", value: "{obligation.kind}|{obligation.account_id}", "{remit_label(&obligation.kind)} · {obligation.account_code} {obligation.account_name}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-remit-evidence", "Bank evidence" }
+                                    select {
+                                        id: "ppl-other-remit-evidence",
+                                        class: "ppl-input",
+                                        value: "{remit_evidence_now}",
+                                        onchange: move |event| remit_evidence.set(event.value()),
+                                        option { value: "", "Choose evidence for this account" }
+                                        for entry in view.bank_evidence.iter().filter(|item| item.can_remit) {
+                                            option { key: "{entry.id}", value: "{entry.id}", "{entry.transaction_date} · {entry.reference} · {money_abs(entry.amount_minor, &entry.currency)}" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: busy_any,
+                                    onclick: move |_| submit_remit.call(()),
+                                    if remit_busy { "Recording…" } else { "Record remittance" }
+                                }
+                            }
+                        }
+                        if view.can_import_bank_evidence && view.schema_available && view.context_key.is_some() && view.obligations.iter().any(|entry| entry.outstanding_minor > 0) {
+                            h4 { class: "ppl-h2", "Add bank evidence" }
+                            div { class: "ppl-fields",
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-obligation", "Liability" }
+                                    select {
+                                        id: "ppl-other-imp-obligation",
+                                        class: "ppl-input",
+                                        value: "{imp_obligation_now}",
+                                        onchange: move |event| imp_obligation.set(event.value()),
+                                        option { value: "", "Choose liability" }
+                                        for obligation in view.obligations.iter().filter(|entry| entry.outstanding_minor > 0) {
+                                            option { key: "{obligation.kind}-{obligation.account_id}", value: "{obligation.kind}|{obligation.account_id}", "{remit_label(&obligation.kind)} · {obligation.account_code} {obligation.account_name}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-bank", "Bank account" }
+                                    select {
+                                        id: "ppl-other-imp-bank",
+                                        class: "ppl-input",
+                                        value: "{imp_bank_now}",
+                                        onchange: move |event| imp_bank.set(event.value()),
+                                        option { value: "", "Choose bank account" }
+                                        for account in view.bank_accounts.clone() {
+                                            option { key: "{account.id}", value: "{account.id}", "{account.code} {account.name} · {account.currency}" }
+                                        }
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-amount", "Amount ({view.currency})" }
+                                    input {
+                                        id: "ppl-other-imp-amount",
+                                        class: "ppl-input",
+                                        value: "{imp_amount_now}",
+                                        oninput: move |event| imp_amount.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-stmtno", "Statement number" }
+                                    input {
+                                        id: "ppl-other-imp-stmtno",
+                                        class: "ppl-input",
+                                        value: "{imp_stmt_no_now}",
+                                        oninput: move |event| imp_stmt_no.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-stmtdate", "Statement date" }
+                                    input {
+                                        id: "ppl-other-imp-stmtdate",
+                                        class: "ppl-input",
+                                        r#type: "date",
+                                        min: "{period_end}",
+                                        value: "{imp_stmt_date_now}",
+                                        onchange: move |event| imp_stmt_date.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-opening", "Opening balance ({view.currency})" }
+                                    input {
+                                        id: "ppl-other-imp-opening",
+                                        class: "ppl-input",
+                                        value: "{imp_opening_now}",
+                                        oninput: move |event| imp_opening.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-closing", "Closing balance ({view.currency})" }
+                                    input {
+                                        id: "ppl-other-imp-closing",
+                                        class: "ppl-input",
+                                        value: "{imp_closing_now}",
+                                        oninput: move |event| imp_closing.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-fx", "Closing FX rate (if required)" }
+                                    input {
+                                        id: "ppl-other-imp-fx",
+                                        class: "ppl-input",
+                                        value: "{imp_fx_now}",
+                                        oninput: move |event| imp_fx.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-hash", "Source fingerprint" }
+                                    input {
+                                        id: "ppl-other-imp-hash",
+                                        class: "ppl-input",
+                                        value: "{imp_hash_now}",
+                                        oninput: move |event| imp_hash.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-external", "Bank reference" }
+                                    input {
+                                        id: "ppl-other-imp-external",
+                                        class: "ppl-input",
+                                        value: "{imp_external_now}",
+                                        oninput: move |event| imp_external.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-txn", "Bank date" }
+                                    input {
+                                        id: "ppl-other-imp-txn",
+                                        class: "ppl-input",
+                                        r#type: "date",
+                                        min: "{period_end}",
+                                        value: "{imp_txn_date_now}",
+                                        onchange: move |event| imp_txn_date.set(event.value()),
+                                    }
+                                }
+                                div { class: "ppl-field",
+                                    label { class: "ppl-label", r#for: "ppl-other-imp-desc", "Bank description" }
+                                    input {
+                                        id: "ppl-other-imp-desc",
+                                        class: "ppl-input",
+                                        value: "{imp_desc_now}",
+                                        oninput: move |event| imp_desc.set(event.value()),
+                                    }
+                                }
+                            }
+                            div { class: "ppl-form-actions",
+                                button {
+                                    class: "ppl-btn",
+                                    disabled: busy_any,
+                                    onclick: move |_| submit_import.call(()),
+                                    if import_busy { "Adding…" } else { "Add bank evidence" }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
 pub fn mapping_field_label(field: &str) -> &'static str {
     match field {
         "chartId" => "Chart",
@@ -31483,12 +35991,6 @@ impl CostVerifyForm {
             evidence_ref: self.evidence_ref.trim().to_owned(),
         })
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CostVerifyDraft {
-    pub req: CostAssignmentVerify,
-    pub key: String,
 }
 
 pub fn plan_cost_assignment_verify(
@@ -35536,10 +40038,26 @@ pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Stri
     let mut task_pick = use_signal(String::new);
     let mut held = use_signal(|| None::<ClearanceCompleteDraft>);
     let mut note = use_signal(String::new);
+    let mut plan_pick = use_signal(String::new);
+    let mut plan_owner = use_signal(String::new);
+    let mut plan_due = use_signal(String::new);
+    let mut plan_held = use_signal(|| None::<ClearancePlanDraft>);
+    let mut plan_note = use_signal(String::new);
+    let mut pay_pick = use_signal(String::new);
+    let mut pay_form = use_signal(ClearanceFinalPayForm::new);
+    let mut pay_held = use_signal(|| None::<ClearanceFinalPayDraft>);
+    let mut pay_note = use_signal(String::new);
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now);
         task_pick.set(String::new());
         held.set(None);
+        plan_pick.set(String::new());
+        plan_owner.set(String::new());
+        plan_due.set(String::new());
+        plan_held.set(None);
+        pay_pick.set(String::new());
+        pay_form.set(ClearanceFinalPayForm::new());
+        pay_held.set(None);
     }
     let second = port.clone();
     let sent = use_resource(move || {
@@ -35549,6 +40067,34 @@ pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Stri
             match held.read().clone() {
                 Some(draft) => {
                     let result = p.complete_lifecycle_task(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let planned = use_resource(move || {
+        let p = third.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match plan_held.read().clone() {
+                Some(draft) => {
+                    let result = p.plan_lifecycle_task(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let fourth = port.clone();
+    let paid = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match pay_held.read().clone() {
+                Some(draft) => {
+                    let result = p.prepare_final_pay(&draft.req, &draft.key).await;
                     Some((draft, result))
                 }
                 None => None,
@@ -35621,6 +40167,138 @@ pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Stri
                 }
                 None => {
                     note.set("This clearance task cannot be completed now.".to_owned());
+                }
+            }
+        })
+    };
+    let plan_held_now = plan_held.read().clone();
+    let plan_paired = (*planned.read()).clone().flatten();
+    let plan_result = match (&plan_paired, &plan_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let plan_busy = plan_held_now.is_some() && plan_result.is_none();
+    let plan_pick_text = plan_pick.read().clone();
+    let plan_owner_text = plan_owner.read().clone();
+    let plan_due_text = plan_due.read().clone();
+    let plan_note_text = plan_note.read().clone();
+    let pay_held_now = pay_held.read().clone();
+    let pay_paired = (*paid.read()).clone().flatten();
+    let pay_result = match (&pay_paired, &pay_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let pay_busy = pay_held_now.is_some() && pay_result.is_none();
+    let pay_pick_text = pay_pick.read().clone();
+    let pay_form_now = pay_form.read().clone();
+    let pay_note_text = pay_note.read().clone();
+    let plan_tasks_now: Vec<LifecycleTask> = match &data_now {
+        Some(found) => tasks_now
+            .iter()
+            .filter(|task| can_plan_clearance_task(found, task))
+            .cloned()
+            .collect(),
+        None => Vec::new(),
+    };
+    let pay_tasks_now: Vec<LifecycleTask> = match &data_now {
+        Some(found) => tasks_now
+            .iter()
+            .filter(|task| can_prepare_clearance_final_pay(found, task))
+            .cloned()
+            .collect(),
+        None => Vec::new(),
+    };
+    let submit_plan = {
+        let data_snap = data_now.clone();
+        let tasks_snap = tasks_now.clone();
+        let planned_res = planned;
+        Callback::new(move |_: ()| {
+            if plan_held.read().is_some() && (*planned_res.read()).is_none() {
+                return;
+            }
+            plan_note.set(String::new());
+            let (Some(found), Some(task)) = (
+                data_snap.clone(),
+                tasks_snap
+                    .iter()
+                    .find(|candidate| candidate.id == plan_pick.read().trim())
+                    .cloned(),
+            ) else {
+                plan_note.set("Choose the current clearance task to assign.".to_owned());
+                return;
+            };
+            let owner_now = plan_owner.read().trim().to_owned();
+            let due_now = plan_due.read().trim().to_owned();
+            let held_now = plan_held.read().clone();
+            match plan_clearance_plan(
+                &held_now,
+                &found,
+                &task,
+                if owner_now.is_empty() { None } else { Some(owner_now) },
+                if due_now.is_empty() { None } else { Some(due_now) },
+            ) {
+                Some(draft) => {
+                    let paired = (*planned_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        plan_held.set(Some(draft));
+                        if same {
+                            let mut r = planned_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    plan_note.set("This clearance assignment cannot be saved now.".to_owned());
+                }
+            }
+        })
+    };
+    let submit_pay = {
+        let data_snap = data_now.clone();
+        let tasks_snap = tasks_now.clone();
+        let paid_res = paid;
+        Callback::new(move |_: ()| {
+            if pay_held.read().is_some() && (*paid_res.read()).is_none() {
+                return;
+            }
+            pay_note.set(String::new());
+            let (Some(found), Some(task)) = (
+                data_snap.clone(),
+                tasks_snap
+                    .iter()
+                    .find(|candidate| candidate.id == pay_pick.read().trim())
+                    .cloned(),
+            ) else {
+                pay_note.set("Choose the current payroll clearance task.".to_owned());
+                return;
+            };
+            let form_now = pay_form.read().clone();
+            if let Some(message) = form_now.error() {
+                pay_note.set(message);
+                return;
+            }
+            let held_now = pay_held.read().clone();
+            match plan_clearance_final_pay(&held_now, &found, &task, &form_now) {
+                Some(draft) => {
+                    let paired = (*paid_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        pay_held.set(Some(draft));
+                        if same {
+                            let mut r = paid_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    pay_note.set("This final pay cannot be prepared now.".to_owned());
                 }
             }
         })
@@ -35707,6 +40385,208 @@ pub fn ClearanceRecord(port: Arc<dyn PeoplePort>, holding_slug: String, id: Stri
                                                     disabled: busy,
                                                     onclick: move |_| submit.call(()),
                                                     if busy { "Completing…" } else { "Complete task" }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        rsx! {}
+                                    }
+                                }
+                                {
+                                    if !plan_tasks_now.is_empty() {
+                                        let picked = plan_tasks_now
+                                            .iter()
+                                            .find(|task| task.id == plan_pick_text)
+                                            .cloned();
+                                        let owners: Vec<crate::port::LifecycleOwner> = match (&picked, &data_now) {
+                                            (Some(task), Some(found)) => clearance_plan_owners(found, task)
+                                                .into_iter()
+                                                .cloned()
+                                                .collect(),
+                                            _ => Vec::new(),
+                                        };
+                                        rsx! {
+                                            h3 { class: "ppl-h2", "Assign owner or due date" }
+                                            p { class: "ppl-muted", "Saving an assignment records the responsible colleague and due date only. It does not complete the clearance task." }
+                                            if let Some(task) = &picked {
+                                                p { class: "ppl-muted", "Current owner: ", {task.assignee_id.clone().unwrap_or_else(|| "Unassigned".to_owned())}, " · Due: ", {task.due_date.clone().unwrap_or_else(|| "Not set".to_owned())} }
+                                            }
+                                            div { class: "ppl-filters",
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-plan-task", "Task" }
+                                                    select {
+                                                        id: "ppl-clear-plan-task",
+                                                        class: "ppl-input",
+                                                        value: "{plan_pick_text}",
+                                                        onchange: move |event| plan_pick.set(event.value()),
+                                                        option { value: "", "Choose task" }
+                                                        for task in plan_tasks_now.clone() {
+                                                            option { key: "{task.id}", value: "{task.id}", "{task.title} · {task.clearance_type.clone().unwrap_or_default()}" }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-plan-owner", "Owner" }
+                                                    select {
+                                                        id: "ppl-clear-plan-owner",
+                                                        class: "ppl-input",
+                                                        value: "{plan_owner_text}",
+                                                        onchange: move |event| plan_owner.set(event.value()),
+                                                        option { value: "", "Unassigned" }
+                                                        for owner in owners.clone() {
+                                                            option { key: "{owner.id}", value: "{owner.id}", "{owner.name}" }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-plan-due", "Due date" }
+                                                    input {
+                                                        id: "ppl-clear-plan-due",
+                                                        class: "ppl-input",
+                                                        r#type: "date",
+                                                        value: "{plan_due_text}",
+                                                        onchange: move |event| plan_due.set(event.value()),
+                                                    }
+                                                }
+                                            }
+                                            if !plan_note_text.is_empty() {
+                                                p { class: "ppl-error", role: "alert", "{plan_note_text}" }
+                                            }
+                                            if let Some(Ok(done)) = &plan_result {
+                                                p { class: "ppl-muted", role: "status", "Assignment saved · {done.status} · version {done.version}" }
+                                            }
+                                            if let Some(Err(error)) = &plan_result {
+                                                p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                            }
+                                            div { class: "ppl-form-actions",
+                                                button {
+                                                    class: "ppl-btn",
+                                                    disabled: plan_busy,
+                                                    onclick: move |_| submit_plan.call(()),
+                                                    if plan_busy { "Saving…" } else { "Save assignment" }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        rsx! {}
+                                    }
+                                }
+                                {
+                                    if !pay_tasks_now.is_empty() {
+                                        rsx! {
+                                            h3 { class: "ppl-h2", "Prepare final pay" }
+                                            p { class: "ppl-muted", "Creates final pay through the last working day using the selected calculation rules. It must be calculated and reviewed before this clearance is completed." }
+                                            div { class: "ppl-filters",
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-pay-task", "Payroll task" }
+                                                    select {
+                                                        id: "ppl-clear-pay-task",
+                                                        class: "ppl-input",
+                                                        value: "{pay_pick_text}",
+                                                        onchange: move |event| pay_pick.set(event.value()),
+                                                        option { value: "", "Choose task" }
+                                                        for task in pay_tasks_now.clone() {
+                                                            option { key: "{task.id}", value: "{task.id}", "{task.title}" }
+                                                        }
+                                                    }
+                                                }
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-pay-group", "Pay group" }
+                                                    input {
+                                                        id: "ppl-clear-pay-group",
+                                                        class: "ppl-input",
+                                                        value: "{pay_form_now.pay_group_id}",
+                                                        oninput: move |event| {
+                                                            let mut form = pay_form.read().clone();
+                                                            form.pay_group_id = event.value();
+                                                            pay_form.set(form);
+                                                        },
+                                                    }
+                                                }
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-pay-currency", "Currency" }
+                                                    input {
+                                                        id: "ppl-clear-pay-currency",
+                                                        class: "ppl-input",
+                                                        value: "{pay_form_now.currency}",
+                                                        oninput: move |event| {
+                                                            let mut form = pay_form.read().clone();
+                                                            form.currency = event.value();
+                                                            pay_form.set(form);
+                                                        },
+                                                    }
+                                                }
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-pay-start", "Period start" }
+                                                    input {
+                                                        id: "ppl-clear-pay-start",
+                                                        class: "ppl-input",
+                                                        r#type: "date",
+                                                        value: "{pay_form_now.period_start}",
+                                                        onchange: move |event| {
+                                                            let mut form = pay_form.read().clone();
+                                                            form.period_start = event.value();
+                                                            pay_form.set(form);
+                                                        },
+                                                    }
+                                                }
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-pay-end", "Period end" }
+                                                    input {
+                                                        id: "ppl-clear-pay-end",
+                                                        class: "ppl-input",
+                                                        r#type: "date",
+                                                        value: "{pay_form_now.period_end}",
+                                                        onchange: move |event| {
+                                                            let mut form = pay_form.read().clone();
+                                                            form.period_end = event.value();
+                                                            pay_form.set(form);
+                                                        },
+                                                    }
+                                                }
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-pay-date", "Pay date" }
+                                                    input {
+                                                        id: "ppl-clear-pay-date",
+                                                        class: "ppl-input",
+                                                        r#type: "date",
+                                                        value: "{pay_form_now.pay_date}",
+                                                        onchange: move |event| {
+                                                            let mut form = pay_form.read().clone();
+                                                            form.pay_date = event.value();
+                                                            pay_form.set(form);
+                                                        },
+                                                    }
+                                                }
+                                                div { class: "ppl-filter",
+                                                    label { class: "ppl-label", r#for: "ppl-clear-pay-reason", "Preparation reason" }
+                                                    textarea {
+                                                        id: "ppl-clear-pay-reason",
+                                                        class: "ppl-input",
+                                                        value: "{pay_form_now.reason}",
+                                                        oninput: move |event| {
+                                                            let mut form = pay_form.read().clone();
+                                                            form.reason = event.value();
+                                                            pay_form.set(form);
+                                                        },
+                                                    }
+                                                }
+                                            }
+                                            if !pay_note_text.is_empty() {
+                                                p { class: "ppl-error", role: "alert", "{pay_note_text}" }
+                                            }
+                                            if let Some(Ok(done)) = &pay_result {
+                                                p { class: "ppl-muted", role: "status", "Final-pay preview prepared · {done.run_id} · {done.status}" }
+                                            }
+                                            if let Some(Err(error)) = &pay_result {
+                                                p { class: "ppl-error", role: "alert", "{error_line(error)}" }
+                                            }
+                                            div { class: "ppl-form-actions",
+                                                button {
+                                                    class: "ppl-btn",
+                                                    disabled: pay_busy,
+                                                    onclick: move |_| submit_pay.call(()),
+                                                    if pay_busy { "Preparing…" } else { "Create final-pay preview" }
                                                 }
                                             }
                                         }
@@ -36441,6 +41321,281 @@ pub fn EvaluationCycles(port: Arc<dyn PeoplePort>, holding_slug: String) -> Elem
                     },
                 }
             }
+        }
+    }
+}
+
+pub fn evaluation_criteria_label(kind: &str) -> &'static str {
+    match kind {
+        "skill" => "Skill",
+        "role" => "Role profile",
+        "policy" => "Company policy",
+        "band" => "Pay band",
+        "benchmark" => "Market benchmark",
+        "cycle" => "Annual cycle",
+        _ => "Criteria",
+    }
+}
+
+pub fn evaluation_definition_name(definition: &EvaluationDefinition) -> String {
+    match &definition.data {
+        EvaluationDefinitionData::Skill(found) => found.name.clone(),
+        EvaluationDefinitionData::Role(found) => found.name.clone(),
+        EvaluationDefinitionData::Policy(found) => found.name.clone(),
+        EvaluationDefinitionData::Benchmark(found) => found.name.clone(),
+        EvaluationDefinitionData::Band(found) => found.name.clone(),
+        EvaluationDefinitionData::Cycle(found) => found.name.clone(),
+    }
+}
+
+pub fn evaluation_definition_confirmed(definition: &EvaluationDefinition) -> bool {
+    match &definition.data {
+        EvaluationDefinitionData::Skill(found) => found.confirmed,
+        EvaluationDefinitionData::Role(found) => found.confirmed,
+        EvaluationDefinitionData::Policy(found) => found.confirmed,
+        EvaluationDefinitionData::Benchmark(found) => found.confirmed,
+        EvaluationDefinitionData::Band(found) => found.confirmed,
+        EvaluationDefinitionData::Cycle(found) => found.confirmed,
+    }
+}
+
+pub fn evaluation_criteria_detail(definition: &EvaluationDefinition) -> String {
+    match &definition.data {
+        EvaluationDefinitionData::Skill(found) => {
+            format!("{} · 5 observable levels", found.category)
+        }
+        EvaluationDefinitionData::Role(found) => {
+            format!("{} · {}", found.family, found.location)
+        }
+        EvaluationDefinitionData::Benchmark(found) => {
+            format!("{} · observed {}", found.source, found.observed_on)
+        }
+        EvaluationDefinitionData::Cycle(found) => format!("{} · {}", found.year, found.status),
+        EvaluationDefinitionData::Policy(_) | EvaluationDefinitionData::Band(_) => String::new(),
+    }
+}
+
+pub fn evaluation_criteria_row(definition: &EvaluationDefinition) -> Row {
+    let detail = evaluation_criteria_detail(definition);
+    let mut sub = format!(
+        "{} · version {}",
+        evaluation_criteria_label(&definition.kind),
+        definition.version
+    );
+    if !detail.is_empty() {
+        sub = format!("{sub} · {detail}");
+    }
+    Row {
+        id: definition.id.clone(),
+        title: evaluation_definition_name(definition),
+        sub,
+        amount: if evaluation_definition_confirmed(definition) {
+            "Company confirmed".to_owned()
+        } else {
+            "Needs Company confirmation".to_owned()
+        },
+    }
+}
+
+pub fn evaluation_criteria_rows(workspace: &EvaluationDefinitionsWorkspace) -> Vec<Row> {
+    evaluation_criteria_definitions(workspace)
+        .into_iter()
+        .map(|definition| evaluation_criteria_row(definition))
+        .collect()
+}
+
+fn evaluation_criteria_fields(definition: &EvaluationDefinition) -> Element {
+    let name = evaluation_definition_name(definition);
+    let confirmed = if evaluation_definition_confirmed(definition) {
+        "Company confirmed"
+    } else {
+        "Needs Company confirmation"
+    };
+    match &definition.data {
+        EvaluationDefinitionData::Skill(found) => rsx! {
+            dl { class: "ppl-fields",
+                div { class: "ppl-field", dt { "Name" } dd { "{name}" } }
+                div { class: "ppl-field", dt { "Kind" } dd { "{evaluation_criteria_label(&definition.kind)}" } }
+                div { class: "ppl-field", dt { "Version" } dd { "{definition.version}" } }
+                div { class: "ppl-field", dt { "Status" } dd { "{confirmed}" } }
+                div { class: "ppl-field", dt { "Category" } dd { "{found.category}" } }
+            }
+            div { class: "ppl-rows",
+                for behavior in found.behaviors.clone() {
+                    div { key: "{behavior}", class: "ppl-row",
+                        span { span { class: "ppl-row-sub", "{behavior}" } }
+                    }
+                }
+            }
+        },
+        EvaluationDefinitionData::Role(found) => rsx! {
+            dl { class: "ppl-fields",
+                div { class: "ppl-field", dt { "Name" } dd { "{name}" } }
+                div { class: "ppl-field", dt { "Kind" } dd { "{evaluation_criteria_label(&definition.kind)}" } }
+                div { class: "ppl-field", dt { "Version" } dd { "{definition.version}" } }
+                div { class: "ppl-field", dt { "Status" } dd { "{confirmed}" } }
+                div { class: "ppl-field", dt { "Family" } dd { "{found.family}" } }
+                div { class: "ppl-field", dt { "Location" } dd { "{found.location}" } }
+                div { class: "ppl-field", dt { "Skill requirements" } dd { "{found.requirements.len()}" } }
+                div { class: "ppl-field", dt { "Difficulty" } dd { "{found.difficulty}" } }
+                div { class: "ppl-field", dt { "Autonomy" } dd { "{found.autonomy}" } }
+                div { class: "ppl-field", dt { "Impact" } dd { "{found.impact}" } }
+                div { class: "ppl-field", dt { "Responsibility" } dd { "{found.responsibility}" } }
+            }
+        },
+        EvaluationDefinitionData::Policy(found) => rsx! {
+            dl { class: "ppl-fields",
+                div { class: "ppl-field", dt { "Name" } dd { "{name}" } }
+                div { class: "ppl-field", dt { "Kind" } dd { "{evaluation_criteria_label(&definition.kind)}" } }
+                div { class: "ppl-field", dt { "Version" } dd { "{definition.version}" } }
+                div { class: "ppl-field", dt { "Status" } dd { "{confirmed}" } }
+                div { class: "ppl-field", dt { "Weights" } dd { "{found.weights_results} / {found.weights_quality} / {found.weights_collaboration}" } }
+                div { class: "ppl-field", dt { "Role fit threshold" } dd { "{found.fit_threshold}" } }
+                div { class: "ppl-field", dt { "Evidence coverage threshold" } dd { "{found.coverage_threshold}" } }
+            }
+        },
+        EvaluationDefinitionData::Benchmark(found) => rsx! {
+            dl { class: "ppl-fields",
+                div { class: "ppl-field", dt { "Name" } dd { "{name}" } }
+                div { class: "ppl-field", dt { "Kind" } dd { "{evaluation_criteria_label(&definition.kind)}" } }
+                div { class: "ppl-field", dt { "Version" } dd { "{definition.version}" } }
+                div { class: "ppl-field", dt { "Status" } dd { "{confirmed}" } }
+                div { class: "ppl-field", dt { "Source" } dd { "{found.source}" } }
+                div { class: "ppl-field", dt { "Observed" } dd { "{found.observed_on}" } }
+                div { class: "ppl-field", dt { "Valid until" } dd { "{found.valid_until}" } }
+                div { class: "ppl-field", dt { "Amount" } dd { "{money(found.minimum_minor, &found.currency)} / {money(found.midpoint_minor, &found.currency)} / {money(found.maximum_minor, &found.currency)}" } }
+            }
+        },
+        EvaluationDefinitionData::Band(found) => rsx! {
+            dl { class: "ppl-fields",
+                div { class: "ppl-field", dt { "Name" } dd { "{name}" } }
+                div { class: "ppl-field", dt { "Kind" } dd { "{evaluation_criteria_label(&definition.kind)}" } }
+                div { class: "ppl-field", dt { "Version" } dd { "{definition.version}" } }
+                div { class: "ppl-field", dt { "Status" } dd { "{confirmed}" } }
+                div { class: "ppl-field", dt { "Period" } dd { "{found.effective_from} to {found.effective_to}" } }
+                div { class: "ppl-field", dt { "Amount" } dd { "{money(found.minimum_minor, &found.currency)} / {money(found.midpoint_minor, &found.currency)} / {money(found.maximum_minor, &found.currency)}" } }
+            }
+        },
+        EvaluationDefinitionData::Cycle(found) => rsx! {
+            dl { class: "ppl-fields",
+                div { class: "ppl-field", dt { "Name" } dd { "{name}" } }
+                div { class: "ppl-field", dt { "Kind" } dd { "{evaluation_criteria_label(&definition.kind)}" } }
+                div { class: "ppl-field", dt { "Version" } dd { "{definition.version}" } }
+                div { class: "ppl-field", dt { "Status" } dd { "{confirmed}" } }
+                div { class: "ppl-field", dt { "Year" } dd { "{found.year}" } }
+                div { class: "ppl-field", dt { "Cycle status" } dd { "{found.status}" } }
+            }
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn EvaluationCriteriaPanel(port: Arc<dyn PeoplePort>, _holding_slug: String) -> Element {
+    let mut scope_sig = use_signal(|| port_scope(&port));
+    let scope_now = port_scope(&port);
+    let first = port.clone();
+    let loaded = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let fetched = *scope_sig.read();
+            (fetched, p.get_evaluation_definitions().await)
+        }
+    });
+    let mut selected = use_signal(String::new);
+    if *scope_sig.peek() != scope_now {
+        scope_sig.set(scope_now);
+        selected.set(String::new());
+    }
+    let got = loaded.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = loaded;
+        r.restart();
+    });
+    let workspace_now = match scoped_view((*got).as_ref(), scope_now) {
+        View::Ready(found) => Some(found.clone()),
+        _ => None,
+    };
+    let rows_now = workspace_now
+        .as_ref()
+        .map(evaluation_criteria_rows)
+        .unwrap_or_default();
+    let selected_now = selected.read().clone();
+    let picked = workspace_now.as_ref().and_then(|found| {
+        evaluation_criteria_definitions(found)
+            .into_iter()
+            .find(|definition| definition.id == selected_now)
+            .cloned()
+    });
+    rsx! {
+        section { class: "ppl-card", aria_label: "Evaluation criteria and pay bands",
+                match scoped_view((*got).as_ref(), scope_now) {
+                    View::Wait => rsx! { p { class: "ppl-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(_) => rsx! {
+                        if let Some(found) = &workspace_now {
+                            if !evaluation_can_view_criteria(found) {
+                                {not_found("Criteria & pay bands")}
+                            } else {
+                                p { class: "ppl-muted",
+                                    "Start with Company policy, observable skill behaviors and role requirements. Default weights are results 50%, quality 30%, collaboration 20%; role fit and evidence coverage start at 80%. HR must confirm them before opening a cycle."
+                                }
+                                if found.cycle_id.is_none() {
+                                    p { class: "ppl-muted", role: "status",
+                                        "No annual cycle is currently selected. Company HR can confirm the policy and role criteria, then open a January–December cycle. Employees remain unassessed until evidence is recorded."
+                                    }
+                                }
+                                if !evaluation_purchase_allows_new_work(found) {
+                                    p { class: "ppl-muted", role: "status",
+                                        "New criteria work is unavailable for the current package."
+                                    }
+                                }
+                                if rows_now.is_empty() {
+                                    div { class: "ppl-empty",
+                                        p { class: "ppl-empty-title", "No criteria yet" }
+                                        p { class: "ppl-muted", "Company policy, skill behaviors, role requirements, pay bands and market benchmarks will appear here." }
+                                    }
+                                }
+                                div { class: "ppl-rows",
+                                    for row in rows_now.clone() {
+                                        {
+                                            let row_id = row.id.clone();
+                                            let is_selected = selected_now == row.id;
+                                            rsx! {
+                                                div { key: "{row.id}", class: "ppl-row",
+                                                    span {
+                                                        span { class: "ppl-row-title", "{row.title}" }
+                                                        span { class: "ppl-row-sub", "{row.sub}" }
+                                                    }
+                                                    span { class: "ppl-row-amount", "{row.amount}" }
+                                                    button {
+                                                        class: "ppl-btn ppl-btn-ghost",
+                                                        "aria-pressed": if is_selected { "true" } else { "false" },
+                                                        onclick: move |_| selected.set(row_id.clone()),
+                                                        if is_selected { "Selected" } else { "View criteria" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(definition) = &picked {
+                                    {evaluation_criteria_fields(definition)}
+                                }
+                            }
+                        }
+                    },
+                }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn EvaluationCriteria(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
+    rsx! {
+        div { class: "ppl-root",
+            style { "{CSS}" }
+            {head("Criteria & pay bands", &holding_slug)}
+            {EvaluationCriteriaPanel(port, holding_slug)}
         }
     }
 }
@@ -42034,6 +47189,8 @@ mod exit_screen_tests {
                     title: "Payroll check".to_owned(),
                     status: "pending".to_owned(),
                     version: 1,
+                    assignee_id: None,
+                    due_date: None,
                 },
                 LifecycleTask {
                     id: "task-2".to_owned(),
@@ -42043,6 +47200,8 @@ mod exit_screen_tests {
                     title: "Kit".to_owned(),
                     status: "pending".to_owned(),
                     version: 1,
+                    assignee_id: None,
+                    due_date: None,
                 },
             ],
             positions: Vec::new(),
@@ -42086,6 +47245,130 @@ mod exit_screen_tests {
     }
 
     #[test]
+    fn clearance_plan_and_final_pay_helpers_gate_and_replay() {
+        let data = LifecycleData {
+            cases: Vec::new(),
+            tasks: Vec::new(),
+            positions: Vec::new(),
+            nodes: Vec::new(),
+            roster: Vec::new(),
+            clearance_owners: vec![crate::port::LifecycleOwner {
+                id: "owner-1".to_owned(),
+                name: "Pat".to_owned(),
+                payroll: true,
+                finance: false,
+                equipment: false,
+            }],
+            can_prepare: false,
+            can_manage: true,
+            can_review: false,
+            settings: crate::port::LifecycleSettings::default(),
+            purchase: None,
+        };
+        let task = LifecycleTask {
+            id: "task-1".to_owned(),
+            position_id: None,
+            case_id: Some("case-1".to_owned()),
+            clearance_type: Some("payroll".to_owned()),
+            title: "Payroll check".to_owned(),
+            status: "pending".to_owned(),
+            version: 2,
+            assignee_id: None,
+            due_date: None,
+        };
+        assert!(can_plan_clearance_task(&data, &task));
+        assert_eq!(clearance_plan_owners(&data, &task).len(), 1);
+        let planned =
+            plan_clearance_plan(&None, &data, &task, Some("owner-1".to_owned()), Some("2027-01-15".to_owned()))
+                .expect("plan draft");
+        assert_eq!(planned.req.assignee_id.as_deref(), Some("owner-1"));
+        assert_eq!(planned.req.due_date.as_deref(), Some("2027-01-15"));
+        assert_eq!(planned.req.responsibility, "payroll");
+        assert!(key_ok(&planned.key));
+        let replay = plan_clearance_plan(
+            &Some(planned.clone()),
+            &data,
+            &task,
+            Some("owner-1".to_owned()),
+            Some("2027-01-15".to_owned()),
+        )
+        .expect("plan replay");
+        assert_eq!(replay, planned);
+        assert!(plan_clearance_plan(&None, &data, &task, Some("stranger".to_owned()), None).is_none());
+        assert!(plan_clearance_plan(&None, &data, &task, None, Some("2027-02-30".to_owned())).is_none());
+        let denied = LifecycleData {
+            can_manage: false,
+            ..data.clone()
+        };
+        assert!(!can_plan_clearance_task(&denied, &task));
+        assert!(plan_clearance_plan(&None, &denied, &task, None, None).is_none());
+
+        assert!(can_prepare_clearance_final_pay(&data, &task));
+        let mut kit_task = task.clone();
+        kit_task.clearance_type = Some("kit".to_owned());
+        assert!(!can_prepare_clearance_final_pay(&data, &kit_task));
+        let form = ClearanceFinalPayForm {
+            pay_group_id: "grp-1".to_owned(),
+            period_start: "2027-01-01".to_owned(),
+            period_end: "2027-01-15".to_owned(),
+            pay_date: "2027-01-20".to_owned(),
+            currency: "thb".to_owned(),
+            reason: "Final pay for the approved retirement clearance".to_owned(),
+        };
+        let prepared = plan_clearance_final_pay(&None, &data, &task, &form).expect("final pay draft");
+        assert_eq!(prepared.req.pay_group_id, "grp-1");
+        assert_eq!(prepared.req.currency, "THB");
+        assert_eq!(prepared.req.expected_version, 2);
+        assert!(key_ok(&prepared.key));
+        let pay_replay =
+            plan_clearance_final_pay(&Some(prepared.clone()), &data, &task, &form).expect("pay replay");
+        assert_eq!(pay_replay, prepared);
+        let bad_form = ClearanceFinalPayForm {
+            period_end: "2026-12-31".to_owned(),
+            ..form.clone()
+        };
+        assert!(plan_clearance_final_pay(&None, &data, &task, &bad_form).is_none());
+        assert!(plan_clearance_final_pay(&None, &denied, &task, &form).is_none());
+    }
+
+    #[test]
+    fn person_level_and_cost_planners_gate_and_replay() {
+        let level = plan_person_level(&None, "eng-1", 3, "level-2", "Promotion approved")
+            .expect("level draft");
+        assert_eq!(level.req.level_id, "level-2");
+        assert!(key_ok(&level.key));
+        let replay = plan_person_level(&Some(level.clone()), "eng-1", 3, "level-2", "Promotion approved")
+            .expect("level replay");
+        assert_eq!(replay, level);
+        assert!(plan_person_level(&None, "eng-1", 3, "level-2", "No").is_none());
+        assert!(plan_person_level(&None, "eng-1", 0, "level-2", "Promotion approved").is_none());
+        assert!(plan_person_level(&None, "", 3, "level-2", "Promotion approved").is_none());
+
+        let row = CostAssignmentRow {
+            id: "cost-1".to_owned(),
+            effective_from: "2024-01-01".to_owned(),
+            effective_to: None,
+            branch_id: None,
+            department_id: None,
+            evidence_status: "legacy_unverified".to_owned(),
+            source: "migration".to_owned(),
+            version: 2,
+            evidence_ref: None,
+            verified_by: None,
+        };
+        let verify = plan_cost_verify(&None, &row, "legacy-import-batch-7").expect("verify draft");
+        assert_eq!(verify.req.id, "cost-1");
+        assert!(key_ok(&verify.key));
+        let verify_replay =
+            plan_cost_verify(&Some(verify.clone()), &row, "legacy-import-batch-7").expect("verify replay");
+        assert_eq!(verify_replay, verify);
+        assert!(plan_cost_verify(&None, &row, "short").is_none());
+        let mut verified_row = row.clone();
+        verified_row.evidence_status = "verified".to_owned();
+        assert!(plan_cost_verify(&None, &verified_row, "legacy-import-batch-7").is_none());
+    }
+
+    #[test]
     fn clearance_record_section_denies_unknown_and_returns_to_list() {
         assert!(clearance_record_section_ok(""));
         assert!(clearance_record_section_ok("overview"));
@@ -42120,6 +47403,8 @@ mod exit_screen_tests {
                     title: "Payroll check".to_owned(),
                     status: "pending".to_owned(),
                     version: 1,
+                    assignee_id: None,
+                    due_date: None,
                 }],
                 positions: Vec::new(),
                 nodes: Vec::new(),
@@ -44851,6 +50136,145 @@ mod payroll_settings_exit_tests {
         assert!(texts.iter().any(|text| text.contains("No Thai profiles yet")));
         assert!(!texts.iter().any(|text| text.contains("Sign-in required")));
     }
+
+    #[derive(Clone)]
+    struct PostingProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+    }
+
+    impl PartialEq for PostingProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug
+        }
+    }
+
+    struct PostingStubPort {
+        view: crate::port::PostingView,
+    }
+
+    impl PeoplePort for PostingStubPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+
+        fn get_posting_prerequisites<'a>(
+            &'a self,
+            _pay_group_id: Option<&'a str>,
+        ) -> Fut<'a, crate::port::PostingView> {
+            let view = self.view.clone();
+            Box::pin(async move { Ok(view) })
+        }
+    }
+
+    fn posting_root(props: PostingProps) -> Element {
+        PayrollPosting(props.port, props.slug)
+    }
+
+    fn posting_texts(props: PostingProps) -> Vec<String> {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(posting_root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    fn posting_view(available: bool) -> crate::port::PostingView {
+        crate::port::PostingView {
+            company_id: "acme".to_owned(),
+            available,
+            context_key: None,
+            selection: None,
+            groups: if available {
+                vec![crate::port::PostingGroup {
+                    id: "grp-1".to_owned(),
+                    name: "Monthly".to_owned(),
+                    currency: "THB".to_owned(),
+                    status: "active".to_owned(),
+                }]
+            } else {
+                Vec::new()
+            },
+            can_create_chart: false,
+            can_create_account: false,
+            can_create_period: false,
+            can_confirm_rate: false,
+            charts: Vec::new(),
+            accounts: Vec::new(),
+            periods: Vec::new(),
+            rates: Vec::new(),
+            unavailable_reason: if available {
+                None
+            } else {
+                Some("authority-required".to_owned())
+            },
+        }
+    }
+
+    #[test]
+    fn payroll_posting_hides_forms_when_setup_unavailable() {
+        let denied: Arc<dyn PeoplePort> = Arc::new(PostingStubPort {
+            view: posting_view(false),
+        });
+        let texts = posting_texts(PostingProps {
+            port: denied,
+            slug: "acme".to_owned(),
+        });
+        assert!(texts.iter().any(|text| text.contains("Posting setup unavailable")));
+        assert!(texts.iter().any(|text| text.contains("authority-required")));
+        assert!(!texts.iter().any(|text| text.contains("Pay group")));
+        assert!(!texts.iter().any(|text| text.contains("Create chart")));
+        assert!(!texts.iter().any(|text| text.contains("Chart name")));
+
+        let ready: Arc<dyn PeoplePort> = Arc::new(PostingStubPort {
+            view: posting_view(true),
+        });
+        let texts = posting_texts(PostingProps {
+            port: ready,
+            slug: "acme".to_owned(),
+        });
+        assert!(!texts.iter().any(|text| text.contains("Posting setup unavailable")));
+        assert!(texts.iter().any(|text| text.contains("Pay group")));
+        assert!(texts.iter().any(|text| text.contains("Create chart")));
+    }
 }
 
 #[cfg(test)]
@@ -45666,5 +51090,770 @@ mod people_home_exit_tests {
         );
         assert_eq!(relationship_organization_user_count("org-1", &subjects), 2);
         assert_eq!(relationship_organization_user_count("org-9", &subjects), 0);
+    }
+}
+
+#[cfg(test)]
+mod criteria_review_authority_tests {
+    use super::*;
+    use crate::port::{
+        AuthorityDepartment, AuthorityHistory, AuthorityPolicy, AuthorityRosterPerson,
+        AuthorityRosterPosition,
+        AuthoritySeat, AuthoritySelector, DepartmentAuthorityOverview, EvaluationBandDefinition,
+        EvaluationBenchmarkDefinition, EvaluationCycleDefinition, EvaluationPolicyDefinition,
+        EvaluationRoleDefinition, EvaluationRoleRequirement, EvaluationSkillDefinition, Fut,
+        OrgDraftAffectedPerson, OrgDraftDefinition, OrgDraftDiffRow, OrgDraftItem,
+        OrgDraftLeaveImpact, OrgDraftPlacement, OrgDraftPolicyImpact, OrgDraftPreview,
+        OrgDraftRequest, OrgDraftReview, OrgRecentDraft,
+    };
+
+    fn criteria_workspace(can_configure: bool, can_compensation: bool) -> EvaluationDefinitionsWorkspace {
+        EvaluationDefinitionsWorkspace {
+            definitions: vec![
+                EvaluationDefinition {
+                    id: "skill-1".to_owned(),
+                    kind: "skill".to_owned(),
+                    version: 2,
+                    updated_at: 1,
+                    data: EvaluationDefinitionData::Skill(EvaluationSkillDefinition {
+                        name: "Communication".to_owned(),
+                        category: "collaboration".to_owned(),
+                        behaviors: vec!["Listens".to_owned(), "Writes clearly".to_owned()],
+                        confirmed: true,
+                    }),
+                },
+                EvaluationDefinition {
+                    id: "role-1".to_owned(),
+                    kind: "role".to_owned(),
+                    version: 1,
+                    updated_at: 1,
+                    data: EvaluationDefinitionData::Role(EvaluationRoleDefinition {
+                        name: "Engineer profile".to_owned(),
+                        position_id: "pos-1".to_owned(),
+                        level_id: "lvl-3".to_owned(),
+                        family: "Engineering".to_owned(),
+                        location: "Bangkok".to_owned(),
+                        requirements: vec![EvaluationRoleRequirement {
+                            skill_id: "skill-1".to_owned(),
+                            skill_version: 2,
+                            level: 3,
+                            weight: 1.0,
+                            critical: false,
+                        }],
+                        difficulty: 3,
+                        autonomy: 3,
+                        impact: 3,
+                        responsibility: 3,
+                        description: "Builds systems".to_owned(),
+                        confirmed: false,
+                    }),
+                },
+                EvaluationDefinition {
+                    id: "policy-1".to_owned(),
+                    kind: "policy".to_owned(),
+                    version: 1,
+                    updated_at: 1,
+                    data: EvaluationDefinitionData::Policy(EvaluationPolicyDefinition {
+                        name: "Annual policy".to_owned(),
+                        weights_results: 50.0,
+                        weights_quality: 30.0,
+                        weights_collaboration: 20.0,
+                        fit_threshold: 80.0,
+                        coverage_threshold: 80.0,
+                        outperform_threshold: 5,
+                        market_max_age_days: 365,
+                        max_raise_percent: None,
+                        compensation_rule: None,
+                        ai_enabled: false,
+                        confirmed: true,
+                    }),
+                },
+                EvaluationDefinition {
+                    id: "band-1".to_owned(),
+                    kind: "band".to_owned(),
+                    version: 1,
+                    updated_at: 1,
+                    data: EvaluationDefinitionData::Band(EvaluationBandDefinition {
+                        name: "Engineer band".to_owned(),
+                        family: "Engineering".to_owned(),
+                        level_id: "lvl-3".to_owned(),
+                        location: "Bangkok".to_owned(),
+                        currency: "THB".to_owned(),
+                        basis: "monthly_fte".to_owned(),
+                        minimum_minor: 3000000,
+                        midpoint_minor: 4500000,
+                        maximum_minor: 6000000,
+                        effective_from: "2026-01-01".to_owned(),
+                        effective_to: "2026-12-31".to_owned(),
+                        benchmark_id: None,
+                        benchmark_version: None,
+                        confirmed: true,
+                    }),
+                },
+                EvaluationDefinition {
+                    id: "bench-1".to_owned(),
+                    kind: "benchmark".to_owned(),
+                    version: 1,
+                    updated_at: 1,
+                    data: EvaluationDefinitionData::Benchmark(EvaluationBenchmarkDefinition {
+                        name: "Market engineer".to_owned(),
+                        family: "Engineering".to_owned(),
+                        level_id: "lvl-3".to_owned(),
+                        location: "Bangkok".to_owned(),
+                        currency: "THB".to_owned(),
+                        source: "Survey".to_owned(),
+                        observed_on: "2026-01-15".to_owned(),
+                        valid_until: "2026-12-31".to_owned(),
+                        basis: "monthly_fte".to_owned(),
+                        minimum_minor: 3100000,
+                        midpoint_minor: 4600000,
+                        maximum_minor: 6100000,
+                        confirmed: false,
+                    }),
+                },
+                EvaluationDefinition {
+                    id: "cycle-1".to_owned(),
+                    kind: "cycle".to_owned(),
+                    version: 1,
+                    updated_at: 1,
+                    data: EvaluationDefinitionData::Cycle(EvaluationCycleDefinition {
+                        name: "2026 annual review".to_owned(),
+                        year: 2026,
+                        policy_id: "policy-1".to_owned(),
+                        policy_version: 1,
+                        status: "open".to_owned(),
+                        confirmed: true,
+                    }),
+                },
+            ],
+            cycle_id: Some("cycle-1".to_owned()),
+            can_configure,
+            can_compensation,
+            can_evidence_files: false,
+            purchase_new_work: Some(true),
+            purchase_settle_existing: Some(true),
+        }
+    }
+
+    #[test]
+    fn criteria_rows_mirror_ts_labels_gates_and_compensation_filter() {
+        let workspace = criteria_workspace(true, true);
+        assert!(evaluation_can_view_criteria(&workspace));
+        let rows = evaluation_criteria_rows(&workspace);
+        assert_eq!(rows.len(), 5);
+        let skill = rows.iter().find(|row| row.id == "skill-1").expect("skill row");
+        assert_eq!(skill.title, "Communication");
+        assert_eq!(skill.sub, "Skill · version 2 · collaboration · 5 observable levels");
+        assert_eq!(skill.amount, "Company confirmed");
+        let role = rows.iter().find(|row| row.id == "role-1").expect("role row");
+        assert_eq!(role.title, "Engineer profile");
+        assert_eq!(role.sub, "Role profile · version 1 · Engineering · Bangkok");
+        assert_eq!(role.amount, "Needs Company confirmation");
+        let bench = rows.iter().find(|row| row.id == "bench-1").expect("benchmark row");
+        assert_eq!(bench.sub, "Market benchmark · version 1 · Survey · observed 2026-01-15");
+        assert!(!rows.iter().any(|row| row.id == "cycle-1"));
+        assert_eq!(evaluation_criteria_label("policy"), "Company policy");
+        assert_eq!(evaluation_criteria_label("band"), "Pay band");
+
+        let no_comp = criteria_workspace(true, false);
+        let rows = evaluation_criteria_rows(&no_comp);
+        assert_eq!(rows.len(), 3);
+        assert!(!rows.iter().any(|row| row.id == "band-1"));
+        assert!(!rows.iter().any(|row| row.id == "bench-1"));
+        assert!(rows.iter().any(|row| row.id == "policy-1"));
+
+        let denied = criteria_workspace(false, true);
+        assert!(!evaluation_can_view_criteria(&denied));
+    }
+
+    fn review_fixture(ready: bool) -> OrgDraftReview {
+        let draft = OrgDraft {
+            id: "draft-1".to_owned(),
+            company_id: "co1".to_owned(),
+            owner_id: "hr-1".to_owned(),
+            state: "draft".to_owned(),
+            version: 3,
+            definition: OrgDraftDefinition {
+                items: vec![OrgDraftItem {
+                    kind: "person".to_owned(),
+                    id: "eng-1".to_owned(),
+                    parked: false,
+                    position_id: Some("pos-2".to_owned()),
+                    department_id: None,
+                    level_id: None,
+                    branch_id: None,
+                    manager_person_id: None,
+                    reports_to_position_id: None,
+                    accept_recommended_leave: None,
+                    supersede_legacy_case: None,
+                }],
+                reason: "Reorganize".to_owned(),
+                effective_at: 1,
+                timezone: "Asia/Bangkok".to_owned(),
+                managers: std::collections::BTreeMap::new(),
+                leave: std::collections::BTreeMap::new(),
+            },
+            base_snapshot: serde_json::Value::Null,
+            created_at: 1,
+            updated_at: 2,
+        };
+        OrgDraftReview {
+            draft,
+            requests: vec![OrgDraftRequest {
+                id: "req-1".to_owned(),
+                item_keys: vec!["person:eng-1".to_owned()],
+                state: "pending".to_owned(),
+                last_error: None,
+                change_id: Some("chg-1".to_owned()),
+            }],
+            recent: vec![OrgRecentDraft {
+                id: "draft-0".to_owned(),
+                updated_at: 9,
+                count: 2,
+            }],
+            preview: OrgDraftPreview {
+                stale_sources: Vec::new(),
+                ready,
+                token: "tok-1".to_owned(),
+                version: 3,
+                diff: vec![OrgDraftDiffRow {
+                    key: "person:eng-1".to_owned(),
+                    kind: "person".to_owned(),
+                    id: "eng-1".to_owned(),
+                    label: "Ann".to_owned(),
+                    before: "Engineer".to_owned(),
+                    after: "Senior Engineer".to_owned(),
+                    affected: vec!["eng-1".to_owned()],
+                    blockers: Vec::new(),
+                }],
+                blockers: if ready {
+                    Vec::new()
+                } else {
+                    vec!["Missing manager".to_owned()]
+                },
+                legacy: Vec::new(),
+                affected_people: vec![OrgDraftAffectedPerson {
+                    id: "eng-1".to_owned(),
+                    name: "Ann".to_owned(),
+                    before: OrgDraftPlacement {
+                        position_id: Some("pos-1".to_owned()),
+                        branch_id: None,
+                        department_id: None,
+                        level_id: None,
+                        manager_person_id: None,
+                    },
+                    after: OrgDraftPlacement {
+                        position_id: Some("pos-2".to_owned()),
+                        branch_id: None,
+                        department_id: None,
+                        level_id: None,
+                        manager_person_id: None,
+                    },
+                    direct: true,
+                }],
+                leave_impact: vec![OrgDraftLeaveImpact {
+                    engagement_id: "eng-1".to_owned(),
+                    note: "Leave resets".to_owned(),
+                }],
+                policy_impact: OrgDraftPolicyImpact {
+                    added: 1,
+                    removed: 0,
+                    retained: 2,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn org_submit_gate_rejects_stale_sources_even_when_ready() {
+        let mut stale = review_fixture(true);
+        stale.preview.stale_sources = vec!["person:eng-1".to_owned()];
+        assert!(!can_submit_org_draft(&stale.draft, &stale.preview));
+        assert!(plan_org_draft_submit(&None, &stale.draft, &stale.preview, "draft-1").is_none());
+        let source = include_str!("screens.rs");
+        assert!(source.contains("preview.stale_sources.is_empty()"));
+    }
+
+    #[test]
+    fn org_submit_gate_rejects_blockers_even_when_ready() {
+        let mut blocked = review_fixture(true);
+        blocked.preview.blockers = vec!["Missing manager".to_owned()];
+        assert!(!can_submit_org_draft(&blocked.draft, &blocked.preview));
+        assert!(plan_org_draft_submit(&None, &blocked.draft, &blocked.preview, "draft-1").is_none());
+        assert!(org_draft_review_path("acme", &blocked.draft, &blocked.preview).is_none());
+        let mut diff_blocked = review_fixture(true);
+        diff_blocked.preview.diff[0].blockers = vec!["Missing manager".to_owned()];
+        assert!(!can_submit_org_draft(&diff_blocked.draft, &diff_blocked.preview));
+        assert!(plan_org_draft_submit(&None, &diff_blocked.draft, &diff_blocked.preview, "draft-1").is_none());
+        assert!(org_draft_review_path("acme", &diff_blocked.draft, &diff_blocked.preview).is_none());
+    }
+
+    #[test]
+    fn org_review_rows_headline_and_submit_plan_gate() {
+        let review = review_fixture(true);
+        assert_eq!(org_review_headline(&review), "1 direct changes · 1 employees affected");
+        assert_eq!(
+            org_review_policy_note(&review),
+            "IT policy assignments: 1 added · 0 removed · 2 retained. Delivery follows the HR change."
+        );
+        let diff = org_review_diff_rows(&review);
+        assert_eq!(diff.len(), 1);
+        assert_eq!(diff[0].title, "Ann");
+        assert_eq!(diff[0].sub, "person · 1 employees · Engineer → Senior Engineer");
+        let affected = org_review_affected_rows(&review);
+        assert_eq!(affected[0].title, "Ann");
+        assert_eq!(affected[0].sub, "Direct move");
+        assert_eq!(org_review_request_rows(&review).len(), 1);
+        assert_eq!(org_review_recent_rows(&review)[0].id, "draft-0");
+        assert!(can_submit_org_draft(&review.draft, &review.preview));
+        let planned = plan_org_draft_submit(&None, &review.draft, &review.preview, "draft-1")
+            .expect("submit plan");
+        assert_eq!(planned.req.preview_token, "tok-1");
+        assert_eq!(planned.req.expected_version, 3);
+        assert!(key_ok(&planned.key));
+        assert!(plan_org_draft_submit(&None, &review.draft, &review.preview, "draft-9").is_none());
+        let blocked = review_fixture(false);
+        assert!(!can_submit_org_draft(&blocked.draft, &blocked.preview));
+        assert!(plan_org_draft_submit(&None, &blocked.draft, &blocked.preview, "draft-1").is_none());
+        let mut stale = review_fixture(true);
+        stale.preview.version = 2;
+        assert!(!can_submit_org_draft(&stale.draft, &stale.preview));
+    }
+
+    #[test]
+    fn org_draft_review_path_preserves_scope_and_eligibility() {
+        let review = review_fixture(true);
+        assert_eq!(
+            org_draft_review_path("acme", &review.draft, &review.preview).as_deref(),
+            Some("/holdings/acme/people-organization/people/organization/drafts/draft-1/review")
+        );
+        let blocked = review_fixture(false);
+        assert!(org_draft_review_path("acme", &blocked.draft, &blocked.preview).is_none());
+        let mut outdated = review_fixture(true);
+        outdated.preview.version = 2;
+        assert!(org_draft_review_path("acme", &outdated.draft, &outdated.preview).is_none());
+        let mut stale_sources = review_fixture(true);
+        stale_sources.preview.stale_sources = vec!["person:eng-1".to_owned()];
+        assert!(org_draft_review_path("acme", &stale_sources.draft, &stale_sources.preview).is_none());
+        assert!(org_draft_review_path("", &review.draft, &review.preview).is_none());
+        assert!(org_draft_review_path("bad slug", &review.draft, &review.preview).is_none());
+        let source = include_str!("screens.rs");
+        assert!(source.contains("fn org_draft_review_path("));
+        assert!(source.contains("people-organization/people/organization/drafts/{}/review"));
+        assert!(source.contains("a { class: \"ppl-btn ppl-btn-ghost\", href: \"{review}\", \"Review changes\" }"));
+    }
+
+    fn authority_overview() -> DepartmentAuthorityOverview {
+        DepartmentAuthorityOverview {
+            seats: vec![AuthoritySeat {
+                kind: "head".to_owned(),
+                scope_id: "dept-1".to_owned(),
+                version: 2,
+                person_id: Some("person-1".to_owned()),
+                position_id: Some("pos-head".to_owned()),
+                person_name: Some("Ann Head".to_owned()),
+                position_title: Some("Head of Engineering".to_owned()),
+                department_name: Some("Engineering".to_owned()),
+            }],
+            history: vec![
+                AuthorityHistory {
+                    id: "hist-1".to_owned(),
+                    kind: "head".to_owned(),
+                    scope_id: "dept-1".to_owned(),
+                    reason: "Annual rotation".to_owned(),
+                    provenance: "legacy".to_owned(),
+                    appointed_by: None,
+                    created_at: 1,
+                    version: 1,
+                },
+                AuthorityHistory {
+                    id: "hist-2".to_owned(),
+                    kind: "head".to_owned(),
+                    scope_id: "dept-1".to_owned(),
+                    reason: "Cover leave".to_owned(),
+                    provenance: "appointment".to_owned(),
+                    appointed_by: Some("ceo-1".to_owned()),
+                    created_at: 2,
+                    version: 2,
+                },
+            ],
+            policies: vec![AuthorityPolicy {
+                department_id: "dept-1".to_owned(),
+                version: 4,
+                steps: vec![
+                    AuthoritySelector::Person {
+                        person_id: "person-1".to_owned(),
+                    },
+                    AuthoritySelector::Position {
+                        position_id: "pos-hr".to_owned(),
+                    },
+                ],
+            }],
+            departments: vec![
+                AuthorityDepartment {
+                    id: "dept-1".to_owned(),
+                    display_name: "Engineering".to_owned(),
+                },
+                AuthorityDepartment {
+                    id: "dept-2".to_owned(),
+                    display_name: "Sales".to_owned(),
+                },
+            ],
+            can_appoint_kinds: vec!["head".to_owned()],
+            can_publish_department_ids: vec!["dept-1".to_owned()],
+        }
+    }
+
+    #[test]
+    fn department_authority_fallback_mirrors_ts_presenter() {
+        use crate::port::{
+            department_authority_fallback_visible, organization_can_read,
+        };
+        assert!(organization_can_read(&["people.read"]));
+        assert!(organization_can_read(&["people.manage"]));
+        assert!(organization_can_read(&["iam.read"]));
+        assert!(organization_can_read(&["organization.manage"]));
+        assert!(!organization_can_read(&["people.write"]));
+        assert!(!organization_can_read(&[]));
+        let overview = authority_overview();
+        assert!(department_authority_fallback_visible(false, &overview));
+        assert!(!department_authority_fallback_visible(true, &overview));
+        let mut empty = overview.clone();
+        empty.can_appoint_kinds.clear();
+        empty.can_publish_department_ids.clear();
+        assert!(!department_authority_fallback_visible(false, &empty));
+        let mut appoint_only = overview.clone();
+        appoint_only.can_publish_department_ids.clear();
+        assert!(department_authority_fallback_visible(false, &appoint_only));
+        let mut publish_only = overview.clone();
+        publish_only.can_appoint_kinds.clear();
+        assert!(department_authority_fallback_visible(false, &publish_only));
+
+        let seats = authority_seat_rows(&overview);
+        assert_eq!(seats.len(), 2);
+        let vacant = seats
+            .iter()
+            .find(|seat| seat.scope_id == "dept-2")
+            .expect("vacant head seat");
+        assert_eq!(vacant.kind, "head");
+        assert_eq!(vacant.version, 0);
+        assert_eq!(vacant.person_name, None);
+        assert_eq!(vacant.department_name.as_deref(), Some("Sales"));
+        assert_eq!(authority_seat_label("ceo"), "CEO");
+        assert_eq!(authority_seat_label("hr"), "HR");
+        assert_eq!(authority_seat_label("head"), "Department head");
+        assert!(authority_can_appoint(&overview, "head"));
+        assert!(!authority_can_appoint(&overview, "ceo"));
+        assert!(authority_can_publish(&overview, "dept-1"));
+        assert!(!authority_can_publish(&overview, "dept-2"));
+        assert_eq!(
+            authority_policy_for(&overview, "dept-1").map(|found| found.version),
+            Some(4)
+        );
+        assert!(authority_policy_for(&overview, "dept-2").is_none());
+        let people = vec![AuthorityRosterPerson {
+            person_id: "person-1".to_owned(),
+            legal_name: "Ann Head".to_owned(),
+            position_id: Some("pos-head".to_owned()),
+        }];
+        let positions = vec![AuthorityRosterPosition {
+            id: "pos-hr".to_owned(),
+            title: "HR Lead".to_owned(),
+            department_id: None,
+            is_ceo: false,
+        }];
+        assert_eq!(
+            authority_selector_name(
+                &AuthoritySelector::Person {
+                    person_id: "person-1".to_owned()
+                },
+                &people,
+                &positions
+            ),
+            "Ann Head"
+        );
+        assert_eq!(
+            authority_selector_name(
+                &AuthoritySelector::Position {
+                    position_id: "pos-hr".to_owned()
+                },
+                &people,
+                &positions
+            ),
+            "HR Lead"
+        );
+        assert_eq!(
+            authority_selector_name(
+                &AuthoritySelector::Person {
+                    person_id: "missing".to_owned()
+                },
+                &people,
+                &positions
+            ),
+            "missing"
+        );
+        assert_eq!(
+            authority_history_line(&overview.history[0]),
+            "Department head · v1 · Imported legacy record · Annual rotation"
+        );
+        assert_eq!(
+            authority_history_line(&overview.history[1]),
+            "Department head · v2 · Appointed by ceo-1 · Cover leave"
+        );
+        let row = authority_seat_view_row(&overview.seats[0]);
+        assert_eq!(row.title, "Department head · Engineering");
+        assert_eq!(row.sub, "Ann Head");
+        assert_eq!(row.amount, "version 2");
+    }
+
+    struct CriteriaStubPort {
+        workspace: Result<EvaluationDefinitionsWorkspace, PeopleError>,
+    }
+
+    impl PeoplePort for CriteriaStubPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+        fn get_evaluation_definitions<'a>(&'a self) -> Fut<'a, EvaluationDefinitionsWorkspace> {
+            match &self.workspace {
+                Ok(found) => {
+                    let found = found.clone();
+                    Box::pin(async move { Ok(found) })
+                }
+                Err(error) => {
+                    let error = error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+            }
+        }
+    }
+
+    struct ReviewStubPort {
+        review: Result<OrgDraftReview, PeopleError>,
+    }
+
+    impl PeoplePort for ReviewStubPort {
+        fn list_people<'a>(&'a self) -> Fut<'a, PersonPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+        fn get_person<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Person>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+        fn list_runs<'a>(&'a self) -> Fut<'a, RunPage> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+        fn get_run<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Run>> {
+            Box::pin(async { Err(PeopleError::Unavailable("unused".into())) })
+        }
+        fn get_org_draft_review<'a>(&'a self, _id: &'a str, _key: &'a str) -> Fut<'a, OrgDraftReview> {
+            match &self.review {
+                Ok(found) => {
+                    let found = found.clone();
+                    Box::pin(async move { Ok(found) })
+                }
+                Err(error) => {
+                    let error = error.clone();
+                    Box::pin(async move { Err(error) })
+                }
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct CriteriaProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+    }
+
+    impl PartialEq for CriteriaProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug
+        }
+    }
+
+    #[derive(Clone)]
+    struct ReviewProps {
+        port: Arc<dyn PeoplePort>,
+        slug: String,
+        id: String,
+    }
+
+    impl PartialEq for ReviewProps {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.port, &other.port) && self.slug == other.slug && self.id == other.id
+        }
+    }
+
+    #[derive(Clone)]
+    struct AuthorityProps {
+        slug: String,
+        overview: DepartmentAuthorityOverview,
+        people: Vec<AuthorityRosterPerson>,
+        positions: Vec<AuthorityRosterPosition>,
+    }
+
+    impl PartialEq for AuthorityProps {
+        fn eq(&self, other: &Self) -> bool {
+            self.slug == other.slug
+                && self.overview == other.overview
+                && self.people == other.people
+                && self.positions == other.positions
+        }
+    }
+
+    fn criteria_root(props: CriteriaProps) -> Element {
+        EvaluationCriteria(props.port, props.slug)
+    }
+
+    fn review_root(props: ReviewProps) -> Element {
+        OrgDraftReviewRecord(props.port, props.slug, props.id)
+    }
+
+    fn authority_root(props: AuthorityProps) -> Element {
+        DepartmentAuthorityWorkspace(props.slug, props.overview, props.people, props.positions)
+    }
+
+    fn dom_texts<P>(root: fn(P) -> Element, props: P) -> Vec<String>
+    where
+        P: Clone + PartialEq + 'static,
+    {
+        use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
+        use dioxus::prelude::VirtualDom;
+
+        fn collect(out: &mut Vec<String>, mutations: &Mutations) {
+            for edit in &mutations.edits {
+                match edit {
+                    Mutation::CreateText { value } | Mutation::SetText { value } => {
+                        out.push(value.clone());
+                    }
+                    Mutation::SetAttribute {
+                        value: AttributeValue::Text(value),
+                        ..
+                    } => out.push(value.clone()),
+                    _ => {}
+                }
+            }
+        }
+
+        let mut dom = VirtualDom::new_with_props(root, props);
+        let mut out = Vec::new();
+        collect(&mut out, &dom.rebuild_to_vec());
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            collect(&mut out, &mutations);
+            if done {
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn criteria_screen_gates_on_can_configure_and_hides_compensation_kinds() {
+        let allowed: Arc<dyn PeoplePort> = Arc::new(CriteriaStubPort {
+            workspace: Ok(criteria_workspace(true, false)),
+        });
+        let texts = dom_texts(
+            criteria_root,
+            CriteriaProps {
+                port: allowed,
+                slug: "acme".to_owned(),
+            },
+        );
+        assert!(texts.iter().any(|text| text.contains("Criteria & pay bands")));
+        assert!(texts.iter().any(|text| text.contains("Communication")));
+        assert!(texts.iter().any(|text| text.contains("Company confirmed")));
+        assert!(!texts.iter().any(|text| text.contains("Engineer band")));
+        assert!(!texts.iter().any(|text| text.contains("Market engineer")));
+
+        let denied: Arc<dyn PeoplePort> = Arc::new(CriteriaStubPort {
+            workspace: Ok(criteria_workspace(false, true)),
+        });
+        let texts = dom_texts(
+            criteria_root,
+            CriteriaProps {
+                port: denied,
+                slug: "acme".to_owned(),
+            },
+        );
+        assert!(texts.iter().any(|text| text.contains("Criteria & pay bands")));
+        assert!(!texts.iter().any(|text| text.contains("Communication")));
+        assert!(!texts.iter().any(|text| text.contains("Engineer band")));
+    }
+
+    #[test]
+    fn review_screen_shows_preview_and_submit_only_when_ready() {
+        let ready: Arc<dyn PeoplePort> = Arc::new(ReviewStubPort {
+            review: Ok(review_fixture(true)),
+        });
+        let texts = dom_texts(
+            review_root,
+            ReviewProps {
+                port: ready,
+                slug: "acme".to_owned(),
+                id: "draft-1".to_owned(),
+            },
+        );
+        assert!(texts.iter().any(|text| text.contains("Review changes")));
+        assert!(texts.iter().any(|text| text.contains("1 direct changes · 1 employees affected")));
+        assert!(texts.iter().any(|text| text.contains("Senior Engineer")));
+        assert!(texts.iter().any(|text| text.contains("Ready to submit.")));
+        assert!(texts.iter().any(|text| text.contains("Confirm and submit all")));
+
+        let blocked: Arc<dyn PeoplePort> = Arc::new(ReviewStubPort {
+            review: Ok(review_fixture(false)),
+        });
+        let texts = dom_texts(
+            review_root,
+            ReviewProps {
+                port: blocked,
+                slug: "acme".to_owned(),
+                id: "draft-1".to_owned(),
+            },
+        );
+        assert!(texts.iter().any(|text| text.contains("Missing manager")));
+        assert!(!texts.iter().any(|text| text.contains("Confirm and submit all")));
+    }
+
+    #[test]
+    fn department_authority_screen_shows_appointments_flows_and_history() {
+        let texts = dom_texts(
+            authority_root,
+            AuthorityProps {
+                slug: "acme".to_owned(),
+                overview: authority_overview(),
+                people: vec![AuthorityRosterPerson {
+                    person_id: "person-1".to_owned(),
+                    legal_name: "Ann Head".to_owned(),
+                    position_id: Some("pos-head".to_owned()),
+                }],
+                positions: vec![AuthorityRosterPosition {
+                    id: "pos-hr".to_owned(),
+                    title: "HR Lead".to_owned(),
+                    department_id: None,
+                    is_ceo: false,
+                }],
+            },
+        );
+        assert!(texts.iter().any(|text| text.contains("Appointments & department flows")));
+        assert!(texts.iter().any(|text| text.contains("Department head · Engineering")));
+        assert!(texts.iter().any(|text| text.contains("Ann Head")));
+        assert!(texts.iter().any(|text| text.contains("Policy version 4")));
+        assert!(texts.iter().any(|text| text.contains("Ann Head → HR Lead")));
+        assert!(texts.iter().any(|text| text.contains("Read only: the appointed department head")));
+        assert!(texts.iter().any(|text| text.contains("No published flow")));
+        assert!(texts.iter().any(|text| text.contains("Imported legacy record")));
+        assert!(texts.iter().any(|text| text.contains("Appointed by ceo-1")));
     }
 }
