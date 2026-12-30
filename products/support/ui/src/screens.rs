@@ -2129,6 +2129,30 @@ pub fn build_desk_request_action(
     ))
 }
 
+pub fn desk_purchase_progress_href(
+    holding_slug: &str,
+    request: &DeskRequestDetail,
+) -> Option<String> {
+    if request.kind != "purchase" || !slug_ok(holding_slug) {
+        return None;
+    }
+    let id = request.id.as_str();
+    if id.trim() != id
+        || id.is_empty()
+        || id.len() > 200
+        || id == "."
+        || id.contains("..")
+        || !id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+    {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{holding_slug}/purchasing/requisitions/{id}/progress"
+    ))
+}
+
 pub fn source_support_href(base: &str, link: &SourceTicketLink) -> String {
     format!(
         "{}/support?sourceKind={}&sourceId={}&sourceVersion={}&new=1",
@@ -11464,14 +11488,16 @@ pub fn CaseRecordSection(
 #[component]
 fn DeskRequestBlock(
     port: TicketPort,
+    holding_slug: String,
     request: DeskRequestDetail,
     on_refresh: Callback<()>,
 ) -> Element {
-    desk_request_block(port.0, request, on_refresh)
+    desk_request_block(port.0, holding_slug, request, on_refresh)
 }
 
 fn desk_request_block(
     port: Arc<dyn SupportPort>,
+    holding_slug: String,
     request: DeskRequestDetail,
     on_refresh: Callback<()>,
 ) -> Element {
@@ -11555,6 +11581,7 @@ fn desk_request_block(
         .unwrap_or(false);
     let conflict_refresh = on_refresh.clone();
     let detail_for_submit = request.clone();
+    let progress_href = desk_purchase_progress_href(&holding_slug, &request);
     let actions = desk_request_actions(&request);
     let act_details = actions
         .iter()
@@ -11567,6 +11594,11 @@ fn desk_request_block(
                 div { class: "sup-field", dt { "Type" } dd { "{request.kind}" } }
                 div { class: "sup-field", dt { "State" } dd { "{request.state}" } }
                 div { class: "sup-field", dt { "Version" } dd { "{request.version}" } }
+            }
+            if let Some(href) = &progress_href {
+                p { class: "sup-muted",
+                    a { href: "{href}", "View purchase-to-payment progress" }
+                }
             }
             if actions.is_empty() {
                 p { class: "sup-muted", role: "status", "No further actions are available for this request." }
@@ -11850,6 +11882,7 @@ fn ticket_record_screen(
                             DeskRequestBlock {
                                 key: "desk-request-{holding_slug}-{request.id}-v{request.version}",
                                 port: TicketPort(port.clone()),
+                                holding_slug: holding_slug.clone(),
                                 request: request.clone(),
                                 on_refresh: refresh.clone(),
                             }

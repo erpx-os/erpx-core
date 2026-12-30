@@ -25,7 +25,8 @@ use erpx_support_product_ui::screens::{
     build_create_general, build_revoke_evidence, build_service_team_input, case_tickets,
     CASE_DENIED_TEXT, CaseRecord, DESK_CONFLICT_TEXT, DeskRecord, IncidentRecord, PortalList,
     PortalRecord, SessionRecord,
-    customer_portal_href, desk_fallback_request, desk_request_action_label,
+    customer_portal_href, desk_fallback_request, desk_purchase_progress_href,
+    desk_request_action_label,
     desk_request_actions, desk_request_conflict,
     desk_request_mutating, desk_tickets, error_line,
     evidence_ready, incident_actions, incident_event_row, incident_rows, is_case_ticket,
@@ -5458,6 +5459,126 @@ fn desk_detail_fixture(actions: Vec<String>) -> DeskRequestDetail {
             name: "Ada".to_owned(),
         }],
     }
+}
+
+fn desk_progress_detail(kind: &str, id: &str) -> DeskRequestDetail {
+    DeskRequestDetail {
+        id: id.to_owned(),
+        kind: kind.to_owned(),
+        state: "in_progress".to_owned(),
+        version: 2,
+        title: "Buy pump seals".to_owned(),
+        actions: Vec::new(),
+        handlers: Vec::new(),
+    }
+}
+
+#[test]
+fn desk_purchase_progress_href_is_canonical_for_purchase_requests() {
+    let request = desk_progress_detail("purchase", "req-1");
+    assert_eq!(
+        desk_purchase_progress_href("acme", &request).as_deref(),
+        Some("/holdings/acme/purchasing/requisitions/req-1/progress")
+    );
+    let marked = desk_progress_detail("purchase", "req_1.2:3");
+    assert_eq!(
+        desk_purchase_progress_href("north-star_1", &marked).as_deref(),
+        Some("/holdings/north-star_1/purchasing/requisitions/req_1.2:3/progress")
+    );
+    let boundary = desk_progress_detail("purchase", &"r".repeat(200));
+    assert!(desk_purchase_progress_href("acme", &boundary).is_some());
+}
+
+#[test]
+fn desk_purchase_progress_href_rejects_other_kinds() {
+    for kind in ["service", "equipment", "", "Purchase", " purchase", "purchase "] {
+        let request = desk_progress_detail(kind, "req-1");
+        assert_eq!(
+            desk_purchase_progress_href("acme", &request),
+            None,
+            "kind {kind:?}"
+        );
+    }
+}
+
+#[test]
+fn desk_purchase_progress_href_rejects_unsafe_ids_and_slugs() {
+    for id in [
+        "",
+        " ",
+        " req-1",
+        "req-1 ",
+        "req/1",
+        "req\\1",
+        "req?next=evil",
+        "req#frag",
+        "req%2f1",
+        "req 1",
+        "req\t1",
+        ".",
+        "..",
+        "req..1",
+        "../evil",
+    ] {
+        let request = desk_progress_detail("purchase", id);
+        assert_eq!(
+            desk_purchase_progress_href("acme", &request),
+            None,
+            "id {id:?}"
+        );
+    }
+    let overlong = desk_progress_detail("purchase", &"r".repeat(201));
+    assert_eq!(desk_purchase_progress_href("acme", &overlong), None);
+    let request = desk_progress_detail("purchase", "req-1");
+    for slug in [
+        "",
+        "../evil",
+        "acme/evil",
+        "Acme",
+        "acme.example.com",
+        "acme?next=evil",
+        "acme#evil",
+    ] {
+        assert_eq!(
+            desk_purchase_progress_href(slug, &request),
+            None,
+            "slug {slug:?}"
+        );
+    }
+    assert_eq!(
+        desk_purchase_progress_href(&"a".repeat(129), &request),
+        None
+    );
+    assert!(desk_purchase_progress_href(&"a".repeat(128), &request).is_some());
+}
+
+#[test]
+fn desk_record_purchase_request_renders_progress_entry() {
+    let stub = RecordStub {
+        desk_request: Some(desk_progress_detail("purchase", "t1")),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    assert!(
+        text.contains("/holdings/acme/purchasing/requisitions/t1/progress"),
+        "{text}"
+    );
+    assert!(text.contains("View purchase-to-payment progress"), "{text}");
+}
+
+#[test]
+fn desk_record_service_request_hides_progress_entry() {
+    let stub = RecordStub {
+        desk_request: Some(desk_progress_detail("service", "t1")),
+        ..Default::default()
+    };
+    let port: Arc<dyn SupportPort> = Arc::new(stub);
+    let mut dom = VirtualDom::new_with_props(desk_root, RecordProps { port });
+    let text = settle_full(&mut dom);
+    assert!(!text.contains("purchasing/requisitions"), "{text}");
+    assert!(!text.contains("View purchase-to-payment progress"), "{text}");
 }
 
 #[test]
