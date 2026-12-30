@@ -9,7 +9,7 @@ export function pinnedNode() {
   return node;
 }
 export function scannerEnv(environment: NodeJS.ProcessEnv = process.env) {
-  const provider = environment.ERPX_CLAMAV_PROVIDER;
+  const provider = environment.ERPX_CLAMAV_PROVIDER || undefined;
   if (provider && provider !== "clamd" && provider !== "clamscan") return {};
   if (!provider && environment.ERPX_CLAMSCAN_BIN && environment.ERPX_CLAMD_SOCKET) return {};
   const resolved = provider ?? (environment.ERPX_CLAMD_SOCKET ? "clamd" : "clamscan");

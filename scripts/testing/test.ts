@@ -269,7 +269,9 @@ for (const kind of ["unit", "integration", "provider"] as const) {
       || suite.id === "shared.attachments.file-orphan-preservation.integration"
       || suite.id === "shared.attachments.attachments-v2.integration"
       || suite.id === "shared.attachments.crm-atomic-guard.integration");
-    const integrationEnvironment = kind === "integration" ? { ...env, ...attachmentToolEnvironment(root), ...(nativeAccountProxy ? { ERPX_NATIVE_ACCOUNT_TEST_PROXY: "1" } : {}), ...(composition ? composition.env : {}) } : env;
+    const integrationBase = { ...env };
+    for (const name of ["ERPX_CLAMAV_PROVIDER", "ERPX_CLAMSCAN_BIN", "ERPX_CLAMD_SOCKET", "ERPX_CLAMAV_DATABASE_DIR", "ERPX_CLAMAV_VERSION"]) delete integrationBase[name];
+    const integrationEnvironment = kind === "integration" ? { ...integrationBase, ...attachmentToolEnvironment(root), ...(nativeAccountProxy ? { ERPX_NATIVE_ACCOUNT_TEST_PROXY: "1" } : {}), ...(composition ? composition.env : {}) } : env;
     const childEnv = vitestChildEnvironment({ ...integrationEnvironment, ERPX_SELECTED_TEST_FILES: JSON.stringify(selectedFiles), ERPX_SELECTED_PROVIDER: kind === "provider" ? "1" : "0", ERPX_TEST_NAME_PATTERN: namePattern }, postgres);
     const exactPatternArgs = registeredCase?.runner === "vitest" ? ["--testNamePattern", exactNativeCasePattern(registeredCase.title)] : [];
     const exit = await execute([node, resolve(root, "node_modules/vitest/vitest.mjs"), "run", "--config", postgres ? "tests/config/vitest.integration.config.mts" : "tests/config/vitest.unit.config.mts", ...options.forwarded, ...exactPatternArgs, ...defaultReporter, "--reporter", resolve(root, "scripts/testing/required-cases-reporter.ts")], childEnv);

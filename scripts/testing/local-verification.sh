@@ -13,9 +13,31 @@ export ERPX_NODE_BIN=/usr/local/bin/node ERPX_BUN_BIN=/usr/local/bin/bun
 export ERPX_CI_CARGO_PROFILE=compact-v1 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 : "${ERPX_TEST_ADMIN_URL:?Owned disposable administrator required}"
 : "${ERPX_CI_POSTGRES_MONITOR_URL:?Owned isolated PostgreSQL monitor required}"
-: "${ERPX_CLAMD_SOCKET:?Real scanner socket required}"
 : "${ERPX_CLAMAV_DATABASE_DIR:?Real scanner definitions required}"
 : "${ERPX_CLAMAV_VERSION:?Observed scanner engine version required}"
+case "${ERPX_CLAMAV_PROVIDER:-}" in
+  clamd|clamscan) scanner="${ERPX_CLAMAV_PROVIDER:-}" ;;
+  "")
+    case "${ERPX_CLAMD_SOCKET:-}" in
+      ?*) scanner=clamd ;;
+      *) scanner=clamscan ;;
+    esac
+    ;;
+  *) echo ERPX_CLAMAV_PROVIDER_INVALID >&2; exit 2 ;;
+esac
+case "$scanner" in
+  clamscan)
+    case "${ERPX_CLAMSCAN_BIN:-}" in
+      /*) ;;
+      *) echo ERPX_CLAMSCAN_BIN_ABSOLUTE_PATH_REQUIRED >&2; exit 2 ;;
+    esac
+    [ -x "$ERPX_CLAMSCAN_BIN" ] || { echo ERPX_CLAMSCAN_BIN_REQUIRED >&2; exit 2; }
+    [ -f "$ERPX_CLAMAV_DATABASE_DIR/daily.cvd" ] || [ -f "$ERPX_CLAMAV_DATABASE_DIR/daily.cld" ] || { echo ERPX_CLAMAV_DEFINITIONS_REQUIRED >&2; exit 2; }
+    ;;
+  clamd)
+    : "${ERPX_CLAMD_SOCKET:?Real scanner socket required}"
+    ;;
+esac
 : "${ERPX_NATIVE_VIPS_PREFIX:?Private native prefix required}"
 mkdir -p .scratch/dev/local-verification
 directory=$(mktemp -d .scratch/dev/local-verification/attempt.XXXXXXXX)
