@@ -62,15 +62,62 @@ export function checkRepositoryLayout(root = repositoryRoot): void {
       if (!entry.isDirectory()) throw new Error(`UNCATEGORIZED_APP_ROOT:apps/${entry.name}`);
       if (!registered.has(`apps/${entry.name}`)) throw new Error(`UNREGISTERED_APP:apps/${entry.name}`);
     }
+    const retired = new Map<string, string>([
+      ["apps/sales", "products/sales/ui"],
+      ["apps/support", "products/support/ui"],
+      ["apps/recruit", "products/recruit/ui-dioxus"],
+      ["apps/legal", "products/legal/ui"],
+      ["apps/legal-portal", "products/legal-portal/ui-dioxus"],
+    ]);
+    const pagesRetired = new Map<string, string>([
+      ["apps/account", "products/account/ui"],
+      ["apps/booking", "products/booking/ui"],
+      ["apps/portal", "products/portal/ui-dioxus"],
+      ["apps/forms", "products/forms/ui"],
+    ]);
+    const retiredPackages = new Set(["products/account/ui"]);
+    const shell = ["package.json", "next.config.mjs", "tsconfig.json"];
+    const pages = ["src/app/layout.tsx", "src/app/page.tsx", "src/proxy.ts"];
+    const composition = [...shell, ...pages];
+    function checkReplacement(directory: string, replacement: string): void {
+      if (!existsSync(resolve(root, replacement, "Cargo.toml")) || !existsSync(resolve(root, replacement, "src/lib.rs")))
+        throw new Error(`RETIRED_TS_APP_REPLACEMENT_MISSING:${directory}:${replacement}`);
+      const pkg = readFileSync(resolve(root, replacement, "Cargo.toml"), "utf8").match(/^\[package\][\s\S]*?^name = "([^"]+)"/m)?.[1];
+      if (pkg !== `erpx-${directory.split("/")[1]}-product-ui`)
+        throw new Error(`RETIRED_TS_APP_REPLACEMENT_MISSING:${directory}:${replacement}`);
+    }
+    for (const [directory, replacement] of retired) {
+      if (!registered.has(directory)) throw new Error(`RETIRED_TS_APP_UNREGISTERED:${directory}`);
+      for (const file of composition)
+        if (existsSync(resolve(root, directory, file))) throw new Error(`RETIRED_TS_APP_RESURRECTED:${directory}:${file}`);
+      if (existsSync(resolve(root, directory, "src"))) throw new Error(`RETIRED_TS_APP_RESURRECTED:${directory}:src`);
+      checkReplacement(directory, replacement);
+    }
+    for (const [directory, replacement] of pagesRetired) {
+      if (!registered.has(directory)) throw new Error(`RETIRED_TS_APP_UNREGISTERED:${directory}`);
+      for (const file of pages)
+        if (existsSync(resolve(root, directory, file))) throw new Error(`RETIRED_TS_APP_RESURRECTED:${directory}:${file}`);
+      checkReplacement(directory, replacement);
+    }
     for (const [directory, name] of registered) {
-      for (const file of ["package.json", "next.config.mjs", "tsconfig.json", "src/app/layout.tsx", "src/app/page.tsx", "src/proxy.ts"])
+      if (retired.has(directory)) continue;
+      for (const file of pagesRetired.has(directory) ? shell : composition)
         if (!existsSync(resolve(root, directory, file))) throw new Error(`APP_COMPOSITION_FILE_REQUIRED:${directory}:${file}`);
       const manifest = JSON.parse(readFileSync(resolve(root, directory, "package.json"), "utf8"));
       if (manifest.name !== name || manifest.private !== true) throw new Error(`APP_PACKAGE_IDENTITY_CHANGED:${directory}`);
     }
-    for (const [name, path] of workspaceManifests(root)) {
+    const manifests = workspaceManifests(root);
+    for (const directory of retiredPackages)
+      if (![...manifests.values()].includes(directory)) throw new Error(`RETIRED_TS_PACKAGE_UNREGISTERED:${directory}`);
+    for (const [name, path] of manifests) {
       const directory = resolve(root, path);
       const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8"));
+      if (retiredPackages.has(path)) {
+        if (workspaceSpecifierDirectory(name.slice("@erpx/".length)) !== path || manifest.private !== true || manifest.exports)
+          throw new Error("RETIRED_TS_PACKAGE_RESURRECTED:" + path);
+        checkReplacement(path, path);
+        continue;
+      }
       if (workspaceSpecifierDirectory(name.slice("@erpx/".length)) !== path || manifest.private !== true || !manifest.exports)
         throw new Error("WORKSPACE_PACKAGE_IDENTITY_CHANGED:" + path);
       if (path.endsWith("/server") || path.startsWith("packages/server-")) {
