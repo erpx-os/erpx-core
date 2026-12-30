@@ -158,7 +158,7 @@ The Foundation workspace publishes no ports. Reserved ports `3000`, `3001`, and 
 | Private production | Loopback only | Outside this guide. Do not deploy, restart, or repurpose it for development. |
 | Staging | `3103` | Do not touch unless the user explicitly instructs staging work. This includes visits, health checks, builds, migrations, configuration, and start or stop. |
 
-Registered development Holding hosts and routing are defined in [ops/macos/holding-development.md](../../ops/macos/holding-development.md) and [ADR-051](../adr/ADR-051-holding-addresses-and-workspace-paths.md). Former app hosts and `erpx-internal` return generic `404`; they are tombstones, not aliases.
+Registered development Holding hosts and routing are defined in [ops/macos/holding-development.md](../../ops/macos/holding-development.md) and [ADR-051](../adr/ADR-051-holding-addresses-and-workspace-paths.md).
 
 ### Dated snapshot — 2026-12-17 (rehearsal, not a cutover)
 
@@ -190,7 +190,7 @@ An isolated rehearsal copied the ten development databases into a network-isolat
 - [GOAL.md](../../GOAL.md) — current goal, working changes, operator services, worker boundaries and final CI policy.
 - [AGENTS.md](../../AGENTS.md) — port safety, staging boundary, secrets, and end-of-work availability rules.
 - [Local development](../development.md) — existing host gateway installation during migration; do not start duplicates.
-- [Holding development routing](../../ops/macos/holding-development.md) — registered hosts, gateway behavior, tombstone hosts.
+- [Holding development routing](../../ops/macos/holding-development.md) — registered hosts and gateway behavior.
 - [erpx-local tunnel in Docker](../../ops/cloudflare/erpx-local/README.md) — operator-only shared dev connector, current state, restart and rollback. Not a contributor prerequisite.
 - [Development operations contract](../status/foundation/contracts/operations.md) — infrastructure migration, trusted edge, recovery, cache measurement.
 - [Service Count demo](../start-here.md) — self-contained fictional demo with its own source and services; separate from the Foundation workspace.

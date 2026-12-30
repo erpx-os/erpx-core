@@ -83,7 +83,7 @@ Intent gaps and conflicts recorded instead of resolved:
 ## P05-SUPPLY-03 — Shell integration ("Open in ERPX")
 
 - [ ] The same Dioxus UI opens inside the ERPX Shell with company, branch and role independent per window, per `GOAL.md`: a window opened for one holding and role must not leak context into another window or into standalone use.
-- [ ] Deep links from Shell Tiles/Inbox and from retained Next links resolve to the same holding-scoped routes above, including record-pane links; retired Console branding must not appear, consistent with the development cutover recorded in `AGENTS.md`.
+- [ ] Deep links from Shell Tiles/Inbox and from retained Next links resolve to the same holding-scoped routes above, including record-pane links; legacy branding must not appear, consistent with the development cutover recorded in `AGENTS.md`.
 - [ ] Role-allowed start pages: the work-role picker choices in Shell match the standalone picker; a role without supply authority is offered no SUPPLY surface.
 - [ ] Round-trip proof in Shell: open a purchase order, RFQ, stock record and quality record from Shell, perform the current write where the role allows it, and read the result back in both Shell and standalone views of the same holding.
 

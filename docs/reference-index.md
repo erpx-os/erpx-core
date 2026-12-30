@@ -74,7 +74,7 @@ ERPX has15 products,21 active application workspaces and33 modules. Development 
 - [Operations](../ops/README.md), [private production runtime](../ops/macos/README.md), [incident handling](../ops/runbooks/nextjs-incident.md), [recovery](../ops/runbooks/nextjs-recovery.md)
 - [UI components](ux-ui/component-inventory.md), [UI standardization status](ux-ui/ui-standardization.md), [product brand guide](brand/ERPX-brand-guide.md), [runtime brand assets](../public/brand/)
 
-Normal development entry uses [Acme](https://acme.jesadakorn.com/), [Northstar](https://northstar.jesadakorn.com/) or [ERPX Internal](https://erpx-internal.jesadakorn.com/), with central [Account](https://account-dev-erpx.jesadakorn.com/). Former app hosts return generic404; Console retains exact health/ready reads only. The old product-host rollout runbook is superseded for current routing.
+Normal development entry uses [Acme](https://acme.jesadakorn.com/), [Northstar](https://northstar.jesadakorn.com/) or [ERPX Internal](https://erpx-internal.jesadakorn.com/), with central [Account](https://account-dev-erpx.jesadakorn.com/). The old product-host rollout runbook is superseded for current routing.
 
 ## Verification and acceptance
 
