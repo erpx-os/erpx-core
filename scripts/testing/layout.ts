@@ -59,6 +59,12 @@ export function checkRepositoryLayout(root = repositoryRoot): void {
   if (existsSync(resolve(root, "apps"))) {
     const registered = new Map<string, string>(appDefinitions.map(app => [app.directory, app.package] as const));
     for (const entry of readdirSync(resolve(root, "apps"), { withFileTypes: true })) {
+      if (entry.name === ".DS_Store" && entry.isFile()) {
+        let ignored = false;
+        try { execFileSync("git", ["check-ignore", "-q", "--", "apps/.DS_Store"], { cwd: root, stdio: "ignore" }); ignored = true; }
+        catch { ignored = false; }
+        if (ignored) continue;
+      }
       if (!entry.isDirectory()) throw new Error(`UNCATEGORIZED_APP_ROOT:apps/${entry.name}`);
       if (!registered.has(`apps/${entry.name}`)) throw new Error(`UNREGISTERED_APP:apps/${entry.name}`);
     }
