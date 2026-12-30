@@ -36,6 +36,7 @@ RECEIPT_FIELDS = {"changed_paths", "tested_sha", "checks", "risks", "retained_ca
 TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 RESOURCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+MAX_ACTIVE_WORKERS = 64
 
 
 class CoordError(Exception):
@@ -180,6 +181,19 @@ def contains(outer, inner):
     return inner == outer or inner.startswith(outer + "/")
 
 
+def resource_segments(value):
+    return [part for part in re.split(r"[:/]+", fold(value)) if part]
+
+
+def resource_overlaps(first, second):
+    first_parts = resource_segments(first)
+    second_parts = resource_segments(second)
+    if not first_parts or not second_parts:
+        return False
+    shortest, longest = (first_parts, second_parts) if len(first_parts) <= len(second_parts) else (second_parts, first_parts)
+    return longest[:len(shortest)] == shortest
+
+
 def require_text(data, key):
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -229,6 +243,11 @@ def validate_assignment(data, workspace, state_dir):
     reviewer = require_text(data, "independent_reviewer")
     if worker_id == reviewer:
         raise CoordError("REVIEWER_NOT_DISTINCT", "independent_reviewer must differ from worker_id")
+    current_holder = None
+    with contextlib.suppress(CoordError):
+        current_holder = load_lead(state_dir).get("holder")
+    if current_holder and worker_id.casefold() == current_holder.casefold():
+        raise CoordError("LEAD_AS_WORKER", "current lead holder cannot be the worker", {"worker_id": worker_id, "lead_holder": current_holder})
     raw_paths = require_text_list(data, "allowed_write_paths", allow_empty=False)
     paths = [canonical_rel(workspace, state_dir, item, "allowed_write_paths") for item in raw_paths]
     if len(set(paths)) != len(paths):
@@ -621,10 +640,11 @@ def find_conflicts(assignment, records):
             for theirs in record.get("allowed_write_paths", []):
                 if overlaps(mine, theirs):
                     conflicts.append({"task_id": record["task_id"], "kind": "path", "mine": mine, "theirs": theirs})
-        mine_resources = {item.casefold() for item in assignment["resource_leases"]}
+        mine_resources = sorted({item.casefold() for item in assignment["resource_leases"]})
         theirs_resources = {item.casefold(): item for item in record.get("resource_leases", [])}
-        for folded in sorted(mine_resources & set(theirs_resources)):
-            conflicts.append({"task_id": record["task_id"], "kind": "resource", "resource": theirs_resources[folded]})
+        for folded in sorted(theirs_resources):
+            if any(resource_overlaps(mine, folded) for mine in mine_resources):
+                conflicts.append({"task_id": record["task_id"], "kind": "resource", "resource": theirs_resources[folded]})
     conflicts.sort(key=lambda item: (item["task_id"], item["kind"], str(sorted(item.items()))))
     return conflicts
 
@@ -659,6 +679,9 @@ def lead_complete_handoff(state_dir, source, target, token, transfer_tasks, atte
             if record is None or record.get("status") != "active":
                 raise CoordError("TASK_NOT_ACTIVE", f"cannot transfer non-active task: {task_id}")
             transfer_records.append(record)
+        for record in transfer_records:
+            if record["worker_id"].casefold() == target.casefold():
+                raise CoordError("LEAD_AS_WORKER", "handoff target cannot be the worker of a transferred task", {"worker_id": record["worker_id"], "lead_holder": target, "task_id": record["task_id"]})
         active_ids = sorted(record["task_id"] for record in records if record.get("status") == "active")
         pending = [task_id for task_id in active_ids if task_id.casefold() not in transfer_folded]
         if pending:
@@ -701,10 +724,15 @@ def grant_assignment(state_dir, assignment, lead_holder, fencing_token):
             raise CoordError("HANDOFF_IN_PROGRESS", "no new grants while lead handoff is draining")
         if lead["holder"] != lead_holder or lead["fencing_token"] != fencing_token:
             raise CoordError("STALE_LEAD_TOKEN", "lead holder/token do not match current lead")
+        if assignment["worker_id"].casefold() == lead_holder.casefold():
+            raise CoordError("LEAD_AS_WORKER", "current lead holder cannot be the worker", {"worker_id": assignment["worker_id"], "lead_holder": lead_holder})
         records = load_all_assignments(state_dir)
         for record in records:
             if record["task_id"].casefold() == assignment["task_id"].casefold() and record.get("status") == "active":
                 raise CoordError("TASK_ID_ACTIVE", f"task already active: {assignment['task_id']}")
+        active_count = sum(1 for record in records if record.get("status") == "active")
+        if active_count >= MAX_ACTIVE_WORKERS:
+            raise CoordError("WORKER_CAP_EXCEEDED", "active worker cap reached", {"active_workers": active_count, "limit": MAX_ACTIVE_WORKERS})
         conflicts = find_conflicts(assignment, records)
         if conflicts:
             raise CoordError("GRANT_CONFLICT", "assignment overlaps active work", {"conflicts": conflicts})

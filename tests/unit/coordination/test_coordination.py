@@ -763,6 +763,92 @@ class Coordination(unittest.TestCase):
         for _code, payload in losers:
             self.assertEqual(payload["error"]["code"], "GRANT_CONFLICT")
 
+    def test_lead_cannot_be_worker(self):
+        self.acquire_lead()
+        for worker in ["lead-a", "LEAD-A"]:
+            with self.subTest(worker=worker):
+                code, payload = self.grant(assignment(worker_id=worker))
+                self.assertEqual(code, 1, payload)
+                self.assertEqual(payload["error"]["code"], "LEAD_AS_WORKER")
+                with self.assertRaises(MOD.CoordError) as caught:
+                    self.validated(assignment(worker_id=worker))
+                self.assertEqual(caught.exception.code, "LEAD_AS_WORKER")
+        self.grant_ok(assignment(worker_id="worker-a"))
+
+    def test_handoff_target_cannot_be_transferred_worker(self):
+        lead = self.acquire_lead()
+        self.grant_ok(assignment(task_id="T-1"))
+        code, payload = self.run_cli("lead", "begin-handoff", "--from", "lead-a", "--to", "worker-a", "--token", str(lead["fencing_token"]))
+        self.assertEqual(code, 0, payload)
+        code, payload = self.run_cli("lead", "accept-handoff", "--holder", "worker-a", "--verified-sha", SHA)
+        self.assertEqual(code, 0, payload)
+        code, payload = self.run_cli("lead", "complete-handoff", "--from", "lead-a", "--to", "worker-a", "--token", str(lead["fencing_token"]), "--transfer-task", "T-1")
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["error"]["code"], "LEAD_AS_WORKER")
+        code, listed = self.run_cli("list")
+        self.assertEqual(listed["lead"]["state"], "draining")
+        self.assertEqual(listed["lead"]["holder"], "lead-a")
+
+    def test_active_worker_cap_64(self):
+        lead = self.acquire_lead()
+        state = self.state.resolve()
+        self.assertEqual(MOD.MAX_ACTIVE_WORKERS, 64)
+        for index in range(64):
+            item = self.validated(assignment(
+                task_id=f"T-CAP-{index}",
+                worker_id=f"worker-{index}",
+                independent_reviewer=f"reviewer-{index}",
+                allowed_write_paths=[f"modules/finance/server/src/cap-{index}.rs"],
+            ))
+            MOD.grant_assignment(state, item, "lead-a", lead["fencing_token"])
+        sixty_fifth = self.validated(assignment(
+            task_id="T-CAP-64",
+            worker_id="worker-64",
+            independent_reviewer="reviewer-64",
+            allowed_write_paths=["modules/finance/server/src/cap-64.rs"],
+        ))
+        with self.assertRaises(MOD.CoordError) as caught:
+            MOD.grant_assignment(state, sixty_fifth, "lead-a", lead["fencing_token"])
+        self.assertEqual(caught.exception.code, "WORKER_CAP_EXCEEDED")
+        self.assertEqual(caught.exception.details, {"active_workers": 64, "limit": 64})
+        code, payload = self.release("T-CAP-0", allow_no_receipt=True)
+        self.assertEqual(code, 0, payload)
+        MOD.grant_assignment(state, sixty_fifth, "lead-a", lead["fencing_token"])
+
+    def test_resource_namespace_overlaps(self):
+        cases = [
+            ("cargo", "cargo:target", True),
+            ("cargo:target", "cargo", True),
+            ("cargo", "cargo", True),
+            ("CARGO", "cargo:target", True),
+            ("cargo:a", "cargo:b", False),
+            ("cargo:target", "cargo:build", False),
+            ("cargo", "cargo-check", False),
+            ("browser:session-1", "browser:session-10", False),
+            ("postgres:db", "postgres", True),
+            ("postgres:a/b", "postgres:a", True),
+            ("postgres:a/b", "postgres:a/c", False),
+        ]
+        for first, second, expected in cases:
+            with self.subTest(first=first, second=second):
+                self.assertEqual(MOD.resource_overlaps(first, second), expected)
+
+    def test_resource_namespace_conflict_and_disjoint_siblings(self):
+        self.acquire_lead()
+        self.grant_ok(assignment(task_id="T-CARGO", allowed_write_paths=["modules/finance/server/src/a.rs"], resource_leases=["cargo"]))
+        self.grant_ok(assignment(task_id="T-SIB-A", allowed_write_paths=["modules/finance/ui/src/a.rs"], resource_leases=["cargo-check"]))
+        code, payload = self.grant(assignment(task_id="T-SUB", allowed_write_paths=["modules/finance/ui/src/b.rs"], resource_leases=["cargo:target"]))
+        self.assertEqual(code, 1, payload)
+        self.assertEqual(payload["error"]["code"], "GRANT_CONFLICT")
+        self.assertEqual(payload["error"]["conflicts"][0]["kind"], "resource")
+        self.assertEqual(payload["error"]["conflicts"][0]["task_id"], "T-CARGO")
+        self.grant_ok(assignment(task_id="T-SIB-B", allowed_write_paths=["modules/finance/ui/src/c.rs"], resource_leases=["browser:session-2"]))
+        self.grant_ok(assignment(task_id="T-SIB-C", allowed_write_paths=["modules/finance/ui/src/d.rs"], resource_leases=["browser:session-20"]))
+        path = self.write_input("check-ns.json", assignment(task_id="T-CHECK-NS", allowed_write_paths=["products/sales/ui/src/page.rs"], resource_leases=["cargo:target"]))
+        code, payload = self.run_cli("check", "--assignment", str(path))
+        self.assertEqual(code, 1, payload)
+        self.assertTrue(any(item["kind"] == "resource" for item in payload["conflicts"]))
+
 
 if __name__ == "__main__":
     unittest.main()
