@@ -12,11 +12,8 @@
 //! shell that maps outcomes to statuses stays with composition.
 
 use crate::adapters::native_r3_legal_portal::{PortalActor, PortalFuture};
-use crate::adapters::native_r3_legal_portal_enroll::{
-    PortalEnrollmentRecheck, portal_enrollment_recheck,
-};
 use crate::domain::legal_enrollment_continuation::{
-    CONTINUATION_PATH, launch_path, login_url, parse_return,
+    CONTINUATION_PATH, launch_path, login_url, parse_return, portal_continue_target,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -31,6 +28,17 @@ fn unavailable() -> BusinessError {
 
 fn is_unauthenticated(error: &BusinessError) -> bool {
     error.kind == FailureKind::Unauthenticated
+}
+
+/// Recheck port for `legalEnrollmentContinuation`: returns the source
+/// share id when the verified actor still owns the retained share.
+pub trait PortalEnrollmentRecheck: Send + Sync {
+    fn recheck<'a>(
+        &'a self,
+        actor: &'a PortalActor,
+        context_key: &'a str,
+        share_id: &'a str,
+    ) -> PortalFuture<'a, Option<String>>;
 }
 
 /// The verified central account plus the Holding pool key it resolved
@@ -110,7 +118,7 @@ fn pathname_of(path_and_query: &str) -> &str {
 /// launch, handoff. An unauthenticated failure from verification or
 /// the recheck becomes the login redirect (the TS catch covers both);
 /// an expired or revoked share propagates as the retired 404
-/// `LEGAL_SHARE_UNAVAILABLE` from [`portal_enrollment_recheck`].
+/// `LEGAL_SHARE_UNAVAILABLE` when the recheck finds no retained share.
 pub async fn legal_enrollment_continue_request<
     A: ContinuationAuthority + ?Sized,
     H: ContinuationHandoff + ?Sized,
@@ -147,16 +155,18 @@ pub async fn legal_enrollment_continue_request<
     {
         return Err(unavailable());
     }
-    let target = match portal_enrollment_recheck(
-        recheck,
-        &verified.actor,
-        &verified.context_key,
-        &parsed.holding,
-        &parsed.share,
-    )
-    .await
+    let target = match recheck
+        .recheck(&verified.actor, &verified.context_key, &parsed.share)
+        .await
     {
-        Ok(target) => target,
+        Ok(Some(source_id)) => portal_continue_target(&parsed.holding, &source_id),
+        Ok(None) => {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "LEGAL_SHARE_UNAVAILABLE",
+                "This share expired or is unavailable.",
+            ));
+        }
         Err(error) if is_unauthenticated(&error) => {
             return login_redirect(account_origin, &parsed.continuation);
         }

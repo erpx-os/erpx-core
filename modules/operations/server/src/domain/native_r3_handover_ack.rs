@@ -10,19 +10,6 @@
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId};
 use serde::Serialize;
 
-/// Byte-identical to the retired `social_handover_recipients` owner statement
-/// in `notification_statement.rs`: ordered binds are post_id, author_id.
-pub const RECIPIENTS_SQL: &str =
-    "SELECT user_id FROM social_post_participants WHERE post_id=? AND user_id<>?";
-
-/// Byte-identical head of the retired `social_handover_acknowledgements` owner
-/// statement. The caller renders exactly one `?` per closed recipient id; the
-/// ordered binds are post_id, post_version, then the recipient ids.
-pub const ACKNOWLEDGEMENTS_HEAD: &str = concat!(
-    "SELECT user_id FROM social_handover_acknowledgements\n",
-    "    WHERE post_id=? AND post_version=? AND user_id IN ("
-);
-
 /// Company-scoped, published, recipient-visible handover post facts. The
 /// composition source resolves the same audience authority as the retained
 /// Social `readablePost` port before handing these facts to the native read.
@@ -47,21 +34,6 @@ pub struct HandoverAcknowledgementView {
     pub acknowledged: bool,
     pub recipient_count: usize,
     pub acknowledged_count: usize,
-}
-
-/// Render the owner acknowledgement statement for a closed recipient list.
-/// No request value reaches the SQL text: only the count of `?` placeholders.
-pub fn render_acknowledgements_sql(recipient_count: usize) -> String {
-    let mut sql = String::with_capacity(ACKNOWLEDGEMENTS_HEAD.len() + recipient_count * 2 + 1);
-    sql.push_str(ACKNOWLEDGEMENTS_HEAD);
-    for index in 0..recipient_count {
-        if index > 0 {
-            sql.push(',');
-        }
-        sql.push('?');
-    }
-    sql.push(')');
-    sql
 }
 
 fn invalid() -> BusinessError {
@@ -142,21 +114,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn owner_sql_keeps_the_exact_retired_bytes() {
-        assert_eq!(
-            RECIPIENTS_SQL,
-            "SELECT user_id FROM social_post_participants WHERE post_id=? AND user_id<>?"
-        );
-        assert_eq!(
-            render_acknowledgements_sql(2),
-            "SELECT user_id FROM social_handover_acknowledgements\n    WHERE post_id=? AND post_version=? AND user_id IN (?,?)"
-        );
-        assert_eq!(
-            render_acknowledgements_sql(0),
-            "SELECT user_id FROM social_handover_acknowledgements\n    WHERE post_id=? AND post_version=? AND user_id IN ()"
-        );
-    }
 
     #[test]
     fn identities_are_bounded() {

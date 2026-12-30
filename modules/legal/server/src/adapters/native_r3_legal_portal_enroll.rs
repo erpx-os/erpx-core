@@ -612,16 +612,7 @@ pub fn enrollment_continuation_sql(predicate: &str) -> Result<String, BusinessEr
     purchase_sql(ENROLLMENT_CONTINUATION_SQL, predicate)
 }
 
-/// Recheck port for `legalEnrollmentContinuation`: returns the source
-/// share id when the verified actor still owns the retained share.
-pub trait PortalEnrollmentRecheck: Send + Sync {
-    fn recheck<'a>(
-        &'a self,
-        actor: &'a PortalActor,
-        context_key: &'a str,
-        share_id: &'a str,
-    ) -> PortalFuture<'a, Option<String>>;
-}
+pub use crate::application::legal_enrollment_continuation::PortalEnrollmentRecheck;
 
 /// Postgres continuation recheck over the per-Holding pools, dispatched
 /// by the verified context key exactly like the portal reads.

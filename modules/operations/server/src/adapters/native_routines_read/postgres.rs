@@ -5,12 +5,36 @@
 use crate::application::routine_template_read::{
     TemplateListFuture, TemplateRead, TemplateScopeFragment,
 };
-use crate::domain::routine_template_read::{TemplateRow, render_list_sql};
+use crate::domain::routine_template_read::TemplateRow;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::Row;
+
+/// The exact retired projection head (`operationsAliasSelectAll('t',
+/// 'routine_templates', …)`) followed by the canonical visibility rule. The
+/// `{scope}` marker is replaced only by an owner-owned static predicate from
+/// [`crate::application::routine_template_read::TemplateScope`]; no wire value
+/// can ever reach the SQL text. Bind order is company, creator, assignment,
+/// then the composition scope binds.
+pub const TEMPLATE_LIST_SQL: &str =
+    "SELECT t.* FROM routine_templates t WHERE t.company_id=$1 AND (t.published=1 OR t.creator_user_id=$2 OR EXISTS(SELECT 1 FROM assignments a WHERE a.id=$3 AND a.company_id=t.company_id AND a.revoked_at IS NULL AND a.role='holding_owner' AND iam_assignment_active(a.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint))) AND ({scope}) ORDER BY t.updated_at DESC,t.id";
+/// Deterministic 64-bit FNV-1a used by parity tests as a dependency-free
+/// rendered-SQL oracle, mirroring the other native Operations read slices.
+pub fn sql_oracle(sql: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in sql.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+/// Render the owner statement with a trusted static scope predicate. The
+/// predicate is never sourced from a request body or query string.
+pub fn render_list_sql(scope_predicate: &str) -> String {
+    TEMPLATE_LIST_SQL.replace("{scope}", scope_predicate)
+}
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -123,5 +147,23 @@ impl TemplateRead for PgTemplateRead {
                 PgTransactionError::Persistence(_) => unavailable_business(),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rendered_sql_keeps_the_static_scope_and_bind_order() {
+        let sql = render_list_sql("TRUE");
+        assert!(sql.starts_with("SELECT t.* FROM routine_templates t WHERE t.company_id=$1"));
+        assert!(sql.contains("t.creator_user_id=$2"));
+        assert!(sql.contains("a.id=$3"));
+        assert!(sql.contains("AND (TRUE) ORDER BY t.updated_at DESC,t.id"));
+        assert!(!sql.contains('?'));
+        // Oracle pinned from the byte-identical retired projection rendering.
+        assert_eq!(sql_oracle(&sql), 0x7f4f9bc4e6205b44);
+        assert_eq!(sql, render_list_sql("TRUE"));
     }
 }

@@ -8,25 +8,6 @@
 use crate::domain::routine_template_read::MAX_ID_BYTES;
 use erpx_platform_shared_server::public::{BusinessError, RecordId};
 
-/// The retired alias-qualified projection with the canonical detail tail. The
-/// `{scope}` marker accepts only an owner-owned static predicate produced by
-/// [`crate::application::routine_template_read::TemplateScope`]; no request
-/// value can reach the SQL text. Bind order is id, company, then scope binds;
-/// the default visibility scope binds creator as $3 and assignment as $4.
-pub const TEMPLATE_DETAIL_SQL: &str = concat!(
-    "SELECT t.* FROM routine_templates t WHERE t.id=$1 AND t.company_id=$2",
-    " AND ({scope})",
-);
-
-/// Unscoped rendering fixture only. Mounted reads use the visibility scope
-/// port; `TRUE` alone would expose unpublished templates company-wide.
-pub const DEFAULT_SCOPE: &str = "TRUE";
-
-/// Render the owner statement with a trusted static scope predicate.
-pub fn render_detail_sql(scope_predicate: &str) -> String {
-    TEMPLATE_DETAIL_SQL.replace("{scope}", scope_predicate)
-}
-
 fn invalid() -> BusinessError {
     BusinessError::invalid(
         "OPERATIONS_ROUTINE_DETAIL_INVALID",
@@ -65,16 +46,6 @@ mod tests {
         assert!(validate_template_id(&"x".repeat(MAX_ID_BYTES + 1)).is_err());
     }
 
-    #[test]
-    fn rendered_sql_keeps_the_static_scope_and_bind_order() {
-        let sql = render_detail_sql(DEFAULT_SCOPE);
-        assert_eq!(
-            sql,
-            "SELECT t.* FROM routine_templates t WHERE t.id=$1 AND t.company_id=$2 AND (TRUE)"
-        );
-        assert!(!sql.contains('?'));
-        assert_eq!(sql, render_detail_sql(DEFAULT_SCOPE));
-    }
 
     #[test]
     fn payload_shape_matches_the_retired_template_row() {

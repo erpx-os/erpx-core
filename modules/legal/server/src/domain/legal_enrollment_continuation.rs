@@ -9,7 +9,6 @@
 //! No I/O, no SQL and no origin configuration belong in this file: the
 //! account origin and the legal-portal handoff are composition facts.
 
-use crate::adapters::native_r3_legal_portal::domain::legal_enrollment_return_path;
 
 pub const CONTINUATION_PATH: &str = "/legal-portal/continue";
 pub const LOGIN_PATH: &str = "/login";
@@ -17,6 +16,96 @@ pub const LAUNCH_PATH: &str = "/public/launch";
 const MAX_SURFACE_UNITS: usize = 2000;
 const MAX_SAFE_UNITS: usize = 4096;
 const CREDENTIAL_PARAMS: [&str; 5] = ["code", "state", "token", "session_token", "_rsc"];
+
+pub const MAX_RETURN_PATH_CHARS: usize = 2000;
+pub const MAX_RETURN_HOLDING_CHARS: usize = 100;
+pub const MAX_RETURN_SHARE_CHARS: usize = 200;
+
+fn return_token_ok(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `legalEnrollmentReturnPath` (`domain/public-surface-entry.ts`, imported
+/// by the retired enroll route): accepts only the closed
+/// `/legal-portal/continue?holding=..&share=..` return, normalized to
+/// holding-then-share order; every other shape is `None`, never repaired.
+pub fn legal_enrollment_return_path(value: &str) -> Option<String> {
+    if value.is_empty()
+        || value.encode_utf16().count() > MAX_RETURN_PATH_CHARS
+        || !value.starts_with("/legal-portal/continue?")
+        || value
+            .chars()
+            .any(|c| c == '\\' || c.is_whitespace() || (c as u32) < 0x20 || (c as u32) == 0x7f)
+    {
+        return None;
+    }
+    strict_decode(value, false)?;
+    let (before_hash, fragment) = match value.split_once('#') {
+        Some((before, frag)) => (before, frag),
+        None => (value, ""),
+    };
+    if !fragment.is_empty() {
+        return None;
+    }
+    let query = before_hash.strip_prefix("/legal-portal/continue?")?;
+    let mut holding: Option<String> = None;
+    let mut share: Option<String> = None;
+    for pair in query.split('&') {
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = strict_decode(raw_key, true)?;
+        let decoded = strict_decode(raw_value, true)?;
+        match (key.as_str(), &mut holding, &mut share) {
+            ("holding", slot, _) if slot.is_none() => *slot = Some(decoded),
+            ("share", _, slot) if slot.is_none() => *slot = Some(decoded),
+            _ => return None,
+        }
+    }
+    let holding = holding?;
+    let share = share?;
+    if !return_token_ok(&holding, MAX_RETURN_HOLDING_CHARS)
+        || !return_token_ok(&share, MAX_RETURN_SHARE_CHARS)
+    {
+        return None;
+    }
+    Some(format!(
+        "/legal-portal/continue?holding={}&share={}",
+        form_encode(&holding),
+        form_encode(&share)
+    ))
+}
+
+pub fn encode_uri_component(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let plain = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if plain {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// The product-bridge continuation target (`legalEnrollmentContinuation`):
+/// ``/legal-portal/${encodeURIComponent(slug)}?share=${id}`` with the id
+/// form-encoded by `URLSearchParams`. The retired TS built exactly this
+/// string and the wave-4 bridge shape-pins the native reply to it.
+pub fn portal_continue_target(holding_slug: &str, source_id: &str) -> String {
+    format!(
+        "/legal-portal/{}?share={}",
+        encode_uri_component(holding_slug),
+        form_encode(source_id)
+    )
+}
 
 /// The closed continuation return, normalized to holding-then-share
 /// order exactly like `legalEnrollmentReturnPath`.

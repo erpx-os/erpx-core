@@ -101,27 +101,26 @@ pub const RD_ATTACHMENT_PURCHASE_ALLOWED_READ: &str = "attachment-purchase-allow
 pub const RD_ATTACHMENT_PURCHASE_ALLOWED_WRITE: &str = "attachment-purchase-allowed-write";
 pub const RD_POSTING_SETUP_ENTRY: &str = "posting-setup-entry";
 pub const RD_POSTING_SETUP_ENTRY_SCHEDULED: &str = "posting-setup-entry-scheduled";
-pub const RD_METRIC_ORDERS_MONTH: &str = "metric-orders-month";
-pub const RD_METRIC_ORDERS_MONTH_ENFORCED: &str = "metric-orders-month-enforced";
-pub const RD_METRIC_ORDERS_MONTH_SCRAP: &str = "metric-orders-month-scrap";
-pub const RD_METRIC_ORDERS_MONTH_SCRAP_ENFORCED: &str = "metric-orders-month-scrap-enforced";
-pub const RD_METRIC_ORDERS_BRANCH: &str = "metric-orders-branch";
-pub const RD_METRIC_ORDERS_BRANCH_ENFORCED: &str = "metric-orders-branch-enforced";
-pub const RD_METRIC_ORDERS_BRANCH_SCRAP: &str = "metric-orders-branch-scrap";
-pub const RD_METRIC_ORDERS_BRANCH_SCRAP_ENFORCED: &str = "metric-orders-branch-scrap-enforced";
-pub const RD_METRIC_PRODUCTION_COST_MONTH: &str = "metric-production-cost-month";
-pub const RD_METRIC_PRODUCTION_COST_MONTH_ENFORCED: &str = "metric-production-cost-month-enforced";
-pub const RD_METRIC_PRODUCTION_COST_BRANCH: &str = "metric-production-cost-branch";
-pub const RD_METRIC_PRODUCTION_COST_BRANCH_ENFORCED: &str =
-    "metric-production-cost-branch-enforced";
-pub const RD_METRIC_PRODUCTION_COST_PRODUCT: &str = "metric-production-cost-product";
-pub const RD_METRIC_PRODUCTION_COST_PRODUCT_ENFORCED: &str =
-    "metric-production-cost-product-enforced";
-pub const RD_METRIC_PRODUCTION_COST_WAREHOUSE: &str = "metric-production-cost-warehouse";
-pub const RD_METRIC_PRODUCTION_COST_WAREHOUSE_ENFORCED: &str =
-    "metric-production-cost-warehouse-enforced";
-pub const RD_METRIC_PRODUCTION_COST_TOTAL: &str = "metric-production-cost-total";
-pub const RD_METRIC_PRODUCTION_COST_TOTAL_ENFORCED: &str = "metric-production-cost-total-enforced";
+pub use crate::executive_metric::domain::{
+    RD_METRIC_ORDERS_MONTH,
+    RD_METRIC_ORDERS_MONTH_ENFORCED,
+    RD_METRIC_ORDERS_MONTH_SCRAP,
+    RD_METRIC_ORDERS_MONTH_SCRAP_ENFORCED,
+    RD_METRIC_ORDERS_BRANCH,
+    RD_METRIC_ORDERS_BRANCH_ENFORCED,
+    RD_METRIC_ORDERS_BRANCH_SCRAP,
+    RD_METRIC_ORDERS_BRANCH_SCRAP_ENFORCED,
+    RD_METRIC_PRODUCTION_COST_MONTH,
+    RD_METRIC_PRODUCTION_COST_MONTH_ENFORCED,
+    RD_METRIC_PRODUCTION_COST_BRANCH,
+    RD_METRIC_PRODUCTION_COST_BRANCH_ENFORCED,
+    RD_METRIC_PRODUCTION_COST_PRODUCT,
+    RD_METRIC_PRODUCTION_COST_PRODUCT_ENFORCED,
+    RD_METRIC_PRODUCTION_COST_WAREHOUSE,
+    RD_METRIC_PRODUCTION_COST_WAREHOUSE_ENFORCED,
+    RD_METRIC_PRODUCTION_COST_TOTAL,
+    RD_METRIC_PRODUCTION_COST_TOTAL_ENFORCED,
+};
 pub const RD_PACKAGE_OBLIGATIONS_FACTS: &str = "package-obligations-facts";
 pub const RD_ATTACHMENT_ACTOR_CURRENT_BASE: &str = "attachment-actor-current-base";
 pub const RD_ATTACHMENT_ACTOR_CURRENT_AUTHORITY: &str = "attachment-actor-current-authority";

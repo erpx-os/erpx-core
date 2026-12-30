@@ -1,6 +1,5 @@
 pub mod accounting_profile_wave3;
 pub mod bom;
-pub mod executive_metric;
 pub mod lots;
 pub mod manufacturing_work;
 pub mod native_r3_posting_prereq;

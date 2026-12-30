@@ -27,71 +27,7 @@ fn forbidden() -> BusinessError {
     )
 }
 
-/// Field-for-field successor of the retained `readChecks` projection.
-pub fn checks(facts: &AcceptanceFacts) -> Vec<Check> {
-    let branches = facts.branches;
-    let levels = facts.levels;
-    let ceo = facts.ceo;
-    let incomplete = facts.incomplete;
-    vec![
-        Check {
-            id: "company-active".into(),
-            label: "Company identity is active".into(),
-            ready: facts.company.as_ref().is_some_and(|row| row.status == "active"),
-            owner: "Company administrator".into(),
-            detail: facts
-                .company
-                .as_ref()
-                .map(|row| row.display_name.clone())
-                .unwrap_or_else(|| "Company record is unavailable.".into()),
-        },
-        Check {
-            id: "branch-ready".into(),
-            label: "At least one active branch".into(),
-            ready: branches > 0,
-            owner: "Company administrator".into(),
-            detail: if branches > 0 {
-                format!("{branches} active branch(es)")
-            } else {
-                "Create and approve the first branch.".into()
-            },
-        },
-        Check {
-            id: "levels-ready".into(),
-            label: "Six numbered staff levels".into(),
-            ready: levels == 6,
-            owner: "Company HR administrator".into(),
-            detail: if levels == 6 {
-                "Levels 1–6 are installed.".into()
-            } else {
-                "Install all six numbered levels.".into()
-            },
-        },
-        Check {
-            id: "ceo-ready".into(),
-            label: "Active CEO position".into(),
-            ready: ceo == 1,
-            owner: "People administrator".into(),
-            detail: if ceo == 1 {
-                "One active CEO position is configured.".into()
-            } else {
-                "Create exactly one active CEO position.".into()
-            },
-        },
-        Check {
-            id: "staff-ready".into(),
-            label: "Active staff have an organization placement".into(),
-            ready: incomplete == 0,
-            owner: "People manager".into(),
-            detail: if incomplete == 0 {
-                "All active staff have a level and position.".into()
-            } else {
-                format!("{incomplete} active staff record(s) need a level or position.")
-            },
-        },
-    ]
-}
-
+pub use crate::domain::acceptance::checks;
 /// Validate once at the application boundary, then execute the owner read and
 /// derive the complete response. A failed or malformed native read propagates
 /// as-is; there is no TypeScript fallback and no partial overlay.

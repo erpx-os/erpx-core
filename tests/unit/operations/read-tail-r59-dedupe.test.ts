@@ -40,8 +40,8 @@ describe('operations read-tail r59 alias-qualified select-all head retirement', 
     expect(binds(retired.list)).toBe(3);
     expect(binds(retired.get)).toBe(2);
     const [listRs, detailRs] = await Promise.all([
-      readFile(new URL('../../../modules/operations/server/src/domain/routine_template_read.rs', import.meta.url), 'utf8'),
-      readFile(new URL('../../../modules/operations/server/src/domain/routine_template_detail_read.rs', import.meta.url), 'utf8'),
+      readFile(new URL('../../../modules/operations/server/src/adapters/native_routines_read/postgres.rs', import.meta.url), 'utf8'),
+      readFile(new URL('../../../modules/operations/server/src/adapters/native_routines_detail_read/postgres.rs', import.meta.url), 'utf8'),
     ]);
     expect(listRs).toContain('SELECT t.* FROM routine_templates t WHERE t.company_id=$1');
     expect(detailRs).toContain('SELECT t.* FROM routine_templates t WHERE t.id=$1 AND t.company_id=$2');

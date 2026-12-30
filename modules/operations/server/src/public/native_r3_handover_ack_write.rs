@@ -9,8 +9,10 @@ pub use crate::adapters::native_r3_handover_ack_write::{
 pub use crate::application::native_r3_handover_ack_write::{
     AckCommit, AckCommandLedger, AckReceipt, AckRequest, AckWriteHandler, AckWriteStore,
 };
+pub use crate::adapters::native_r3_handover_ack_write::{
+    ACK_INSERT_SQL, RECEIPT_SQL, RECIPIENT_GUARD_SQL,
+};
 pub use crate::domain::native_r3_handover_ack_write::{
-    ACK_INSERT_SQL, ACK_OPERATION, RECEIPT_SQL, RECIPIENT_GUARD_SQL, invalid_key,
-    invalid_version, origin_forbidden, parse_version, recipient_required,
-    source_changed, validate_key,
+    ACK_OPERATION, invalid_key, invalid_version, origin_forbidden, parse_version,
+    recipient_required, source_changed, validate_key,
 };

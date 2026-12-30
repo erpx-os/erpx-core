@@ -1,7 +1,4 @@
-use crate::domain::executive_metric::{
-    DAY_MS, MetricId, exec_kind, read_plan_invalid, source_args,
-};
-use crate::public::ReadScope;
+use crate::executive_metric::domain::{DAY_MS, MetricId, exec_kind, read_plan_invalid, source_args};
 use erpx_platform_shared_server::public::BusinessError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,10 +18,23 @@ pub struct MetricFilters<'a> {
     pub to_ms: i64,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MetricScope<'a> {
+    pub company_id: Option<&'a str>,
+    pub branch_id: Option<&'a str>,
+    pub department_id: Option<&'a str>,
+    pub assignment_id: Option<&'a str>,
+    pub user_id: Option<&'a str>,
+    pub role: Option<&'a str>,
+    pub currency: Option<&'a str>,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct MetricPlan<'a> {
     pub kind: &'static str,
-    pub scope: ReadScope<'a>,
+    pub scope: MetricScope<'a>,
     pub values: Vec<Option<String>>,
 }
 
@@ -40,7 +50,7 @@ pub fn exec_plan<'a>(
         .to_ms
         .checked_add(DAY_MS)
         .ok_or_else(read_plan_invalid)?;
-    let mut scope = ReadScope {
+    let mut scope = MetricScope {
         company_id: Some(actor.company_id),
         branch_id: actor.branch_id,
         from_ms: Some(filters.from_ms),

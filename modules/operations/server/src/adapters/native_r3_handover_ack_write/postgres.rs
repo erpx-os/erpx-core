@@ -5,11 +5,19 @@
 
 use crate::application::native_r3_handover_ack::AckFuture;
 use crate::application::native_r3_handover_ack_write::{AckReceipt, AckWriteStore};
-use crate::domain::native_r3_handover_ack_write::{
-    ACK_INSERT_SQL, RECEIPT_SQL, RECIPIENT_GUARD_SQL,
-};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+
+/// Retired `guard7` assertion body. Ordered binds: post_id, user_id,
+/// post_id, user_id, post_version.
+pub const RECIPIENT_GUARD_SQL: &str =
+    "EXISTS(SELECT 1 FROM social_post_participants WHERE post_id=? AND user_id=?) AND NOT EXISTS(SELECT 1 FROM social_handover_acknowledgements WHERE post_id=? AND user_id=? AND post_version=?)";
+/// Retired `handover_ack_insert` owner write, rendered for sqlx `$n` binds.
+pub const ACK_INSERT_SQL: &str =
+    "INSERT INTO social_handover_acknowledgements(post_id,user_id,post_version,acknowledged_at,command_id) VALUES($1,$2,$3,$4,$5)";
+/// Retired `wf_native_command_receipt_replay` statement.
+pub const RECEIPT_SQL: &str =
+    "SELECT operation,result_json FROM command_receipts WHERE command_id=?";
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -132,5 +140,17 @@ mod tests {
             "EXISTS(SELECT 1 FROM social_post_participants WHERE post_id=$1 AND user_id=$2) AND NOT EXISTS(SELECT 1 FROM social_handover_acknowledgements WHERE post_id=$3 AND user_id=$4 AND post_version=$5)"
         );
         assert_eq!(render_placeholders(ACK_INSERT_SQL), ACK_INSERT_SQL);
+    }
+    #[test]
+    fn owner_sql_matches_the_retired_statements() {
+        assert_eq!(
+            RECIPIENT_GUARD_SQL,
+            "EXISTS(SELECT 1 FROM social_post_participants WHERE post_id=? AND user_id=?) AND NOT EXISTS(SELECT 1 FROM social_handover_acknowledgements WHERE post_id=? AND user_id=? AND post_version=?)"
+        );
+        assert!(ACK_INSERT_SQL.contains("VALUES($1,$2,$3,$4,$5)"));
+        assert_eq!(
+            RECEIPT_SQL,
+            "SELECT operation,result_json FROM command_receipts WHERE command_id=?"
+        );
     }
 }

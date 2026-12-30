@@ -1,14 +1,26 @@
-use crate::public::native_command::{
-    RD_METRIC_ORDERS_BRANCH, RD_METRIC_ORDERS_BRANCH_ENFORCED, RD_METRIC_ORDERS_BRANCH_SCRAP,
-    RD_METRIC_ORDERS_BRANCH_SCRAP_ENFORCED, RD_METRIC_ORDERS_MONTH, RD_METRIC_ORDERS_MONTH_ENFORCED,
-    RD_METRIC_ORDERS_MONTH_SCRAP, RD_METRIC_ORDERS_MONTH_SCRAP_ENFORCED,
-    RD_METRIC_PRODUCTION_COST_BRANCH, RD_METRIC_PRODUCTION_COST_BRANCH_ENFORCED,
-    RD_METRIC_PRODUCTION_COST_MONTH, RD_METRIC_PRODUCTION_COST_MONTH_ENFORCED,
-    RD_METRIC_PRODUCTION_COST_PRODUCT, RD_METRIC_PRODUCTION_COST_PRODUCT_ENFORCED,
-    RD_METRIC_PRODUCTION_COST_TOTAL, RD_METRIC_PRODUCTION_COST_TOTAL_ENFORCED,
-    RD_METRIC_PRODUCTION_COST_WAREHOUSE, RD_METRIC_PRODUCTION_COST_WAREHOUSE_ENFORCED,
-};
 use erpx_platform_shared_server::public::BusinessError;
+
+pub const RD_METRIC_ORDERS_MONTH: &str = "metric-orders-month";
+pub const RD_METRIC_ORDERS_MONTH_ENFORCED: &str = "metric-orders-month-enforced";
+pub const RD_METRIC_ORDERS_MONTH_SCRAP: &str = "metric-orders-month-scrap";
+pub const RD_METRIC_ORDERS_MONTH_SCRAP_ENFORCED: &str = "metric-orders-month-scrap-enforced";
+pub const RD_METRIC_ORDERS_BRANCH: &str = "metric-orders-branch";
+pub const RD_METRIC_ORDERS_BRANCH_ENFORCED: &str = "metric-orders-branch-enforced";
+pub const RD_METRIC_ORDERS_BRANCH_SCRAP: &str = "metric-orders-branch-scrap";
+pub const RD_METRIC_ORDERS_BRANCH_SCRAP_ENFORCED: &str = "metric-orders-branch-scrap-enforced";
+pub const RD_METRIC_PRODUCTION_COST_MONTH: &str = "metric-production-cost-month";
+pub const RD_METRIC_PRODUCTION_COST_MONTH_ENFORCED: &str = "metric-production-cost-month-enforced";
+pub const RD_METRIC_PRODUCTION_COST_BRANCH: &str = "metric-production-cost-branch";
+pub const RD_METRIC_PRODUCTION_COST_BRANCH_ENFORCED: &str =
+    "metric-production-cost-branch-enforced";
+pub const RD_METRIC_PRODUCTION_COST_PRODUCT: &str = "metric-production-cost-product";
+pub const RD_METRIC_PRODUCTION_COST_PRODUCT_ENFORCED: &str =
+    "metric-production-cost-product-enforced";
+pub const RD_METRIC_PRODUCTION_COST_WAREHOUSE: &str = "metric-production-cost-warehouse";
+pub const RD_METRIC_PRODUCTION_COST_WAREHOUSE_ENFORCED: &str =
+    "metric-production-cost-warehouse-enforced";
+pub const RD_METRIC_PRODUCTION_COST_TOTAL: &str = "metric-production-cost-total";
+pub const RD_METRIC_PRODUCTION_COST_TOTAL_ENFORCED: &str = "metric-production-cost-total-enforced";
 
 pub const DAY_MS: i64 = 86_400_000;
 
@@ -93,7 +105,10 @@ pub fn source_definition(id: &str) -> MetricDefinition {
 }
 
 pub fn read_plan_invalid() -> BusinessError {
-    crate::public::native_command::invalid()
+    BusinessError::invalid(
+        "MANUFACTURING_READ_PLAN_INVALID",
+        "Review the Manufacturing owner read plan.",
+    )
 }
 
 pub fn history_granted(enforced: bool, module_access: bool, purchased_history: bool) -> bool {
@@ -254,6 +269,12 @@ mod tests {
         );
         assert!(source_args(false, Some("d1"), "a1", "u1", "operator").is_empty());
         assert_eq!(read_plan_invalid().code, "MANUFACTURING_READ_PLAN_INVALID");
-        assert_eq!(read_plan_invalid(), crate::public::native_command::invalid());
+        assert_eq!(
+            read_plan_invalid(),
+            BusinessError::invalid(
+                "MANUFACTURING_READ_PLAN_INVALID",
+                "Review the Manufacturing owner read plan.",
+            )
+        );
     }
 }

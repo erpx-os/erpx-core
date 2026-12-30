@@ -151,10 +151,6 @@ impl<'c> PgMemberProfileCommand<'c> {
 impl MemberProfileCommandRepository for PgMemberProfileCommand<'_> {
     type Error = Error;
 
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        Some(&mut *self.connection)
-    }
-
     fn lock_command<'a>(
         &'a mut self,
         key: &'a str,

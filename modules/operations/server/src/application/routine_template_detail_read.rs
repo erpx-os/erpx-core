@@ -99,7 +99,7 @@ impl TemplateDetailHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::routine_template_detail_read::render_detail_sql;
+    use crate::adapters::native_routines_detail_read::render_detail_sql;
     use crate::application::routine_template_read::{TemplateScope, TemplateScopeFragment};
 
     #[derive(Clone)]

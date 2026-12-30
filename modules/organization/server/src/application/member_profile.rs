@@ -16,7 +16,6 @@ use erpx_platform_shared_server::public::{
 };
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -57,12 +56,9 @@ pub struct MemberProfileWrite<'a> {
     pub now: i64,
 }
 
-/// Owner repository port. Composition supplies the Postgres adapter; a local
-/// fake may return `None` for the transaction handle.
+/// Owner repository port. Composition supplies the Postgres adapter.
 pub trait MemberProfileCommandRepository: Send {
     type Error: From<BusinessError> + Send;
-
-    fn connection(&mut self) -> Option<&mut PgConnection>;
 
     fn lock_command<'a>(
         &'a mut self,

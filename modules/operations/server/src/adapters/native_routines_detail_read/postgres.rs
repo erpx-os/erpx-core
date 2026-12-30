@@ -4,13 +4,27 @@
 
 use crate::application::routine_template_detail_read::{TemplateDetailFuture, TemplateDetailRead};
 use crate::application::routine_template_read::TemplateScopeFragment;
-use crate::domain::routine_template_detail_read::render_detail_sql;
 use crate::domain::routine_template_read::TemplateRow;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{PgConnection, Row};
+
+/// The retired alias-qualified projection with the canonical detail tail. The
+/// `{scope}` marker accepts only an owner-owned static predicate produced by
+/// [`crate::application::routine_template_read::TemplateScope`]; no request
+/// value can reach the SQL text. Bind order is id, company, then scope binds;
+/// the default visibility scope binds creator as $3 and assignment as $4.
+pub const TEMPLATE_DETAIL_SQL: &str =
+    "SELECT t.* FROM routine_templates t WHERE t.id=$1 AND t.company_id=$2 AND ({scope})";
+/// Unscoped rendering fixture only. Mounted reads use the visibility scope
+/// port; `TRUE` alone would expose unpublished templates company-wide.
+pub const DEFAULT_SCOPE: &str = "TRUE";
+/// Render the owner statement with a trusted static scope predicate.
+pub fn render_detail_sql(scope_predicate: &str) -> String {
+    TEMPLATE_DETAIL_SQL.replace("{scope}", scope_predicate)
+}
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -168,4 +182,20 @@ fn template_missing() -> BusinessError {
         "TEMPLATE_NOT_FOUND",
         "Routine template not found.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rendered_sql_keeps_the_static_scope_and_bind_order() {
+        let sql = render_detail_sql(DEFAULT_SCOPE);
+        assert_eq!(
+            sql,
+            "SELECT t.* FROM routine_templates t WHERE t.id=$1 AND t.company_id=$2 AND (TRUE)"
+        );
+        assert!(!sql.contains('?'));
+        assert_eq!(sql, render_detail_sql(DEFAULT_SCOPE));
+    }
 }

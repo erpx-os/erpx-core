@@ -10,9 +10,7 @@
 use crate::application::native_r3_handover_ack::{
     AckFuture, HandoverAckRead, HandoverPostSource,
 };
-use crate::domain::native_r3_handover_ack::{
-    RECIPIENTS_SQL, HandoverPostFacts, render_acknowledgements_sql,
-};
+use crate::domain::native_r3_handover_ack::HandoverPostFacts;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::Row;
@@ -27,6 +25,30 @@ pub const POST_SQL: &str = concat!(
     "AND EXISTS(SELECT 1 FROM social_post_participants sp ",
     "WHERE sp.post_id=p.id AND sp.user_id=$3)"
 );
+
+/// Byte-identical to the retired `social_handover_recipients` owner statement
+/// in `notification_statement.rs`: ordered binds are post_id, author_id.
+pub const RECIPIENTS_SQL: &str =
+    "SELECT user_id FROM social_post_participants WHERE post_id=? AND user_id<>?";
+/// Byte-identical head of the retired `social_handover_acknowledgements` owner
+/// statement. The caller renders exactly one `?` per closed recipient id; the
+/// ordered binds are post_id, post_version, then the recipient ids.
+pub const ACKNOWLEDGEMENTS_HEAD: &str =
+    "SELECT user_id FROM social_handover_acknowledgements\n    WHERE post_id=? AND post_version=? AND user_id IN (";
+/// Render the owner acknowledgement statement for a closed recipient list.
+/// No request value reaches the SQL text: only the count of `?` placeholders.
+pub fn render_acknowledgements_sql(recipient_count: usize) -> String {
+    let mut sql = String::with_capacity(ACKNOWLEDGEMENTS_HEAD.len() + recipient_count * 2 + 1);
+    sql.push_str(ACKNOWLEDGEMENTS_HEAD);
+    for index in 0..recipient_count {
+        if index > 0 {
+            sql.push(',');
+        }
+        sql.push('?');
+    }
+    sql.push(')');
+    sql
+}
 
 fn unavailable() -> BusinessError {
     BusinessError::new(
@@ -152,7 +174,6 @@ impl HandoverAckRead for PgHandoverAckSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::native_r3_handover_ack::ACKNOWLEDGEMENTS_HEAD;
 
     #[test]
     fn postgres_rendering_keeps_owner_bytes_and_bind_order() {
@@ -164,5 +185,20 @@ mod tests {
         assert!(ACKNOWLEDGEMENTS_HEAD.contains("post_version=?"));
         assert!(POST_SQL.contains("p.company_id=$2"));
         assert!(POST_SQL.contains("sp.user_id=$3"));
+    }
+    #[test]
+    fn owner_sql_keeps_the_exact_retired_bytes() {
+        assert_eq!(
+            RECIPIENTS_SQL,
+            "SELECT user_id FROM social_post_participants WHERE post_id=? AND user_id<>?"
+        );
+        assert_eq!(
+            render_acknowledgements_sql(2),
+            "SELECT user_id FROM social_handover_acknowledgements\n    WHERE post_id=? AND post_version=? AND user_id IN (?,?)"
+        );
+        assert_eq!(
+            render_acknowledgements_sql(0),
+            "SELECT user_id FROM social_handover_acknowledgements\n    WHERE post_id=? AND post_version=? AND user_id IN ()"
+        );
     }
 }

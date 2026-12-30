@@ -85,7 +85,7 @@ describe('operations r10 owner-local exception candidate native cut', () => {
   });
 
   it('pins the retained routine head in the Rust owner', async () => {
-    const rust = await readFile(new URL('../../../modules/operations/server/src/domain/routine_template_read.rs', import.meta.url), 'utf8');
+    const rust = await readFile(new URL('../../../modules/operations/server/src/adapters/native_routines_read/postgres.rs', import.meta.url), 'utf8');
     expect(rust).toContain('SELECT t.* FROM routine_templates t WHERE t.company_id=$1');
     await expect(read('operations-alias-select-all.ts')).rejects.toThrow();
   });
