@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-28T21:21:22.888Z",
-  "generatedDate": "2026-12-29",
-  "sourceFingerprint": "cf033ea7d91abe0d05410f54edd7b38a4681e9b6eeebaca281da64a1ece96e03",
-  "pageRouteCount": 663,
+  "generatedAt": "2026-12-30T15:18:14.138Z",
+  "generatedDate": "2026-12-30",
+  "sourceFingerprint": "662cf95b27e2fcde7b5cd50e739186588a54c623bc7c9036ccc45c67d9ac5d81",
+  "pageRouteCount": 648,
   "workspaceScopePatterns": [
     "holding",
     "branch",
@@ -1294,24 +1294,6 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/accounting/book-adjustments/page.tsx",
-      "template": "/holdings/[holdingSlug]/finance/accounting/book-adjustments",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "finance_approver",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/accounting/close/[id]/[recordSection]/page.tsx",
       "template": "/holdings/[holdingSlug]/finance/accounting/close/[id]/[recordSection]",
       "area": "Holding workspace",
@@ -1463,24 +1445,6 @@
     {
       "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/accounting/hotels/page.tsx",
       "template": "/holdings/[holdingSlug]/finance/accounting/hotels",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "finance_approver",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/accounting/instruments/page.tsx",
-      "template": "/holdings/[holdingSlug]/finance/accounting/instruments",
       "area": "Holding workspace",
       "signedOut": "login-or-explicit-denial",
       "primaryActor": "finance_approver",
@@ -3006,24 +2970,6 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/cash/collections/page.tsx",
-      "template": "/holdings/[holdingSlug]/finance/cash/collections",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "finance_approver",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/cash/page.tsx",
       "template": "/holdings/[holdingSlug]/finance/cash",
       "area": "Holding workspace",
@@ -3449,24 +3395,6 @@
     {
       "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/documents/contracts/page.tsx",
       "template": "/holdings/[holdingSlug]/finance/documents/contracts",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "finance_approver",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/documents/due-drafts/page.tsx",
-      "template": "/holdings/[holdingSlug]/finance/documents/due-drafts",
       "area": "Holding workspace",
       "signedOut": "login-or-explicit-denial",
       "primaryActor": "finance_approver",
@@ -4686,24 +4614,6 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/knowledge/help/page.tsx",
-      "template": "/holdings/[holdingSlug]/knowledge/help",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/launcher/src/app/holdings/[holdingSlug]/knowledge/page.tsx",
       "template": "/holdings/[holdingSlug]/knowledge",
       "area": "Holding workspace",
@@ -5742,45 +5652,6 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/clearance/[id]/[recordSection]/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/clearance/[id]/[recordSection]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id",
-        "recordSection"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/clearance/[id]/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/clearance/[id]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/clearance/page.tsx",
       "template": "/holdings/[holdingSlug]/people-organization/people/clearance",
       "area": "Holding workspace",
@@ -6566,24 +6437,6 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/hire-handoffs/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/hire-handoffs",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/hr-settings/calendars/page.tsx",
       "template": "/holdings/[holdingSlug]/people-organization/people/hr-settings/calendars",
       "area": "Holding workspace",
@@ -6855,42 +6708,6 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payroll/dashboard/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/payroll/dashboard",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payroll/history/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/payroll/history",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payroll/page.tsx",
       "template": "/holdings/[holdingSlug]/people-organization/people/payroll",
       "area": "Holding workspace",
@@ -6966,45 +6783,6 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payroll/runs/[id]/[recordSection]/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/payroll/runs/[id]/[recordSection]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id",
-        "recordSection"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payroll/runs/[id]/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/payroll/runs/[id]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payroll/runs/page.tsx",
       "template": "/holdings/[holdingSlug]/people-organization/people/payroll/runs",
       "area": "Holding workspace",
@@ -7043,63 +6821,6 @@
     {
       "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payroll/settings/posting/page.tsx",
       "template": "/holdings/[holdingSlug]/people-organization/people/payroll/settings/posting",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payslips/[id]/[recordSection]/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/payslips/[id]/[recordSection]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id",
-        "recordSection"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payslips/[id]/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/payslips/[id]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "people_manager",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/people/src/app/holdings/[holdingSlug]/people-organization/people/payslips/page.tsx",
-      "template": "/holdings/[holdingSlug]/people-organization/people/payslips",
       "area": "Holding workspace",
       "signedOut": "login-or-explicit-denial",
       "primaryActor": "people_manager",

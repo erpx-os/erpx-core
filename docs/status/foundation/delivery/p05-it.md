@@ -254,9 +254,9 @@ Bounded quoted evidence only for J05 explorer sections (`policies`/`directory`/`
 
 Exact executed evidence quoted for this grant:
 
-- `cargo test --locked -p erpx-it-product-ui` ([products/it/ui](/Users/fluke/Desktop/Work/erpx/products/it/ui)): 186 + 46 + 174 + 0 doc-tests = **406 passed, 0 failed**, exit 0.
-- `cargo test --locked -p erpx-identity-access-server --test position_gpo` ([rust-position-gpo.test.rs](/Users/fluke/Desktop/Work/erpx/tests/unit/identity_access/rust-position-gpo.test.rs)): **14 passed, 0 failed**, exit 0.
-- `cargo test --locked -p erpx-identity-access-server --test position_gpo_postgres` ([rust-position-gpo-postgres.test.rs](/Users/fluke/Desktop/Work/erpx/tests/integration/identity_access/rust-position-gpo-postgres.test.rs)): **12 passed, 0 failed in 13.05s**, exit 0 — Postgres path genuinely ran against the leased harness (quoted pre-land run; the 12 comprise 10 `#[tokio::test]` in-file plus 2 `#[test]` in the included `tests/support/rust-postgres.rs` fixture).
+- `cargo test --locked -p erpx-it-product-ui` ([products/it/ui](../../../../products/it/ui)): 186 + 46 + 174 + 0 doc-tests = **406 passed, 0 failed**, exit 0.
+- `cargo test --locked -p erpx-identity-access-server --test position_gpo` ([rust-position-gpo.test.rs](../../../../tests/unit/identity_access/rust-position-gpo.test.rs)): **14 passed, 0 failed**, exit 0.
+- `cargo test --locked -p erpx-identity-access-server --test position_gpo_postgres` ([rust-position-gpo-postgres.test.rs](../../../../tests/integration/identity_access/rust-position-gpo-postgres.test.rs)): **12 passed, 0 failed in 13.05s**, exit 0 — Postgres path genuinely ran against the leased harness (quoted pre-land run; the 12 comprise 10 `#[tokio::test]` in-file plus 2 `#[test]` in the included `tests/support/rust-postgres.rs` fixture).
 
 Cargo total: **432 passed, 0 failed, 0 ignored**; no `FAILED`/`failures:`/`error:` lines in output. Separately, `organization.position-gpo.integration` **8/8** via the project runner with disposable setup; that leg uses mocked fetch and does not establish browser behaviour.
 

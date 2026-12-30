@@ -43,6 +43,26 @@
       "paths": [
         "tests/unit/legal/legal-release-route.test.ts"
       ]
+    },
+    {
+      "document": "docs/status/foundation/delivery/p06-gaps-evidence.md",
+      "commit": "6777bc0fd500ca4a67e1f903b378ca71992503be",
+      "paths": [
+        "modules/workflow/server/src/adapters/branch_offline_postgres.rs",
+        "modules/workflow/server/src/adapters/branch_offline_simulation.rs",
+        "modules/workflow/server/src/application/branch_offline.rs",
+        "modules/workflow/server/src/domain/branch_offline.rs"
+      ]
+    },
+    {
+      "document": "docs/status/foundation/delivery/p06-off-evidence.md",
+      "commit": "6777bc0fd500ca4a67e1f903b378ca71992503be",
+      "paths": [
+        "modules/workflow/server/src/adapters/branch_offline_postgres.rs",
+        "modules/workflow/server/src/adapters/branch_offline_simulation.rs",
+        "modules/workflow/server/src/application/branch_offline.rs",
+        "modules/workflow/server/src/domain/branch_offline.rs"
+      ]
     }
   ]
 }
