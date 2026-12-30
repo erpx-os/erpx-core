@@ -9,9 +9,10 @@
 use super::BillingFuture;
 use super::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
 use crate::domain::actor::BillingActor;
+pub use crate::plans::revise::{LatestPlanRevision, execute_revise_plan};
 use crate::domain::admin_command::{
-    AssignTarget, RevisePlan, plan_version_conflict, target_assignment_exists,
-    target_backdate_forbidden, target_price_missing, target_rollout_not_ready,
+    AssignTarget, target_assignment_exists, target_backdate_forbidden, target_price_missing,
+    target_rollout_not_ready,
 };
 use crate::domain::command::{
     CommandReceipt, account_required, holding_not_found, idempotency_conflict, js_trim,
@@ -21,12 +22,6 @@ use crate::domain::command::{
 use crate::domain::forecast_read::billing_month;
 use crate::domain::target_pricing::month_bounds;
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
-
-#[derive(Clone, Debug)]
-pub struct LatestPlanRevision {
-    pub revision: i64,
-    pub name: String,
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct PriceAssign<'a> {
@@ -120,7 +115,7 @@ pub trait BillingAdminCommandRepository: Send {
 
 /// Shared prelude: digest, locks, receipt replay, holding/account CAS.
 /// Returns `Ok(Some(receipt))` on replay, `Ok(None)` to proceed.
-async fn prelude<R: BillingAdminCommandRepository>(
+pub(crate) async fn prelude<R: BillingAdminCommandRepository>(
     repository: &mut R,
     key: &str,
     identity: &str,
@@ -161,19 +156,19 @@ async fn prelude<R: BillingAdminCommandRepository>(
     Ok(None)
 }
 
-struct FinishFacts<'a> {
-    actor: &'a BillingActor,
-    target: &'a HoldingId,
-    key: &'a str,
-    expected_version: i64,
-    action: &'a str,
-    reason: &'a str,
-    details: &'a str,
-    request_hash: &'a str,
-    now: TimestampMillis,
+pub(crate) struct FinishFacts<'a> {
+    pub(crate) actor: &'a BillingActor,
+    pub(crate) target: &'a HoldingId,
+    pub(crate) key: &'a str,
+    pub(crate) expected_version: i64,
+    pub(crate) action: &'a str,
+    pub(crate) reason: &'a str,
+    pub(crate) details: &'a str,
+    pub(crate) request_hash: &'a str,
+    pub(crate) now: TimestampMillis,
 }
 
-async fn finish<R: BillingAdminCommandRepository>(
+pub(crate) async fn finish<R: BillingAdminCommandRepository>(
     repository: &mut R,
     facts: FinishFacts<'_>,
 ) -> Result<CommandReceipt, R::Error> {
@@ -230,67 +225,6 @@ async fn finish<R: BillingAdminCommandRepository>(
         digest: receipt.digest,
         result_json: receipt.result_json,
     })
-}
-
-pub async fn execute_revise_plan<R: BillingAdminCommandRepository>(
-    actor: &BillingActor,
-    target: &HoldingId,
-    command: &RevisePlan,
-    repository: &mut R,
-    now: TimestampMillis,
-) -> Result<CommandReceipt, R::Error> {
-    actor.require_cost_command(target, now)?;
-    let validated = command.validate()?;
-    let mut request_hash = String::new();
-    if let Some(receipt) = prelude(
-        repository,
-        command.key.as_str(),
-        &command.identity(actor, target),
-        target,
-        command.expected_version,
-        &mut request_hash,
-    )
-    .await?
-    {
-        return Ok(receipt);
-    }
-    repository.lock_plan_revision().await?;
-    let old = repository
-        .latest_plan_revision(&validated.plan_id)
-        .await?
-        .ok_or_else(plan_version_conflict)?;
-    if old.revision != validated.plan_revision {
-        return Err(plan_version_conflict().into());
-    }
-    let effective_month = billing_month(month_bounds(&billing_month(now.get())?)?.1)?;
-    if !repository
-        .insert_plan_revision(
-            &validated.plan_id,
-            old.revision + 1,
-            &old.name,
-            validated.support_satang,
-            &effective_month,
-            now,
-        )
-        .await?
-    {
-        return Err(plan_version_conflict().into());
-    }
-    finish(
-        repository,
-        FinishFacts {
-            actor,
-            target,
-            key: command.key.as_str(),
-            expected_version: command.expected_version,
-            action: "revise-plan",
-            reason: js_trim(&command.reason),
-            details: &command.details(),
-            request_hash: &request_hash,
-            now,
-        },
-    )
-    .await
 }
 
 pub async fn execute_assign_target<R: BillingAdminCommandRepository>(

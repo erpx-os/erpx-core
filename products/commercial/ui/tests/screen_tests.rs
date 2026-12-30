@@ -1,4 +1,6 @@
-use erpx_commercial_product_ui::port::{CatalogError, CatalogPlan, ReviseInput, revise_key};
+use erpx_commercial_product_ui::port::{
+    CatalogError, CatalogPlan, ReviseInput, parse_workspace, revise_key,
+};
 use erpx_commercial_product_ui::screens::{
     ReviseIntent, ReviseView, amount_satang, plan_row, revise_view,
 };
@@ -118,7 +120,7 @@ fn plan_row_names_revision_price_and_effective_month() {
 #[test]
 fn screen_and_port_use_native_revise_route() {
     let catalog = include_str!("../src/pages/catalog.rs");
-    let plan_revision = include_str!("../src/pages/plan_revision.rs");
+    let plan_revision = include_str!("../src/plans/revise.rs");
     let facade = include_str!("../src/port.rs");
     let http = include_str!("../src/port/http.rs");
     let model = include_str!("../src/port/model.rs");
@@ -133,7 +135,8 @@ fn screen_and_port_use_native_revise_route() {
     assert!(http.contains("/api/v1/holdings/{}/billing{}"));
     assert!(http.contains("/plans/revise"));
     assert!(http.contains("idempotency-key"));
-    assert!(model.contains("supportSatang"));
+    assert!(plan_revision.contains("supportSatang"));
+    assert!(model.contains("pub fn parse_workspace"));
 }
 
 #[test]
@@ -219,4 +222,49 @@ fn catalog_port_facade_keeps_original_methods_and_object_safety() {
     let _facade_revise = split.revise_plan(&input, "key");
     let split_port: Arc<dyn CatalogPort> = Arc::new(Split);
     let _split_port_workspace = split_port.workspace();
+}
+
+#[test]
+fn parse_workspace_grants_manage_only_to_platform_admin_context() {
+    let template = r#"{"data":{"sandbox":true,"account":{"version":3},"plans":[]},"context":CTX}"#;
+    for (context, want) in [
+        (r#"{"platform":true,"role":"platform_admin"}"#, true),
+        (r#"{"platform":false,"role":"platform_admin"}"#, false),
+        (r#"{"platform":true,"role":"operator"}"#, false),
+        (r#"{"role":"platform_admin"}"#, false),
+        (r#"{"platform":true}"#, false),
+    ] {
+        let workspace = parse_workspace(&template.replace("CTX", context)).unwrap();
+        assert_eq!(workspace.can_manage, want, "{context}");
+        assert_eq!(workspace.account_version, Some(3));
+    }
+}
+
+#[test]
+fn revise_key_matches_trimmed_wire_reason_and_changes_with_each_field() {
+    let base = intent().input;
+    let key = revise_key(&base);
+    for reason in [
+        "  Independent reviewed plan revision  ",
+        "\u{feff}Independent reviewed plan revision",
+    ] {
+        let mut retry = base.clone();
+        retry.reason = reason.to_owned();
+        assert_eq!(revise_key(&retry), key);
+    }
+    let mut by_version = base.clone();
+    by_version.expected_version += 1;
+    assert_ne!(revise_key(&by_version), key);
+    let mut by_revision = base.clone();
+    by_revision.plan_revision += 1;
+    assert_ne!(revise_key(&by_revision), key);
+    let mut by_amount = base.clone();
+    by_amount.support_satang += 1;
+    assert_ne!(revise_key(&by_amount), key);
+    let mut by_plan = base.clone();
+    by_plan.plan_id = "standard".to_owned();
+    assert_ne!(revise_key(&by_plan), key);
+    let mut by_reason = base.clone();
+    by_reason.reason = "Another reviewed plan revision".to_owned();
+    assert_ne!(revise_key(&by_reason), key);
 }

@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, Row};
 
+use crate::invoices::void::{
+    Replay, SalesInvoiceVoidInput, SalesInvoiceVoidResult, editable, owns, replay, scoped, voided,
+};
+
 type Error = PgTransactionError<BusinessError>;
 
 const MAX_SAFE: i128 = 9_007_199_254_740_991;
@@ -47,27 +51,12 @@ pub struct SalesInvoiceEditLine {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SalesInvoiceVoidInput {
-    pub expected_version: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SalesInvoiceEditResult {
     pub id: String,
     pub total: String,
     pub outstanding: String,
-    pub status: String,
-    pub version: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct SalesInvoiceVoidResult {
-    pub id: String,
     pub status: String,
     pub version: i64,
 }
@@ -481,7 +470,7 @@ async fn existing(
 }
 
 fn require_editable(existing: &Existing, expected_version: i64) -> Result<(), Error> {
-    if existing.status != "draft" || existing.version != expected_version {
+    if !editable(&existing.status, existing.version, expected_version) {
         return Err(conflict(
             "VERSION_CONFLICT",
             "Refresh the standalone draft before editing it.",
@@ -987,13 +976,14 @@ pub async fn void_sales_invoice(
     now: i64,
 ) -> Result<Option<SalesInvoiceVoidResult>, Error> {
     serializable(c).await?;
-    if input.expected_version < 1
-        || actor.company_id.is_empty()
-        || actor.user_id.is_empty()
-        || actor.assignment_id.is_empty()
-        || actor.branch_id.is_some()
-        || actor.department_id.is_some()
-    {
+    if !scoped(
+        input.expected_version,
+        &actor.company_id,
+        &actor.user_id,
+        &actor.assignment_id,
+        actor.branch_id.is_some(),
+        actor.department_id.is_some(),
+    ) {
         return Err(BusinessError::new(
             FailureKind::Forbidden,
             "COMPANY_SCOPE_REQUIRED",
@@ -1004,7 +994,7 @@ pub async fn void_sales_invoice(
     let Some(existing) = existing(c, &actor.company_id, id).await? else {
         return Ok(None);
     };
-    if existing.kind != "receivable" || existing.source_type.as_deref() != Some("standalone") {
+    if !owns(&existing.kind, existing.source_type.as_deref()) {
         return Ok(None);
     }
     let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
@@ -1019,20 +1009,19 @@ pub async fn void_sales_invoice(
     .await?;
     if let Some(row) = saved {
         let saved_hash: String = row.try_get("request_hash")?;
-        if saved_hash != request_hash {
-            return Err(conflict(
+        let raw: Option<String> = row.try_get("result_json")?;
+        return match replay(&saved_hash, &request_hash, raw.as_deref()) {
+            Replay::Saved(result) => Ok(Some(result)),
+            Replay::Conflict => Err(conflict(
                 "IDEMPOTENCY_CONFLICT",
                 "This command key belongs to a different request.",
-            ));
-        }
-        let raw: Option<String> = row.try_get("result_json")?;
-        return raw
-            .and_then(|value| serde_json::from_str::<SalesInvoiceVoidResult>(&value).ok())
-            .map(Some)
-            .ok_or_else(unavailable);
+            )),
+            Replay::Unavailable => Err(unavailable()),
+        };
     }
     require_editable(&existing, input.expected_version)?;
-    let revision = input.expected_version + 1;
+    let outcome = voided(id, input.expected_version);
+    let revision = outcome.version;
     let updated = sqlx::query(
         "UPDATE finance_invoices SET status='voided',outstanding_minor=0,version=$1,updated_at=$2 \
          WHERE id=$3 AND company_id=$4 AND status='draft' AND version=$5 AND source_type='standalone'",
@@ -1050,11 +1039,6 @@ pub async fn void_sales_invoice(
             "Refresh the standalone draft before voiding it.",
         ));
     }
-    let result = SalesInvoiceVoidResult {
-        id: id.to_owned(),
-        status: "voided".into(),
-        version: revision,
-    };
     receipt(
         c,
         actor,
@@ -1063,10 +1047,10 @@ pub async fn void_sales_invoice(
         operation,
         &request_hash,
         id,
-        &serde_json::to_value(&result).map_err(|_| unavailable())?,
+        &serde_json::to_value(&outcome).map_err(|_| unavailable())?,
         revision,
         now,
     )
     .await?;
-    Ok(Some(result))
+    Ok(Some(outcome))
 }

@@ -127,9 +127,14 @@ export function checkRepositoryLayout(root = repositoryRoot): void {
       if (workspaceSpecifierDirectory(name.slice("@erpx/".length)) !== path || manifest.private !== true || !manifest.exports)
         throw new Error("WORKSPACE_PACKAGE_IDENTITY_CHANGED:" + path);
       if (path.endsWith("/server") || path.startsWith("packages/server-")) {
+        const lib = resolve(directory, "src/lib.rs");
+        const rust = existsSync(resolve(directory, "Cargo.toml")) && existsSync(lib)
+          ? new Set([...readFileSync(lib, "utf8").matchAll(/^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z][a-z0-9_]*)\s*;/gm)].map(m => m[1]))
+          : new Set<string>();
         for (const folder of readdirSync(resolve(directory, "src"), { withFileTypes: true })) {
-          if (folder.isDirectory() && !["domain", "application", "adapters", "public", "testing"].includes(folder.name))
-            throw new Error("SERVER_OWNER_PLACEMENT:" + path + "/" + folder.name);
+          if (!folder.isDirectory() || ["domain", "application", "adapters", "public", "testing"].includes(folder.name)) continue;
+          const feature = rust.has(folder.name) && readdirSync(resolve(directory, "src", folder.name)).some(f => f.endsWith(".rs"));
+          if (!feature) throw new Error("SERVER_OWNER_PLACEMENT:" + path + "/" + folder.name);
         }
       }
     }

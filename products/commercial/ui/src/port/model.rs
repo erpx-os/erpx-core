@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use erpx_client::wire::command_key;
 use serde_json::Value;
+
+pub use crate::plans::revise::{
+    ReviseInput, latest_revision, revise_body, revise_error, revise_key,
+};
 
 pub const PLAN_IDS: [&str; 3] = ["infrastructure", "standard", "priority"];
 
@@ -49,15 +52,6 @@ pub struct CatalogWorkspace {
     pub can_manage: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReviseInput {
-    pub expected_version: i64,
-    pub reason: String,
-    pub plan_id: String,
-    pub support_satang: i64,
-    pub plan_revision: i64,
-}
-
 pub fn latest_plans(plans: &[CatalogPlan]) -> Vec<CatalogPlan> {
     let mut latest: BTreeMap<String, CatalogPlan> = BTreeMap::new();
     for plan in plans {
@@ -74,79 +68,6 @@ pub fn latest_plans(plans: &[CatalogPlan]) -> Vec<CatalogPlan> {
         }
     }
     latest.into_values().collect()
-}
-
-pub fn latest_revision(plans: &[CatalogPlan], plan_id: &str) -> Option<i64> {
-    plans
-        .iter()
-        .filter(|plan| plan.id == plan_id)
-        .map(|plan| plan.revision)
-        .max()
-}
-
-fn js_trim(value: &str) -> &str {
-    value.trim_matches(|character: char| {
-        matches!(character, '\u{0009}'..='\u{000d}' | '\u{0020}' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
-    })
-}
-
-pub fn revise_error(input: &ReviseInput) -> Option<CatalogError> {
-    let invalid = |message: &str| Some(CatalogError::Invalid(message.to_owned()));
-    if input.expected_version < 0 {
-        return invalid("Refresh the billing workspace, then try again.");
-    }
-    let reason = js_trim(&input.reason);
-    if reason.chars().count() < 3 || reason.chars().count() > 1000 {
-        return invalid("Enter a reason with at least 3 characters before saving.");
-    }
-    if reason
-        .chars()
-        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-    {
-        return invalid("Enter a reason with at least 3 characters before saving.");
-    }
-    if !PLAN_IDS.contains(&input.plan_id.as_str()) {
-        return invalid("Choose the plan and new Support price.");
-    }
-    if !(0..=100_000_000).contains(&input.support_satang) {
-        return invalid("Enter a Support price between 0 and 100000000 satang.");
-    }
-    if input.plan_id == "infrastructure" && input.support_satang != 0 {
-        return Some(CatalogError::Conflict(
-            "Infrastructure Only must have zero Support.".to_owned(),
-        ));
-    }
-    if input.plan_revision < 1 {
-        return invalid("Refresh the catalog plans, then review the latest price.");
-    }
-    None
-}
-
-pub fn revise_body(input: &ReviseInput) -> Result<String, CatalogError> {
-    if let Some(error) = revise_error(input) {
-        return Err(error);
-    }
-    Ok(serde_json::json!({
-        "version": input.expected_version,
-        "reason": js_trim(&input.reason),
-        "planId": input.plan_id,
-        "supportSatang": input.support_satang,
-        "planRevision": input.plan_revision,
-    })
-    .to_string())
-}
-
-pub fn revise_key(input: &ReviseInput) -> String {
-    command_key(
-        "commercial-catalog-plan-revise",
-        &[
-            input.plan_id.as_str(),
-            &input.plan_revision.to_string(),
-            &input.support_satang.to_string(),
-            &input.expected_version.to_string(),
-            js_trim(&input.reason),
-        ],
-    )
 }
 
 pub(crate) fn malformed() -> CatalogError {

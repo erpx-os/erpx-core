@@ -401,6 +401,77 @@ async fn sales_invoice_void_writes_terminal_state_and_rejects_stale_versions() {
                 "acme.example.test",
                 p.maker.clone(),
                 owned_maker(&p),
+                CommandKey::new(key).unwrap(),
+                created.data.id.clone(),
+                SalesInvoiceVoidInput {
+                    expected_version: 2,
+                },
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                error,
+            )) => {
+                assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+            }
+            other => panic!("changed void request must conflict: {other:?}"),
+        }
+        let version: i64 = sqlx::query_scalar(
+            "SELECT version FROM finance_invoices WHERE id=$1",
+        )
+        .bind(&created.data.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(version, 2);
+
+        let foreign_created = service(&p)
+            .create_sales_invoice(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
+                CommandKey::new("sales-void-foreign-create-0001").unwrap(),
+                create_input(),
+            )
+            .await
+            .unwrap();
+        let mut foreign = p.maker_selection.clone();
+        foreign.company_id = CompanyId::new("company-foreign").unwrap();
+        match service(&p)
+            .void_sales_invoice(
+                "acme.example.test",
+                p.maker.clone(),
+                move || Ok(foreign),
+                CommandKey::new("sales-void-foreign-0001").unwrap(),
+                foreign_created.data.id.clone(),
+                SalesInvoiceVoidInput {
+                    expected_version: 1,
+                },
+            )
+            .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                error,
+            )) => {
+                assert_eq!(error.code, "JOURNAL_NOT_FOUND");
+            }
+            other => panic!("foreign-company void must be rejected: {other:?}"),
+        }
+        let foreign_row = sqlx::query(
+            "SELECT status,version FROM finance_invoices WHERE id=$1",
+        )
+        .bind(&foreign_created.data.id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(foreign_row.try_get::<String, _>("status").unwrap(), "draft");
+        assert_eq!(foreign_row.try_get::<i64, _>("version").unwrap(), 1);
+
+        match service(&p)
+            .void_sales_invoice(
+                "acme.example.test",
+                p.maker.clone(),
+                owned_maker(&p),
                 CommandKey::new("sales-void-stale-0001").unwrap(),
                 created.data.id.clone(),
                 SalesInvoiceVoidInput {
