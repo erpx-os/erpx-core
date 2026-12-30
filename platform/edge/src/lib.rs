@@ -2011,6 +2011,31 @@ fn projects_page_shape(holding: &Holding, path: &str) -> bool {
     }
 }
 
+fn support_desk_page_id(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment.chars().count() <= 200
+        && segment.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+fn support_desk_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "support", slug, "desk", id]
+            if *slug == holding.slug && support_desk_page_id(id) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativePageFamily {
     Finance,
@@ -2100,6 +2125,13 @@ pub fn select_route_with_identity(
     }
     if path == CATALOG_VERIFY_PATH {
         return if has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
+    if support_desk_page_shape(holding, path) {
+        return if matches!(*method, Method::GET | Method::HEAD) && has_product_cookie(headers) {
             Route::Native
         } else {
             Route::Fallback
@@ -6871,6 +6903,96 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert!(!response.headers().contains_key(header::SET_COOKIE));
         assert!(seen[0].0.is_none() && seen[0].1.is_none() && seen[0].2.is_none());
+    }
+
+    #[test]
+    fn support_standalone_desk_detail_requires_cookie_for_get_head_only() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        let path = "/support/acme/desk/req-1";
+        for candidate in [path, "/support/acme/desk/req-1?recordSection=overview"] {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, candidate, &authed, false),
+                    Route::Native,
+                    "{method} {candidate}"
+                );
+            }
+        }
+        assert_eq!(select_route(holding.host, path, &authed), Route::Native);
+        assert_eq!(
+            select_route("ACME.JESADAKORN.COM:443", path, &authed),
+            Route::Native
+        );
+        let boundary = format!("/support/acme/desk/{}", "r".repeat(200));
+        assert_eq!(select_route(holding.host, &boundary, &authed), Route::Native);
+        for method in [
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ] {
+            assert_eq!(
+                select_route_with_identity(holding.host, &method, path, &authed, false),
+                Route::Fallback,
+                "{method}"
+            );
+        }
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &headers),
+                Route::Fallback
+            );
+        }
+        for (host, candidate) in [
+            (ACCOUNT_HOST, path),
+            (RETIRED_CONSOLE_HOST, path),
+            ("northstar.jesadakorn.com", path),
+            (holding.host, "/support/northstar/desk/req-1"),
+            (holding.host, "/support/ACME/desk/req-1"),
+            (holding.host, "/support/%61cme/desk/req-1"),
+            (holding.host, "/support/acme/%64esk/req-1"),
+            (holding.host, "/support/acme/desk"),
+            (holding.host, "/support/acme/desk/"),
+            (holding.host, "/support/acme/desk/req-1/"),
+            (holding.host, "/support/acme/desk/req-1/overview"),
+            (holding.host, "/support/acme/desk/req-1/extra"),
+            (holding.host, "/support/acme/case/case-1"),
+            (holding.host, "/support/acme/ticket/t1"),
+            (holding.host, "/support/acme/desk-new?kind=purchase"),
+            (holding.host, "/holdings/acme/services/desk/req-1"),
+            (
+                holding.host,
+                "/holdings/acme/@record/services/desk/req-1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/services/desk/req-1",
+            ),
+            (holding.host, "/support/acme/desk/%2e%2e"),
+            (holding.host, "/support/acme/desk/a%2f1"),
+            (holding.host, "/support/acme/desk/a%20b"),
+            (holding.host, "/support/acme/desk/req 1"),
+            (holding.host, "/support/acme/desk/.."),
+            (holding.host, "/support//desk/req-1"),
+        ] {
+            assert_eq!(
+                select_route(host, candidate, &authed),
+                Route::Fallback,
+                "{host} {candidate}"
+            );
+        }
+        let overlong = format!("/support/acme/desk/{}", "r".repeat(201));
+        assert_eq!(
+            select_route(holding.host, &overlong, &authed),
+            Route::Fallback
+        );
     }
 
     #[test]
