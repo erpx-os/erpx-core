@@ -245,6 +245,7 @@ export async function nativeFinanceOwnerWrite(
     'content-type': 'application/json',
     'idempotency-key': idempotencyKey,
     'x-erpx-context-company': actor.companyId,
+    'x-erpx-context-user': actor.userId,
   };
   if (actor.assignmentId) headers['x-erpx-context-assignment'] = actor.assignmentId;
   if (actor.authority) {
