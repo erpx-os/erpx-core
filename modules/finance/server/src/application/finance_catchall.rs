@@ -27,6 +27,8 @@ use crate::domain::finance_catchall::{
     idempotency_key_required, not_found, origin_forbidden,
 };
 
+mod bank;
+
 /// A classified branch plus whether composition must resolve the
 /// WorkContext (and the `finance.read` permission) before serving it.
 #[derive(Clone, Debug)]
@@ -54,36 +56,41 @@ fn payment_export_unavailable() -> CatchAllError {
 /// Whether the retained handler resolves the WorkContext before this
 /// GET arm. False only for the four journal-workspace readbacks.
 pub fn requires_actor_get(action: &Action) -> bool {
-    !matches!(
-        action,
-        Action::JournalEditWorkspace { .. }
-            | Action::JournalCreateWorkspace { .. }
-            | Action::JournalReverseWorkspace { .. }
-            | Action::JournalWorkspace { .. }
-    )
+    bank::is_get_workspace(action)
+        || !matches!(
+            action,
+            Action::JournalEditWorkspace { .. }
+                | Action::JournalCreateWorkspace { .. }
+                | Action::JournalReverseWorkspace { .. }
+                | Action::JournalWorkspace { .. }
+        )
 }
 
 /// Whether the retained handler resolves the WorkContext before this
 /// POST arm. False for the transport-first arms (handler lines
 /// 261-303); true for bank/payment native arms and all TS arms.
 pub fn requires_actor_post(action: &Action) -> bool {
-    !matches!(
-        action,
-        Action::InvoicePost { .. }
-            | Action::InvoiceConfirmNoCharge { .. }
-            | Action::InvoiceEdit { .. }
-            | Action::InvoiceVoid { .. }
-            | Action::PeriodCloseAction { .. }
-            | Action::RevenueRecognize { .. }
-            | Action::DueDraftCreate
-            | Action::DueDraftDecide { .. }
-            | Action::OpeningBalance { .. }
-    )
+    bank::is_post_command(action)
+        || !matches!(
+            action,
+            Action::InvoicePost { .. }
+                | Action::InvoiceConfirmNoCharge { .. }
+                | Action::InvoiceEdit { .. }
+                | Action::InvoiceVoid { .. }
+                | Action::PeriodCloseAction { .. }
+                | Action::RevenueRecognize { .. }
+                | Action::DueDraftCreate
+                | Action::DueDraftDecide { .. }
+                | Action::OpeningBalance { .. }
+        )
 }
 
 /// Whether the retained handler applies its route-level
 /// `Idempotency-Key` gate to this POST arm (see module doc).
 pub fn route_requires_key(action: &Action) -> bool {
+    if bank::is_post_command(action) {
+        return bank::route_requires_key(action);
+    }
     !matches!(
         action,
         Action::ExpensesMoved
@@ -97,10 +104,6 @@ pub fn route_requires_key(action: &Action) -> bool {
             | Action::DueDraftCreate
             | Action::DueDraftDecide { .. }
             | Action::OpeningBalance { .. }
-            | Action::BankStatementsImport
-            | Action::BankGenericImport
-            | Action::BankTransactionReconcile { .. }
-            | Action::BankOther
             | Action::ServicePaymentAction { .. }
             | Action::PeriodCreate
             | Action::SupplierBatchCreate
