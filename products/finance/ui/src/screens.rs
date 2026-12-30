@@ -75558,19 +75558,13 @@ fn sales_receipt_id_ok(id: &str) -> bool {
 }
 
 fn sales_receipt_href(holding_slug: &str, id: &str) -> Option<String> {
-    if sales_receipt_id_ok(id) {
-        Some(format!(
-            "/holdings/{holding_slug}/finance/documents/sales/receipts/{id}"
-        ))
-    } else {
-        None
-    }
+    (sales_receipt_id_ok(holding_slug) && sales_receipt_id_ok(id)).then(|| {
+        format!("/holdings/{holding_slug}/finance/documents/sales/receipts/{id}")
+    })
 }
 
 fn sales_receipts_href(holding_slug: &str) -> Option<String> {
-    sales_receipt_id_ok(holding_slug).then(|| {
-        format!("/holdings/{holding_slug}/finance/documents/sales/receipts")
-    })
+    sales_receipt_id_ok(holding_slug).then(|| "../receipts".to_owned())
 }
 
 fn sales_receipt_invoice_href(holding_slug: &str, id: &str) -> Option<String> {
@@ -75600,6 +75594,23 @@ fn plain_activation(
             trigger,
             None | Some(dioxus::html::input_data::MouseButton::Primary)
         )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReceiptOpen {
+    CbLink,
+    WebLink,
+    CbButton,
+    Skip,
+}
+
+fn receipt_open(cb: bool, web: bool) -> ReceiptOpen {
+    match (cb, web) {
+        (true, true) => ReceiptOpen::CbLink,
+        (false, true) => ReceiptOpen::WebLink,
+        (true, false) => ReceiptOpen::CbButton,
+        (false, false) => ReceiptOpen::Skip,
+    }
 }
 
 #[allow(non_snake_case)]
@@ -76168,20 +76179,37 @@ fn SalesBody(
                                     }
                                     if let Some(receipt_href) = sales_receipt_href(&holding_slug, &current_receipt.issued.id) {
                                         div { class: "fin-void-actions",
-                                            a { class: "fin-btn fin-btn-ghost", href: "{receipt_href}",
-                                                onclick: {
-                                                    let cb = on_receipt.clone();
-                                                    let receipt_id = current_receipt.issued.id.clone();
-                                                    move |event| {
-                                                        if let Some(cb) = &cb {
-                                                            if plain_activation(event.modifiers(), event.trigger_button()) {
-                                                                event.prevent_default();
-                                                                cb.call(receipt_id.clone());
+                                            match receipt_open(on_receipt.is_some(), cfg!(target_arch = "wasm32")) {
+                                                ReceiptOpen::CbLink => rsx! {
+                                                    a { class: "fin-btn fin-btn-ghost", href: "{receipt_href}",
+                                                        onclick: {
+                                                            let cb = on_receipt.clone();
+                                                            let receipt_id = current_receipt.issued.id.clone();
+                                                            move |event| {
+                                                                if let Some(cb) = &cb {
+                                                                    if plain_activation(event.modifiers(), event.trigger_button()) {
+                                                                        event.prevent_default();
+                                                                        cb.call(receipt_id.clone());
+                                                                    }
+                                                                }
                                                             }
-                                                        }
-                                                    }
+                                                        },
+                                                        "Open receipt" }
                                                 },
-                                                "Open receipt" }
+                                                ReceiptOpen::WebLink => rsx! {
+                                                    a { class: "fin-btn fin-btn-ghost", href: "{receipt_href}", "Open receipt" }
+                                                },
+                                                ReceiptOpen::CbButton => rsx! {
+                                                    button { class: "fin-btn fin-btn-ghost",
+                                                        onclick: {
+                                                            let cb = on_receipt.clone();
+                                                            let receipt_id = current_receipt.issued.id.clone();
+                                                            move |_| if let Some(cb) = &cb { cb.call(receipt_id.clone()); }
+                                                        },
+                                                        "Open receipt" }
+                                                },
+                                                ReceiptOpen::Skip => rsx! {},
+                                            }
                                         }
                                     }
                                 },
@@ -76273,22 +76301,41 @@ fn SalesBody(
                                         if tab_now == "receipts" && ws.access.read && !issue_busy {
                                             if let Some(receipt_id) = &row.receipt_id {
                                                 if let Some(receipt_href) = sales_receipt_href(&holding_slug, receipt_id) {
-                                                    a {
-                                                        class: "fin-btn fin-btn-ghost",
-                                                        href: "{receipt_href}",
-                                                        onclick: {
-                                                            let cb = on_receipt.clone();
-                                                            let receipt_id = receipt_id.clone();
-                                                            move |event| {
-                                                                if let Some(cb) = &cb {
-                                                                    if plain_activation(event.modifiers(), event.trigger_button()) {
-                                                                        event.prevent_default();
-                                                                        cb.call(receipt_id.clone());
+                                                    match receipt_open(on_receipt.is_some(), cfg!(target_arch = "wasm32")) {
+                                                        ReceiptOpen::CbLink => rsx! {
+                                                            a {
+                                                                class: "fin-btn fin-btn-ghost",
+                                                                href: "{receipt_href}",
+                                                                onclick: {
+                                                                    let cb = on_receipt.clone();
+                                                                    let receipt_id = receipt_id.clone();
+                                                                    move |event| {
+                                                                        if let Some(cb) = &cb {
+                                                                            if plain_activation(event.modifiers(), event.trigger_button()) {
+                                                                                event.prevent_default();
+                                                                                cb.call(receipt_id.clone());
+                                                                            }
+                                                                        }
                                                                     }
-                                                                }
+                                                                },
+                                                                "Open receipt"
                                                             }
                                                         },
-                                                        "Open receipt"
+                                                        ReceiptOpen::WebLink => rsx! {
+                                                            a { class: "fin-btn fin-btn-ghost", href: "{receipt_href}", "Open receipt" }
+                                                        },
+                                                        ReceiptOpen::CbButton => rsx! {
+                                                            button {
+                                                                class: "fin-btn fin-btn-ghost",
+                                                                onclick: {
+                                                                    let cb = on_receipt.clone();
+                                                                    let receipt_id = receipt_id.clone();
+                                                                    move |_| if let Some(cb) = &cb { cb.call(receipt_id.clone()); }
+                                                                },
+                                                                "Open receipt"
+                                                            }
+                                                        },
+                                                        ReceiptOpen::Skip => rsx! {},
                                                     }
                                                 }
                                             }
@@ -77638,6 +77685,15 @@ pub fn sales_receipt_print_script(export: &SalesReceiptExportData) -> Option<Str
     ))
 }
 
+pub fn sales_receipt_download_supported() -> bool {
+    cfg!(target_arch = "wasm32")
+        || cfg!(all(not(target_arch = "wasm32"), target_os = "macos"))
+}
+
+pub fn sales_receipt_print_supported() -> bool {
+    cfg!(target_arch = "wasm32")
+}
+
 #[cfg(target_arch = "wasm32")]
 fn save_sales_receipt_download(export: &SalesReceiptExportData) -> Option<String> {
     let script = sales_receipt_download_script(export)?;
@@ -77853,8 +77909,12 @@ fn SalesReceiptRecordBody(
                             }
                             if let Some(export) = &validated_export {
                                 div { class: "fin-void-actions",
-                                    button { class: "fin-btn", onclick: move |_| download.call(()), "{retained_download_label()}" }
-                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| print.call(()), "Print retained copy" }
+                                    if sales_receipt_download_supported() {
+                                        button { class: "fin-btn", onclick: move |_| download.call(()), "{retained_download_label()}" }
+                                    }
+                                    if sales_receipt_print_supported() {
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| print.call(()), "Print retained copy" }
+                                    }
                                 }
                                 p { class: "fin-muted", "{export.document_number} · SHA256 {export.sha256} · {export.content.len()} bytes" }
                             } else {
@@ -77955,6 +78015,9 @@ mod sales_billing_tests {
         for bad in ["", "a/b", "a b", ".", "..", "a%2fb", "a+b", " receipt-1", "receipt-1 "] {
             assert!(sales_receipt_href("acme", bad).is_none(), "{bad}");
         }
+        for bad_slug in ["", "a/b", "a b", ".", "..", " acme", "acme "] {
+            assert!(sales_receipt_href(bad_slug, "receipt-1").is_none(), "{bad_slug}");
+        }
         assert!(sales_receipt_href("acme", &"a".repeat(129)).is_none());
         assert!(sales_receipt_href("acme", &"a".repeat(128)).is_some());
         let empty = dioxus::html::Modifiers::empty();
@@ -77968,10 +78031,57 @@ mod sales_billing_tests {
     }
 
     #[test]
+    fn sales_receipt_open_native_uses_callback_button() {
+        assert_eq!(receipt_open(true, true), ReceiptOpen::CbLink);
+        assert_eq!(receipt_open(false, true), ReceiptOpen::WebLink);
+        assert_eq!(receipt_open(true, false), ReceiptOpen::CbButton);
+        assert_eq!(receipt_open(false, false), ReceiptOpen::Skip);
+        let source = include_str!("screens.rs");
+        let start = source.find("fn SalesBody(").expect("sales body");
+        let body = &source[start..];
+        let body = &body[..body.find("fn SalesSettings").unwrap_or(body.len())];
+        assert_eq!(
+            body.matches("receipt_open(on_receipt.is_some(), cfg!(target_arch = \"wasm32\"))")
+                .count(),
+            2
+        );
+        assert_eq!(body.matches("ReceiptOpen::CbLink =>").count(), 2);
+        assert_eq!(body.matches("ReceiptOpen::WebLink =>").count(), 2);
+        assert_eq!(body.matches("ReceiptOpen::CbButton =>").count(), 2);
+        assert_eq!(body.matches("ReceiptOpen::Skip => rsx! {}").count(), 2);
+    }
+
+    #[test]
+    fn sales_receipt_navigation_hrefs_keep_current_scope() {
+        let open = sales_receipt_href("acme", "rcpt-1").expect("open href");
+        let back = sales_receipts_href("acme").expect("back href");
+        assert_eq!(open, "/holdings/acme/finance/documents/sales/receipts/rcpt-1");
+        assert_eq!(back, "../receipts");
+        assert!(open.starts_with("/holdings/acme/finance/documents/sales/receipts/"));
+        assert!(!back.starts_with('/'));
+        let source = include_str!("screens.rs");
+        let sales_start = source.find("fn SalesBody(").expect("sales body");
+        let sales = &source[sales_start..];
+        let sales = &sales[..sales.find("fn SalesSettings").unwrap_or(sales.len())];
+        assert_eq!(sales.matches("cb.call(receipt_id.clone())").count(), 4);
+        assert!(
+            sales.contains("sales_receipt_href(&holding_slug, &current_receipt.issued.id)")
+        );
+        assert!(sales.contains("sales_receipt_href(&holding_slug, receipt_id)"));
+        let record_start = source
+            .find("fn SalesReceiptRecordBody(")
+            .expect("receipt record body");
+        let record = &source[record_start..];
+        let record = &record[..record.find("#[cfg(test)]").expect("sales billing tests")];
+        assert!(record.contains("sales_receipts_href(&holding_slug)"));
+        assert!(record.contains("\"Back to receipts\""));
+    }
+
+    #[test]
     fn sales_receipt_record_links_use_verified_holdings_routes() {
         assert_eq!(
             sales_receipts_href("acme").as_deref(),
-            Some("/holdings/acme/finance/documents/sales/receipts")
+            Some("../receipts")
         );
         assert_eq!(
             sales_receipt_invoice_href("acme", "inv-1").as_deref(),
@@ -78140,6 +78250,26 @@ mod sales_billing_tests {
             ..export
         };
         assert!(sales_receipt_download_script(&evil).is_none());
+    }
+
+    #[test]
+    fn sales_receipt_actions_match_platform_support() {
+        assert_eq!(sales_receipt_print_supported(), cfg!(target_arch = "wasm32"));
+        assert_eq!(
+            sales_receipt_download_supported(),
+            cfg!(target_arch = "wasm32")
+                || cfg!(all(not(target_arch = "wasm32"), target_os = "macos"))
+        );
+        let source = include_str!("screens.rs");
+        let start = source.find("fn SalesReceiptRecordBody(").expect("receipt record body");
+        let body = &source[start..];
+        let body = &body[..body.find("#[cfg(test)]").expect("sales billing tests")];
+        assert!(body.contains("if sales_receipt_download_supported()"));
+        assert!(body.contains("if sales_receipt_print_supported()"));
+        assert!(body.contains("\"Print retained copy\""));
+        assert!(body.contains("sales_receipt_export_matches(&detail, export)"));
+        assert!(body.contains("detail.status == \"cancelled\""));
+        assert!(body.contains("{detail.snapshot_date} · {detail.status}"));
     }
 
     #[test]
