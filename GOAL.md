@@ -1,29 +1,43 @@
-# ERPX Master Goal 5.0 — AI-First Architecture & Complete Rust/Dioxus Migration
+# ERPX Master Goal 5.1 — Feature-First Architecture
 
 <a id="erpx-master-goal-50-parallel-architecture-and-complete-rust-dioxus-migration"></a>
 <a id="erpx-master-goal-v41-codex-orchestrator-64-muse-ember-workers"></a>
 <a id="erpx-master-goal-v34-for-the-muse-ember-11-lead-and-native-subagents"></a>
 <a id="owner-command-for-muse-ember-11"></a>
 
-## Owner command — ERPX Master Goal 5.0: one active lead, direct Muse workers only
+## Owner command — one active lead and direct Muse workers
 
-Master Goal 5.0 is the sole active goal on `codex/erpx-dioxus-foundation`. It supersedes Master Goal v4.4, v4.3, v4.2 and v4.1 and every conflicting active instruction from those versions, including migration-first sequencing before the Architecture Gate, Astra workers, competing leads and Codex-only wording that forbids the owner-directed lead handoff in section 5.4. Legacy anchors for those versions are retained below only so inbound links keep resolving; they confer no active authority.
+Master Goal 5.1 is the sole active goal on `codex/erpx-dioxus-foundation`. It updates the architecture in 5.0 in place and supersedes conflicting instructions from v4.4, v4.3, v4.2 and v4.1, including migration-first sequencing before the Architecture Gate, Astra workers, competing leads and Codex-only wording that forbids the owner-directed lead handoff in section 5.4. Legacy anchors for those versions are retained below only so inbound links keep resolving; they confer no active authority.
 
 Work proceeds in two large plans in strict order. **Plan 1 — Parallel Architecture** restructures Frontend, Backend, Platform and Build so every product and Backend passes the Architecture Gate. **Plan 2 — Complete Migration** then moves the Next.js and TypeScript business runtime to Rust/Dioxus with the AI Builder, until every workflow works in production use and Next.js is removed. When Plan 1 passes the full gate, the Lead starts Plan 2 immediately without waiting for a new order.
 
-The end state is Rust + Axum Backend; Dioxus for Web/WASM and macOS Native through Blitz; DDD, Hexagonal Architecture and CQRS; one independent service and one database per product; AI-built screens and notification rules only through approved capabilities; Muse Ember 1.1 direct workers up to 64; GitHub Project #1 as the sole live task tracker; and no Next.js or TypeScript business runtime remaining at migration exit. Repository and GitHub content is English. Owner progress reports are Thai.
+The end state is Rust + Axum Backend; Dioxus for Web/WASM and macOS Native through Blitz; Domain-Driven Design, Feature First, Vertical Slice Architecture, Hexagonal Boundaries, CQRS and business naming through Screaming Architecture; one independent service and one database per product; AI-built screens and notification rules only through approved capabilities; Muse Ember 1.1 direct workers up to 64; GitHub Project #1 as the sole live task tracker; and no Next.js or TypeScript business runtime remaining at migration exit. Repository and GitHub content is English. Owner progress reports are Thai.
 
 <a id="throughput-recovery-v42--10-closest-closures-parallel-safe-verification-consolidated-builds"></a>
 <a id="direct-migration-v44--vertical-rust-and-dioxus-workflows"></a>
 <a id="migration-first-v43--rust-backend-then-dioxus-ui-then-architecture-and-typescript-retirement"></a>
 
-The four anchors above are legacy inbound links retained for compatibility and now resolve to this Master Goal 5.0. Every acceptance, security, data-integrity, enterprise-identity, independent-review, serialized Git/GitHub, four-service, local-default and final-CI safeguard that remains valid under sections 2–8 is preserved; conflicting sequencing and staffing rules from v4.1–v4.4 are not.
+Legacy anchors keep existing links working under Master Goal 5.1. Every acceptance, security, data-integrity, enterprise-identity, independent-review, serialized Git/GitHub, four-service, local-default and final-CI safeguard that remains valid under sections 2–8 is preserved; conflicting sequencing and staffing rules from v4.1–v4.4 are not.
 
 ## 1. Main goal
 
+Organize by business capability. Structure around use cases. Keep dependencies explicit. Start simple and grow with evidence. Optimize for humans and AI alike. Make every abstraction earn its existence.
+
+### Design objectives
+
+1. Help people read and understand the code by following a business operation.
+2. Give AI workers a precise, independently reviewable change scope.
+3. Make it easy for open-source contributors to locate an owner, a use case and its tests.
+4. Support safe parallel development with few shared-file conflicts.
+5. Keep long-term maintenance local to the rules and use cases that change together.
+6. Prepare for independent product services through explicit contracts and ownership.
+7. Avoid needless complexity and overengineering.
+8. Minimize the context and tokens needed to understand and change a workflow.
+9. Shorten time to market while preserving correctness, security and data integrity.
+
 | Plan | Goal | Exit criterion |
 | --- | --- | --- |
-| **Plan 1 — Parallel Architecture** | Restructure Frontend, Backend, Platform and Build for parallel agent work | Every product and Backend passes the Architecture Gate |
+| **Plan 1 — Parallel Architecture** | Organize Frontend, Backend, Platform and Build for parallel work by people and AI | Every product and Backend passes the Architecture Gate |
 | **Plan 2 — Complete Migration** | Migrate the Next.js and TypeScript business runtime to Rust/Dioxus with the AI Builder system | Every workflow works in real use and Next.js is removed |
 
 <a id="approved-direction"></a>
@@ -53,7 +67,7 @@ Do not touch staging unless the owner explicitly instructs it: no staging visits
 
 ## Resume the local WIP
 
-This is the single resume procedure for Master Goal 5.0. No other resume, restart or checkpoint procedure in active documentation overrides it.
+This is the single resume procedure for Master Goal 5.1. No other resume, restart or checkpoint procedure in active documentation overrides it.
 
 1. Read [AGENTS.md](AGENTS.md), this file, the [Foundation plan](docs/production-plan.md#foundation) and, where a lane requires it, the [Foundation index](docs/status/foundation/README.md), [architecture](docs/status/foundation/architecture.md), [branch rules](docs/status/foundation/delivery/branches.md) and the latest evidence in the [handoff](docs/status/foundation/delivery/muse-handoff.md). A newer verified handoff may supersede older evidence, never this goal.
 2. Refresh live status before dispatch and throughout: run `python3 scripts/community/board.py` from the repository root, or `python3 scripts/community/board.py <TASK_ID>` for one card (section 6). Keep Foundation 141, ARCH 34, GRAPH 24, BUILD 21 and PAR denominators independent and exclude the 29 roadmap summary issues. This file carries no board snapshot; the live read governs every count.
@@ -75,11 +89,48 @@ This is the single resume procedure for Master Goal 5.0. No other resume, restar
 5. Classify blockers and assign technical repairs immediately: fix stale fixtures, missing dependencies, schema issues, permission failures and integration gaps, then retry the original task. When an external device or decision is unavailable, finish independent prerequisites and keep other lanes working; request an owner decision only when genuinely required. Use disposable PostgreSQL fixtures on separate leases for database lanes and confirm the executed test count, including filtered and skipped cases. Never use real business databases for tests.
 6. Before stopping or handing off, record the tested SHA, stable task IDs, changed paths, exact checks and outcomes, retained legacy callers, remaining risks, active grants and leases, blockers, and the next executable command with its expected result; append a short resume entry with those facts to the [handoff](docs/status/foundation/delivery/muse-handoff.md). Record CI as deferred until the final gate, then link results to the tested SHA. Keep credentials and raw logs out of Git. An owner stop overrides continuous execution: stop dispatch, preserve work and checkpoint promptly.
 
-## 2. Plan 1 — Architecture for Parallel AI Agents
+<a id="feature-first"></a>
+
+## 2. Plan 1 — Feature-First Architecture
+
+**Domain-Driven Design + Feature First + Vertical Slice Architecture + Hexagonal Boundaries + CQRS**
+
+| Principle | Decision |
+| --- | --- |
+| Domain-Driven Design | Which bounded context owns the business decision, data and invariants? |
+| Feature First | Where does the business capability live within its owner? |
+| Vertical Slice Architecture | Which use case changes together from its entry point through its rules, effects and tests? |
+| Hexagonal Boundaries | Which direction do dependencies point? Application code owns required ports and infrastructure implements them. |
+| CQRS | Which operations change state and which only read it? |
+| Screaming Architecture | Can a contributor identify the capability and operation from business names such as `invoices/approve`? |
+
+Find the domain first, then the feature, then the use case. For example, Finance owns invoices, and approving an invoice is one use case. For a change, follow that operation across the backend, UI and registered tests. Preserve the same business names across all three. Keep logical boundaries explicit even in a single file. Neither the feature nor the slice implies a new crate, service or database.
+
+Continue Plan 1 on the existing PAR issues. Preserve accepted work, pending edits, prior migration evidence and working callers. Apply [ADR-060](docs/adr/ADR-060-feature-first-architecture.md) progressively. A layer-first directory is transitional evidence and earns no feature-first certification by itself.
+
+<a id="feature-rollout"></a>
+
+### Delivery order
+
+1. **Inventory.** Reconcile the current revision, committed changes, active grants and WIP with the real source tree. For every workspace member identify product, business owner, features and use cases, current and target locations, public interfaces, dependencies in both directions, transactions, tests, generators and shared edit hotspots. Classify feature-first, layer-first, mixed and unresolved cases. Identify sound boundaries to reuse and prioritize actual conflicts or dependency problems. Generate facts available from source with [the workspace inventory](scripts/testing/rust_workspace_inventory.py) and review ambiguous or missing relationships with the owner.
+2. **Pilot.** Select representative existing workflows in **both Finance and Commercial**. Each pilot includes its Rust backend and Dioxus UI, affected ports, registrations and callers. Start from the integrated behavior and change placement only. Where a comparison is valid, measure equivalent use cases before and after under a comparable toolchain, build profile, cache state and review scope. Record the two revisions, evidence and observations against the existing PAR issues. No pilot result is implied by adopting this plan.
+3. **Decide.** Have an independent reviewer locate a rule and its UI by business name, trace a command or query through its port, identify the tests and check that a change stays within the assigned feature. Compare the measurements below for each pilot, explain trade-offs and resolve regressions. Both pilots must prove discoverability, isolation and preserved behavior, pass section 8.1 and be accepted by the Active Lead before wider conversion. Record missing or incomparable observations and their limitations. Claim no improvement without evidence. If either pilot fails, correct and repeat the affected checks before expanding.
+4. **Roll out.** Only after both pilots pass, extend only patterns with demonstrated benefits to remaining owners and products by dependency order with disjoint feature or use-case grants under section 5. Use up to 64 direct local Muse Ember 1.1 workers at max effort. Apply the same verification and independent review per batch. Prove concurrent changes within one module, within one product and across products. Leave sound boundaries in place even if their layout differs. Plan 2 still requires the full [Architecture Gate](#architecture-gate).
+
+| Pilot observation | What to record before and after |
+| --- | --- |
+| Understanding | Distinct source files opened to explain the workflow, including tests and contracts |
+| Finding and changing | Time to locate a use case and implementation lead time for an equivalent change, separately |
+| AI context | Context needed and measured input and output token consumption for the same scoped task and model |
+| Build and review | Focused compile time, test time, integration queue wait and independent review time, measured separately |
+| Boundaries and contention | Dependency violations and file ownership conflicts, including rejected overlapping grants and their causes |
+| Delivery and quality | Regressions and rework, with causes, and independently reviewed workflows integrated per comparable observation period |
+
+Use recorded observations for human and AI tasks. Separate measured results from estimates. Keep raw logs and worker identities private. Project #1 remains the only live registry.
 
 ### 2.1 Project structure
 
-Use one Cargo workspace. Keep business-owner boundaries per [ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md), [ADR-058](docs/adr/ADR-058-module-first-workspaces.md) and [ADR-059](docs/adr/ADR-059-dioxus-foundation.md), and separate the inside of each owner by workflow. The target tree recorded in this file is:
+Use one Cargo workspace. Keep business-owner boundaries per [ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md), [ADR-058](docs/adr/ADR-058-module-first-workspaces.md) and [ADR-059](docs/adr/ADR-059-dioxus-foundation.md), with the internal placement decision in [ADR-060](docs/adr/ADR-060-feature-first-architecture.md). The tree shows target locations. Create each part only when a real responsibility requires it.
 
 ```text
 erpx/
@@ -106,36 +157,20 @@ erpx/
 │
 ├── modules/
 │   └── <owner>/
+│       ├── README.md
 │       ├── contracts/
-│       │   └── src/<workflow>/
-│       ├── server/
-│       │   └── src/
-│       │       ├── domain/
-│       │       │   └── <workflow>/
-│       │       ├── application/
-│       │       │   ├── commands/<workflow>/
-│       │       │   ├── queries/<workflow>/
-│       │       │   └── ports/<workflow>/
-│       │       ├── adapters/
-│       │       │   ├── http/<workflow>/
-│       │       │   ├── postgres/<workflow>/
-│       │       │   └── jobs/<workflow>/
-│       │       └── public/<workflow>/
-│       └── ui/
-│           └── src/<workflow>/
-│               ├── components/
-│               ├── state/
-│               ├── actions/
-│               └── views/
+│       │   └── src/<feature>/
+│       ├── server/src/
+│       │   ├── lib.rs
+│       │   ├── <feature>/
+│       │   └── shared/
+│       └── ui/src/<feature>/
 │
 ├── products/
-│   └── <product>/
-│       └── ui/
-│           └── src/
-│               ├── routes/
-│               ├── pages/<workflow>/
-│               ├── ports/<workflow>/
-│               └── navigation/
+│   └── <product>/ui/src/
+│       ├── lib.rs
+│       ├── routes.rs
+│       └── <feature>/
 │
 ├── platform/
 │   ├── contracts/
@@ -149,8 +184,8 @@ erpx/
 │   │       └── workspace/
 │   ├── composition/
 │   │   └── src/
-│   │       ├── products/<product>/
-│   │       ├── owners/<owner>/
+│   │       ├── products/<product>/<feature>/
+│   │       ├── owners/<owner>/<feature>/
 │   │       └── services/
 │   ├── runtime/
 │   ├── shared/
@@ -178,127 +213,114 @@ erpx/
 └── .scratch/dev/
 ```
 
-This tree is the Rust/Dioxus target. Keep still-called Legacy in place during migration.
+#### Grow the feature with its responsibilities
 
-- Create a module-level `contracts/` only when a contract must genuinely be shared.
-- Use Rust modules inside the existing crate first; split out a new crate only on dependency or build-time evidence. Avoid creating one crate per file or per agent.
-- For the 11 products using `ui-dioxus/`, separate workflows inside the current location first, then unify the name to `ui/` only when the Legacy holder of that location is safely removed.
+| Scope | Placement |
+| --- | --- |
+| Small | One cohesive, business-named Rust file with one responsibility |
+| Medium | One shallow feature directory with files for independently changing use cases and shared rules |
+| Large | Optional subdirectories for complex use cases, queries or adapters within the feature |
+| Independent crate | Only when dependency isolation or measured build cost justifies it in the existing workspace |
+| Independent service | At the product boundary in Plan 2, with product-owned data |
+
+Use the shallowest structure that keeps each change understandable and testable. Require no fixed layer tree, even within a feature. Use responsibility count, coupling and concurrent editors to diagnose collisions. Line count alone never justifies splitting a file. Avoid empty layers, placeholders, unused abstractions and crates per file, feature or worker. Allow forwarding only for a deliberate public API or necessary compatibility. Never duplicate a domain rule across slices or split files just to occupy more workers. Put a contract in `modules/<owner>/contracts/` only when it is genuinely shared. Use owner-local `shared/` only for the same semantics needed by multiple features of that owner. Name the owner, reason and actual consumers of every shared component. Keep cross-owner business rules in their original context.
+
+As each owner is converted, maintain a short English `modules/<owner>/README.md` covering purpose, owner, feature and use-case map, public interfaces, dependencies, invariants, transaction boundaries, tests and how to extend a feature. Generate discoverable paths, exports, dependencies and caller lists from source. Explain decisions and link to registered tests. Avoid bulk placeholder guides and duplicate status registers.
 
 ### 2.2 Backend architecture
 
-```text
-                     Authenticated Request
-                              │
-                              ▼
-                       Axum HTTP Adapter
-                              │
-                              ▼
-                    Owner Public Interface
-                              │
-                  ┌───────────┴───────────┐
-                  ▼                       ▼
-               Command                  Query
-                  │                       │
-                  ▼                       ▼
-             Domain Rules           Read Projection
-                  │                       │
-                  └───────────┬───────────┘
-                              ▼
-                       Application Ports
-                              │
-                              ▼
-                     PostgreSQL Adapter
-                              │
-                              ▼
-                    Product-owned Database
-```
-
-Each workflow has its own edit boundary. Finance example:
+For example, `modules/<owner>/server/src/` can group use cases and common rules as follows. These are illustrative choices, never a required set of files.
 
 ```text
 modules/finance/server/src/
-├── domain/
-│   ├── invoices/
-│   ├── payments/
-│   ├── journals/
-│   ├── receivables/
-│   └── bank_reconciliation/
-├── application/
-│   ├── commands/
-│   │   ├── invoices/
-│   │   ├── payments/
-│   │   └── journals/
-│   ├── queries/
-│   │   ├── invoices/
-│   │   └── receivables/
-│   └── ports/
-├── adapters/
-│   ├── http/
-│   ├── postgres/
-│   └── jobs/
-└── public/
-    ├── invoices/
-    ├── payments/
-    └── journals/
+├── lib.rs
+├── invoices/
+│   ├── mod.rs
+│   ├── create.rs
+│   ├── approve.rs
+│   ├── cancel.rs
+│   ├── list.rs
+│   ├── detail.rs
+│   ├── model.rs
+│   ├── rules.rs
+│   ├── ports.rs
+│   ├── http.rs
+│   └── postgres.rs
+├── payments/
+│   ├── mod.rs
+│   ├── receive.rs
+│   ├── refund.rs
+│   ├── reconcile.rs
+│   └── model.rs
+├── banking/
+├── receipts/
+└── reconciliation/
 ```
 
-Rules:
+If creation grows more complex, expand that use case independently. This example groups reads and infrastructure where useful. Rust module declarations connect the files in either layout.
 
-- Domain does not depend on Axum, SQL, Dioxus or the network.
-- Commands own state change, authorization checks and idempotency. Queries read without changing business state.
-- Other modules call only through the public interface and approved contracts.
-- Composition assembles dependencies and routes; it holds no business implementation.
-- Cross-product work uses published contracts, outbox and reconciliation as appropriate.
-- Never wait on a remote service inside a database transaction.
-- Generated SQL must be fixed at the generator source so output is partitioned by workflow, with statement and positional-binding equivalence verified.
+```text
+modules/finance/server/src/invoices/
+├── mod.rs
+├── model.rs
+├── rules.rs
+├── approve.rs
+├── cancel.rs
+├── ports.rs
+├── create/
+│   ├── command.rs
+│   └── validation.rs
+├── queries/
+│   ├── list.rs
+│   └── detail.rs
+└── adapters/
+    ├── http.rs
+    └── postgres.rs
+```
 
-Plan 1 file separation preserves existing behavior and transaction boundaries. Actual database-ownership separation is Plan 2 work.
+- `lib.rs` registers features. Each feature exposes only named operations and types through its small public interface. Preserve the owner's published facade for existing consumers. No feature or owner imports another's private domain, commands, queries, adapters or storage.
+- Dependencies point inward. Domain rules and value types are independent of Axum, HTTP, SQL, databases, networks, Dioxus and other UI. Application use cases own orchestration. Commands authorize changes, apply shared domain invariants, own idempotency and coordinate transactions. Queries authorize reads and never change business state.
+- Application code defines the ports it needs. Inbound HTTP and job adapters call the authorized application entry points. PostgreSQL and external adapters implement outbound ports. Composition wires these dependencies and routes without business logic.
+- Preserve existing behavior, permissions, transaction ownership, atomicity, retry handling and rollback in Plan 1. Keep cross-owner transactions intact. Cross-product work uses published contracts, outbox and reconciliation where appropriate. Never wait on a remote service in a database transaction. Service and database separation belong to Plan 2.
+- Partition generated SQL and registries by feature at the generator. Check statement identity, execution order and positional bindings before and after every move.
 
 ### 2.3 Frontend architecture
 
-Finance example:
+Use the same feature and use-case names as the backend and tests. This Finance example uses `products/<product>/ui/src/`.
 
 ```text
 products/finance/ui/src/
 ├── lib.rs
-├── routes/
-│   ├── invoices.rs
-│   ├── payments.rs
-│   └── journals.rs
-├── pages/
-│   ├── invoices/
-│   │   ├── list.rs
-│   │   ├── detail.rs
-│   │   ├── editor.rs
-│   │   └── filters.rs
-│   ├── payments/
-│   └── journals/
-├── ports/
-│   ├── invoices/
-│   ├── payments/
-│   └── journals/
-└── navigation/
+├── invoices/
+│   ├── mod.rs
+│   ├── list.rs
+│   ├── detail.rs
+│   ├── create.rs
+│   ├── edit.rs
+│   ├── approve.rs
+│   └── port.rs
+├── payments/
+├── banking/
+├── dashboard/
+└── reports/
 ```
 
-- Split `screens.rs` by workflow.
-- Split `port.rs` into capability-specific traits and adapters.
-- Keep a compatibility facade for existing callers until migration completes.
-- Move reusable business components to `modules/<owner>/ui/`.
-- Split `foundation.rs` by UI component group.
-- Split the Launcher by product, with each product assembling its own routes.
-- Use one business UI set for Standalone and Shell.
-- Use `FormDrawer` for long forms opened from the current page, per the standing UI rule in [AGENTS.md](AGENTS.md): fixed header, scrolling body, full viewport width on small screens; dedicated full-page forms stay inline and small confirmations, search and pickers may remain dialogs.
+- Keep pages, forms, tables, interaction state, capability ports and their adapters with the feature that uses them. Preserve necessary compatibility facades with named callers and removal conditions. Remove multi-workflow implementations from `screens.rs` and `port.rs`. For products still using `ui-dioxus/`, split in place until the legacy `ui/` can be safely retired.
+- Reusable business components live in `modules/<owner>/ui/src/<feature>/`. Design-system primitives live in `platform/ui/`. Split `foundation.rs` by component group and responsibility. Keep one Dioxus UI for standalone and Shell on Web/WASM and macOS Native through Blitz. Platform differences stay in adapters.
+- Keep any `routes.rs` thin. The Launcher selects products. Each product assembles its own feature routes and navigation. Keep route registration separate from business implementation.
+- Preserve the design system and [FormDrawer rule](AGENTS.md). Long forms opened from the current page use a right drawer with a fixed header, scrolling body and full viewport width on small screens. Dedicated full-page forms stay inline. Small confirmations, searches and pickers may remain dialogs.
 
 ### 2.4 Reduce file collisions
 
-Give each workflow separate file ownership from the start:
+Grant exclusive paths by feature or by use case within a feature. Never assign a directory at the same time as one of its children. For example, independent Finance changes could use these grants.
 
 | Worker | Writable scope |
 | --- | --- |
-| Finance Invoice Backend | `domain/invoices/` and related application/adapters |
-| Finance Payment Backend | `domain/payments/` and related application/adapters |
-| Finance Invoice UI | `pages/invoices/` and `ports/invoices/` |
-| Finance Journal UI | `pages/journals/` and `ports/journals/` |
+| Finance invoice creation | `modules/finance/server/src/invoices/create.rs` |
+| Finance invoice approval | `modules/finance/server/src/invoices/approve.rs` |
+| Finance Payment Backend | `modules/finance/server/src/payments/` |
+| Finance Invoice UI | `products/finance/ui/src/invoices/` |
+| Finance Payment UI | `products/finance/ui/src/payments/` |
 | Composition Worker | Assigned route and dependency assembly |
 | Shared UI Worker | Approved shared components |
 | Contract Worker | Approved contracts and affected callers |
@@ -313,7 +335,7 @@ Serialized write authority is required for:
 - Migration sequence
 - Git and GitHub mutations
 
-Pre-split registration by owner and workflow so editing an already-registered workflow never requires touching root registration again. Extend the existing Rust architecture checks to verify dependency direction, workflow boundaries, files combining multiple responsibilities and the reintroduction of collision points. Use line count only as a signal together with responsibility count and editor count; never split files by a number alone.
+Pre-split registration by product, owner and feature so editing an already-registered workflow never requires touching root registration again. Extend the existing Rust architecture checks to verify dependency direction, workflow boundaries, files combining multiple responsibilities and the reintroduction of collision points. Use line count only as a signal together with responsibility count and editor count; never split files by a number alone.
 
 ### 2.5 Workspace and build cache
 
@@ -368,19 +390,25 @@ Each vector must invoke `cargo` with `check`, `test`, `build` or `clippy`, and m
 
 Workers may write code, investigate and prepare tests in parallel while compile work queues centrally.
 
+<a id="architecture-gate"></a>
+
 ### 2.6 Architecture Gate
 
 **Every item must pass before Plan 2 starts.**
 
 - [ ] Every workspace member audited, including modules, products, platform and launcher
-- [ ] Every Backend owner has separated its independent workflows
-- [ ] Every product UI has separated screens and ports by workflow
+- [ ] Independent review accepts both Finance and Commercial pilots across backend and Dioxus, including comparable measurements and limitations. The rollout applies only proven improvements and accounts for every owner
+- [ ] Every backend and product UI has clear feature and use-case boundaries with matching business names in tests, feature-local screens and ports, and a maintained guide for each module owner
+- [ ] An unfamiliar contributor can find a workflow, its public entry point and tests by business name. An AI worker can complete a scoped change with explicit dependencies and exclusive feature paths
+- [ ] Domain, application ports, commands, queries and adapters obey inward dependency rules inside each feature. Cross-owner callers use only approved public contracts
+- [ ] Shared code has a real owner and demonstrated consumers. No misplaced cross-owner business logic, duplicated domain rules, unnecessary layers, unused abstractions or unjustified crates remain
 - [ ] Shared Platform and Composition hold no multi-workflow business implementation gathered into central files
 - [ ] Registration and shared contracts have clear owners
 - [ ] Every workflow has a verifiable file boundary and dependency boundary
-- [ ] Concurrent edits to multiple workflows are tested inside one product and across products
+- [ ] Human and AI parallel work is demonstrated through disjoint edits to multiple features within a module, within a product and across products
 - [ ] No overlapping file writes and no build target created outside the project
-- [ ] Focused compile, tests, affected callers and architecture checks pass
+- [ ] Focused compile, tests, affected callers, architecture, catalogue, structure and documentation checks pass
+- [ ] Relocation causes no regression in behavior, permissions, contracts, data, SQL statements and positional bindings, transaction boundaries or retry outcomes. Browser checks cover actual UI changes
 - [ ] Independent review passes for every changed part
 - [ ] Integration and GitHub evidence is traceable to a verified SHA
 
@@ -598,7 +626,7 @@ Continue the existing GitHub work directly:
 - [BUILD-19 — Publish and Rollback #166](https://github.com/erpx-os/erpx-core/issues/166)
 - [BUILD-21 — End-to-End Workflow #168](https://github.com/erpx-os/erpx-core/issues/168)
 
-Add issues for the AI-generated overdue-invoice dashboard, scheduled notifications, authorized recipients and delivery reconciliation, linked to the existing BUILD and GRAPH work. Plan 1 prepares the boundaries and interfaces; real AI Builder delivery is Plan 2 work.
+Add issues for the AI-generated overdue-invoice dashboard, scheduled notifications, authorized recipients and delivery reconciliation, linked to the existing BUILD and GRAPH work. Plan 1 limits AI extensions to authorized public feature contracts. The AI Builder runs in Plan 2 under the safety and verification rules below.
 
 <a id="adaptive-parallelism"></a>
 <a id="adaptive-native-parallelism"></a>
@@ -687,7 +715,7 @@ Task ID
 GitHub Issue
 Product
 Business Owner
-Workflow
+Workflow (feature and use case)
 Base SHA
 Worker ID (local private only)
 Allowed Write Paths
@@ -779,25 +807,29 @@ PY
 
 Disposition by live status: **In Progress** — reconcile current owners, latest commits and dirty work, then continue or hand off a confirmed inactive grant. **In Review and Verification** — match evidence to the integrated revision, check missing criteria independently and return concrete failures for repair without rerunning unchanged proof by default. **Blocked** — assign a specific unblock action, dependency and next check; release the physical slot for other work while an external dependency is pending. **Backlog** — begin every safe independent step now. **Done** — retain existing evidence; reopen the same ID only for a proven regression or invalid evidence, lowering the reported count.
 
+<a id="par-criteria"></a>
+
 ### 6.1 Plan 1 milestone: Parallel Architecture & Agent Readiness
 
-| Stable ID | Work |
+Update these existing acceptance criteria in place. Preserve prior evidence and valid completed work. The [delivery order](#feature-rollout) governs all new assignments.
+
+| Stable ID | Acceptance focus |
 | --- | --- |
-| PAR-01 | Establish ownership and dependency inventory |
-| PAR-02 | Introduce single-lead handoff and worker coordination |
-| PAR-03 | Enforce workspace-local build caches |
-| PAR-04 | Establish serialized Cargo verification |
-| PAR-05 | Decompose backend workflows |
-| PAR-06 | Decompose product Dioxus screens |
-| PAR-07 | Split client ports and adapters |
-| PAR-08 | Decompose shared UI and design system |
-| PAR-09 | Decompose composition and launcher routing |
-| PAR-10 | Partition generated SQL and registries |
-| PAR-11 | Enforce architecture and ownership checks |
-| PAR-12 | Establish AI extension boundaries |
-| PAR-13 | Remove superseded goals, plans and caches |
-| PAR-14 | Validate concurrent agent execution |
-| PAR-15 | Certify architecture across all workspace members |
+| PAR-01 | Map owners, features, use cases, dependencies, callers, transaction boundaries and collision hotspots from actual code and WIP |
+| PAR-02 | Apply single-lead handoff and exclusive worker ownership to features, use cases and shared resources |
+| PAR-03 | Enforce and measure workspace-local build caches |
+| PAR-04 | Serialize focused Cargo verification batches on the root target |
+| PAR-05 | **Backend Vertical Slice Decomposition** — Group backend responsibilities by business feature with inward dependencies and preserved transactions |
+| PAR-06 | **Dioxus Feature and Use Case Decomposition** — Group Dioxus screens, state and interactions by matching business feature |
+| PAR-07 | **Feature-owned Ports and Adapters** — Keep capability-specific ports and adapters with the owning feature and verify callers |
+| PAR-08 | **Shared UI and Component Ownership** — Separate shared UI by component and responsibility, keeping business UI with its owner |
+| PAR-09 | **Composition and Registration Boundaries** — Partition Composition, Launcher routing and registration by product and feature |
+| PAR-10 | **Generated SQL and Registry Partition** — Partition generated SQL and registries by feature and prove statement and positional-binding equivalence |
+| PAR-11 | **Logical Architecture Validation** — Check feature boundaries, dependency direction, ownership and conflicting edits across transition layouts |
+| PAR-12 | **AI Capability Boundaries** — Limit AI extensions to authorized public feature contracts |
+| PAR-13 | Safely retire superseded instructions, paths and obsolete caches after caller and recovery checks |
+| PAR-14 | **Parallel Development Validation** — Compare both pilots and demonstrate parallel human and AI development within modules, within products and across products |
+| PAR-15 | **Full Architecture Certification** — Certify the full Architecture Gate across all workspace members with independent evidence |
 
 Split child issues by owner and product only where real work exists, using IDs such as `PAR-05-FINANCE` and `PAR-06-PEOPLE`. Check existing issues before creating any, prevent duplicates, and use GitHub parent/dependency relationships. Keep the PAR denominator separate from Foundation, ARCH, GRAPH and BUILD.
 
@@ -809,13 +841,13 @@ Plan 2 uses the existing milestones: P04 Shell readiness; P05 Product delivery; 
 
 The Lead reports to the owner in Thai every 15 minutes, separately on: Architecture readiness; Rust Backend implementation; Dioxus UI implementation; AI Builder and Workflow Engine; Verification; Release readiness; Migration; TypeScript/Next.js retirement; Active Workers, Ready Queue, Integration Queue and dirty paths; and GitHub Board Done with the verified SHA. Board Done comes only from Project #1 read-backs in its own dimension and never drives allocation. Never present commit counts, worker counts or created files as workflow success, and surface the oldest blocker with its next unblock action. A report is never a stopping point.
 
-## 7. Cleanup — restart from correct data
+## 7. Cleanup and preservation
 
 ### 7.1 Governing documents
 
 | File | Role after cleanup |
 | --- | --- |
-| `GOAL.md` | Master Goal 5.0, architecture, agent execution and exit criteria |
+| `GOAL.md` | Master Goal 5.1, architecture, agent execution and exit criteria |
 | `AGENTS.md` | Working rules and permissions |
 | `docs/production-plan.md` | Delivery sequence and acceptance gates |
 | `CONTEXT.md` | Business vocabulary |
@@ -827,8 +859,8 @@ Repository and GitHub documents use English; owner reports use Thai.
 
 ### 7.2 Retire superseded plans
 
-- This rewrite replaces GOAL v4.4 with Master Goal 5.0 as the single versioned goal. Never keep multiple active GOAL versions.
-- Remove instructions that conflict with Master Goal 5.0 from active documentation.
+- Master Goal 5.1 updates 5.0 in place. Keep prior integrations and migration progress. Never keep multiple active GOAL versions.
+- Remove instructions that conflict with Master Goal 5.1 from active documentation.
 - Fold still-valid handoff content into the single resume procedure above.
 - Retired: `plans/central-core-rust-wave.md` removed from the active path after reference and Git status checks; recoverable at `4c841be58fc37b30f7b079572606f13c1fd75969`. Remove other expired plans from the active path.
 - Move any still-valid condition from `p04-ready-plan.md` into the governing plan and its issue before retiring that document.
@@ -840,7 +872,7 @@ These removals are sequenced PAR-13 follow-up work under exclusive grants and Le
 
 ### 7.3 One-time build-cache reset
 
-As decided, clear the existing ERPX build cache once and rebuild from zero, in this order:
+Preserve evidence of the original one-time decision. Updating the architecture does not authorize another reset. If the original reset is still outstanding, verify that fact and follow the existing serialized procedure once.
 
 1. Inspect processes, working directories, Git WIP and resource leases.
 2. Stop only ERPX build workers using the cache.
@@ -862,8 +894,8 @@ As decided, clear the existing ERPX build cache once and rebuild from zero, in t
 - Focused `cargo check` and `cargo test` for changed crates with `--locked`, consolidated into one queued run on the shared root target with one Cargo writer and no duplicate unchanged rebuilds; independent disposable-database lanes run in parallel on separate leases where safe.
 - Affected-caller checks for every changed contract or shared path.
 - Architecture, catalogue, documentation and `bun run structure:check` checks.
-- Contract compatibility and authorization checks.
-- Database migration safety and transaction integrity, including duplicate commands, retries and uncertain outcomes.
+- Contract compatibility and authorization checks, including permission failures and approved public feature interfaces.
+- Database migration safety and transaction integrity, including preserved transaction boundaries, duplicate commands, retries, rollback and uncertain outcomes. For SQL changes prove statement and positional-binding equivalence.
 - Browser interaction for any UI actually changed, through the user's existing authenticated session when available; never bypass authentication, and report explicitly if login prevents verification.
 - Independent review and a verified remote SHA before acceptance.
 
@@ -911,7 +943,7 @@ GitHub Update + Read-back
 
 Interactive UI issues require a reviewed, sanitized GIF from an actual functional click-through using synthetic fixtures, attached to the GitHub issue at closure with owner approval before publishing, linked to the commit and focused checks. Never use mock or fabricated images, and create no parallel evidence register.
 
-### 8.4 Master Goal 5.0 exit conditions
+### 8.4 Master Goal 5.1 exit conditions
 
 <a id="exit-conditions"></a>
 

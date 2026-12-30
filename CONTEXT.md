@@ -1,6 +1,6 @@
 # CONTEXT.md
 
-Business language for ERPX, independent of implementation. Current delivery scope and status belong in the [production plan](docs/production-plan.md).
+Business language for ERPX, independent of implementation. The [production plan](docs/production-plan.md#foundation) defines delivery scope. [Project #1](https://github.com/orgs/erpx-os/projects/1) tracks live status.
 
 **ERPX Apps**: ERPX's main workplace, bringing the Feed and available applications together for the person's chosen Company and Workspace.
 _Avoid_: Work as a separate product name.
@@ -307,6 +307,10 @@ _Avoid_: Module, Commercial Package when describing a workspace.
 **Commercial Package**: A versioned set of purchased capabilities, including the foundations needed to complete its supported workflows. A package does not confer a person's authority or certify a release.
 
 **Module**: The owner of a business process and its records, policies and transitions. A Module may support several Products or be shared without a separate Product.
+
+**Feature** — A business capability owned by a Module, such as Finance invoices. A Feature groups related Use Cases that share business terms and rules.
+
+**Use Case** — A specific goal for an actor, such as approving an invoice or viewing its details. The owner defines the required authority, allowed outcomes and effects. Use the same business name across the workflow and its tests.
 
 **Plugin**: An optional ERPX extension with Tiles or Cards that a Company can choose to make available in Apps.
 

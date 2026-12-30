@@ -142,19 +142,19 @@ Design rules that keep the platform coherent:
   keyboard support and accessible contrast.
 
 The decisions behind this design are recorded as ADRs, starting with
-[ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md)
-and [ADR-059](docs/adr/ADR-059-dioxus-foundation.md). The
+[ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md),
+[ADR-059](docs/adr/ADR-059-dioxus-foundation.md) and
+[ADR-060](docs/adr/ADR-060-feature-first-architecture.md). The
 [documentation index](docs/TOC.md) is the map to everything else.
 
 ## Documentation and public roadmap
 
 Start from the [documentation index](docs/TOC.md), the map to contracts,
-ADRs and evidence. For current work, read the
-[Foundation register](docs/status/foundation/queue.json) first — it is the
-source of truth — then [Community progress](docs/community/progress.md) for
-the five-dimension summary. The public
-[ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) shows
-the same phases as milestones M00 and P00 to P08 for outside readers.
+ADRs and evidence. Use the [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1)
+as the sole live source for work, ownership, priorities and progress.
+The [Foundation register](docs/status/foundation/queue.json) and generated
+summaries are historical references. For a change, start with the
+[feature and use-case guide](GOAL.md#feature-first).
 GitHub status alone never certifies completion: implementation,
 verification, release readiness, migration and Next.js retirement are
 reported separately from reviewed deliverables only. The fifteen named
@@ -219,7 +219,7 @@ full walkthrough and recovery commands are in the [Service Count quickstart](doc
 | Set up your environment or run checks | [Foundation quickstart](.devcontainer/foundation/README.md#contributor-quickstart) and [environment guide](docs/development/environment.md) |
 | Understand who owns a business rule | [Context map](CONTEXT-MAP.md) and [owner contracts](docs/contracts/next/README.md) |
 | Contribute code, tests, or docs | [Contributing](#contributing) below and [CONTRIBUTING.md](CONTRIBUTING.md) |
-| See current work and pick a task | [Public roadmap](https://github.com/orgs/erpx-os/projects/1), [Community progress](docs/community/progress.md) and the [Foundation register](docs/status/foundation/queue.json) |
+| See current work and pick a task | [Public roadmap](https://github.com/orgs/erpx-os/projects/1) and [Foundation plan](docs/production-plan.md#foundation) |
 | Report a vulnerability | [SECURITY.md](.github/SECURITY.md) — privately, never in a public issue |
 | Understand a past decision | [ADR index](docs/adr/README.md) and [recovery guide](docs/recovery.md) |
 

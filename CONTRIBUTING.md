@@ -1,6 +1,6 @@
 # Contributing to ERPX
 
-ERPX is moving to a Rust modular monolith and a shared Dioxus interface. Existing Next.js routes remain until their replacements pass verification. Follow [ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md) and the [current delivery plan](docs/production-plan.md). A foundation, passing smoke test or historical receipt does not establish that a business owner has migrated.
+ERPX uses one Cargo workspace for the Rust backend and shared Dioxus interface. Independent product services and databases are planned for Plan 2. Existing Next.js routes remain until their replacements pass verification. Follow [ADR-060](docs/adr/ADR-060-feature-first-architecture.md) and the [current delivery plan](docs/production-plan.md#foundation). A foundation, passing smoke test or historical receipt does not establish that a business owner has migrated.
 
 ## Start here
 
@@ -23,7 +23,7 @@ Ports `3000`, `3001` and `8080` belong to other projects. The development gatewa
 ## Make a focused change
 
 - Keep business rules and committed calculations in the owning Rust backend. Frontend domains own interaction state, not a duplicate business authority.
-- Preserve the `domain`, `application`, `adapters` and explicit `public` boundaries. Depend on an owner's public facade and ports rather than its implementation.
+- Find the [feature and use case](GOAL.md#feature-first) by business name. Keep the simplest cohesive structure that preserves inward dependencies. Use the owner's public API, keep rules in one place and match the use-case name across Rust, Dioxus and tests.
 - Put executable tests in their registered `tests/<lane>/<suite-owner>/` location. Keep fixtures fictional and helpers outside executable suite folders.
 - Update the current owner contract when behavior changes. Keep [docs/production-plan.md](docs/production-plan.md) as the sole active delivery plan and link new documentation from [docs/TOC.md](docs/TOC.md).
 - Do not rewrite dated evidence, checksums or historical acceptance statements to describe a new implementation.
@@ -35,47 +35,19 @@ For a clean CI candidate, use `bun run test:ci --base=<sha> --head=<sha>` from t
 
 ## GitHub project workflow
 
-The public [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1)
-(`erpx-os` project 1, linked to `erpx-os/erpx-core`) is the outside view of
-current work. Milestones 1 to 10 mirror M00 and P00 to P08. The version-controlled
-source of truth stays in this repository:
-[`docs/status/foundation/queue.json`](docs/status/foundation/queue.json) owns
-engineering state, [`docs/community/mapping.json`](docs/community/mapping.json)
-owns the stable-ID to GitHub mapping, and
-[`scripts/community/sync.py`](scripts/community/sync.py) owns idempotent
-synchronization through the authenticated `gh` CLI.
+The [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1)
+is the sole live source of work, ownership, priorities and progress. Local
+queues, mapping snapshots and generated reports are historical. Never sync
+their status back to GitHub.
 
-- **Read the register before the project.** Always re-read `queue.json`,
-  the newest handoff and `AGENTS.md` before relying on any GitHub status.
-  `review` in the queue means awaiting lead review and is never shown as
-  done. GitHub status alone never certifies completion.
-- **Only the lead and maintainers mutate GitHub.** Contributors and workers
-  do not create or edit project fields, milestones, issues or labels, do not
-  move cards to claim work, and do not publish project updates. Return
-  evidence in your pull request or report instead, and let the lead sync in
-  one reviewed batch. A temporary agent assignment never becomes a GitHub
-  issue.
-- **Picking up work.** Community contributors pick up `Ready` items labelled
-  `good first issue` or `help wanted` only when the queue shows them
-  unclaimed. Actively claimed work is never advertised as available, even if
-  its project status was not updated. When in doubt, ask in the issue before
-  starting.
+- **Picking up work.** Look for unclaimed `Ready` items labelled `good first issue` or `help wanted`. Ask in the issue when ownership is unclear.
+- **Project updates.** Return evidence in your pull request or report. The Active Lead coordinates review and confirms the result of serialized, authorized GitHub updates after remote-SHA verification. Keep temporary assignments private.
 - **Views are UI-only.** The fifteen named roadmap, board and readiness views
   are configured by a maintainer in the GitHub web UI following
   [`docs/community/views.md`](docs/community/views.md). They cannot be
   created from this repository or the sync tool, so never claim a view exists
   because it is documented here, and never report progress from a view.
-- **Progress stays five-dimensional.** Implementation, verification, release
-  readiness, migration and Next.js retirement are reported separately as
-  counts from the queue in [`docs/community/progress.md`](docs/community/progress.md),
-  with explicit unknowns — never as agent percentages, commit counts or
-  elapsed time.
-- **Sync is maintainer work.** Before any sync, re-read the queue, inspect
-  live GitHub state, and review `python3 scripts/community/sync.py plan`
-  dry run. Never store tokens or raw API responses in Git. Never delete
-  issues, projects or milestones automatically; nothing in this workflow
-  authorizes deletion as a shortcut. After a sync, verify the remote
-  project, milestone and issue state independently before refilling work.
+- **Progress.** Report implementation, verification, release readiness, migration and Next.js retirement separately, with explicit unknowns. Board status alone cannot prove workflow correctness or production readiness.
 - **Stay safe to publish.** Before anything public is proposed, scan for
   credentials, private hostnames, customer data, operational logs and agent
   transcripts. New community requests enter triage before becoming approved

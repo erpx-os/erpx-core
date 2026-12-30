@@ -1,10 +1,10 @@
 # ERPX Foundation 1.5
 
-Requirements for the new development base. Use the work register in this folder to check actual status. The target structure is still being migrated.
+Requirements for the new development base. Use [Project #1](https://github.com/orgs/erpx-os/projects/1) for current status. Follow [Master Goal 5.1](../../../GOAL.md#feature-first) and [ADR-060](../../adr/ADR-060-feature-first-architecture.md) for feature and use-case placement. Keep existing sound boundaries.
 
 ## Scope of the redesign
 
-**Both legacy Rust and new code may be changed.** The count of 42 is reference data as of the branch-merge date; there is no requirement to keep the same number. Crates may be moved, split, merged, or renamed when doing so reduces unnecessary dependencies and clarifies ownership. Explain the rationale and impact on ADR-052 and ADR-058 before approving the new structure.
+**Both legacy Rust and new code may be changed.** The count of 42 is reference data as of the branch-merge date; there is no requirement to keep the same number. Keep the single Cargo workspace. Split a crate only with evidence from dependencies or measured build costs. Explain the rationale and impact on ADR-052 and ADR-058 before approving the new structure.
 
 | Area | Package goal | Scope to verify |
 | --- | --- | --- |
@@ -27,16 +27,18 @@ Requirements for the new development base. Use the work register in this folder 
 
 **Hexagonal Architecture: Ports and Adapters.** The business layer defines what the system does and what it must request externally. HTTP, UI, queue, and database adapters conform to this contract. Apply this to Core, Account, standalone apps, Shell, Customer, and Enterprise extensions according to each part's role.
 
+These are logical boundaries within a feature. A cohesive file can serve a small use case. Split a complex operation internally only where that helps the owner maintain, test or review it. Reuse the same domain rules across slices.
+
 | Boundary | Responsibility | Verifiable by |
 | --- | --- | --- |
-| `domain/` | Business rules, data types, and valid state transitions | Test in Rust without opening a database, network, or UI |
-| `application/commands/` | Accept state-change intent; check permission; coordinate rules, transaction, and resubmission | A re-submitted duplicate command causes no duplicate business effect |
-| `application/queries/` | Check read permission; fetch display data and filter fields | Re-reading causes no business-state change or hidden command |
-| `public/` and `application/ports/` | Expose inbound call points; name outbound capabilities the work requires | External callers use the published contract and never access another owner's tables directly |
-| `adapters/` | Convert HTTP and queue messages into commands or read requests; connect SQLx and external APIs | Swap the adapter for a fake and reuse the same contract test suite |
+| Domain model and rules | Business rules, data types, and valid state transitions | Test in Rust without opening a database, network, or UI |
+| Command use case | Accept state-change intent; check permission; coordinate rules, transaction, and resubmission | A re-submitted duplicate command causes no duplicate business effect |
+| Query use case | Check read permission; fetch display data and filter fields | Re-reading causes no business-state change or hidden command |
+| Feature API and application ports | Expose inbound call points; name outbound capabilities the work requires | External callers use the published contract and never access another owner's tables directly |
+| Inbound and outbound adapters | Convert HTTP and queue messages into commands or read requests; connect SQLx and external APIs | Swap the adapter for a fake and reuse the same contract test suite |
 | `platform/composition/` | Compose the adapters actually used in each install form | A standalone install pulls in no other app or Enterprise implicitly |
 
-**CQRS separates writes from reads by function.** Use it as the default in every use case. Start with read and write modules in the same service; using the same PostgreSQL database is allowed. Simple modules may use straightforward functions and types. Separate databases, services, queues, or Event Sourcing are not mandatory. Add read summary tables only when measurement or offline requirements show the maintenance cost is justified.
+**CQRS separates writes from reads by function.** Use it as the default in every use case. Start with read and write modules in the same service; using the same PostgreSQL database is allowed. Simple modules may use straightforward functions and types. Each product moves to its own service and database in Plan 2. CQRS itself requires no extra service, queue or Event Sourcing per use case. Add read summary tables only when measurement or offline requirements show the maintenance cost is justified.
 
 ### POS example: posting a 1,500 baht food charge to a room
 
@@ -118,9 +120,9 @@ Select the set with the smallest total space among equivalently tested groups: b
 | If changing | Target location | Decision rule |
 | --- | --- | --- |
 | Program startup | `apps/<id>/src/main.rs` and `launch.rs` | Select platform and open the app; keep the Apps ID at the launcher |
-| Multi-module page assembly | `products/<product>/ui/src/pages/` and `routes.rs` | Compose the same screens for standalone and Shell opening |
-| Module-specific business screens | `modules/<owner>/ui/src/screens/`, `components/`, `state/` | Input boxes, page-local state, and drafts separated per window |
-| Rules and data | `modules/<owner>/server/src/` | domain owns rules, application coordinates, adapters connect I/O, public exposes the contract |
+| Multi-module page assembly | `products/<product>/ui/src/<feature>/` or a cohesive feature file and thin routes | Use matching use-case names for standalone and Shell. Retain `ui-dioxus/` until legacy `ui/` retires safely |
+| Module-specific business screens | `modules/<owner>/ui/src/<feature>/` or a feature file | Input boxes, page-local state, and drafts separated per window |
+| Rules and data | `modules/<owner>/server/src/` | Find the feature by name. Its application use cases coordinate domain rules and ports behind a narrow public API |
 | Contracts and API callers | `modules/<owner>/contracts/`, `platform/contracts/`, and `platform/client/` | Module contracts stay with their owner; extract shared types and API callers; UI never accesses the database directly |
 | Design and navigation | `platform/ui/`, `platform/workplace/`, `platform/front/` | Separate shared components from Shell and storefront pages |
 | Operating system | `platform/runtime/ui/src/web/` and `macos/` | Separate window, file, printing, and notifications from business screens |
@@ -160,25 +162,26 @@ Select the set with the smallest total space among equivalently tested groups: b
 
 # Proposed structure
 
-Use ADR-058 and CONTEXT-MAP.md as the starting point for mapping old and new owners. Code that lets one app run both standalone and inside ERPX must have a single source. Users must not have to learn new steps merely because they open through Shell.
+Use ADR-058, ADR-060 and CONTEXT-MAP.md to map current owners and their use cases. These examples do not prescribe a layer tree. Code that lets one app run both standalone and inside ERPX must have a single source. Users must not have to learn new steps merely because they open through Shell.
 
 ```text
 erpx/
   Cargo.toml · Cargo.lock · rust-toolchain.toml
   .cargo/config.toml
   apps/<app>/                  entry point and platform selection
-  products/<product>/ui/       compose multi-module screens
+  products/<product>/ui/src/  assemble feature use cases and thin routes
   modules/<owner>/
+    README.md                  purpose, owner, use cases, interfaces, tests and extension guide
     contracts/                 commands and results shared when necessary
-    ui/                        Dioxus business screens
+    ui/src/<feature>/          reusable business UI
     server/src/
-      domain/                 business rules and co-changing data
-      application/
-        commands/             state changes and duplicate checks
-        queries/              permission-scoped reads
-        ports/                outbound contracts the application requires
-      adapters/               inbound and outbound adapters
-      public/                 owner-published call points
+      lib.rs                   registration and published interface
+      invoices/                illustrative business feature
+        approve.rs             application command
+        list.rs                authorized query
+        rules.rs               domain invariants used across operations
+        ports.rs               required capabilities
+        postgres.rs            persistence adapter
   platform/
     contracts/ · client/      shared contracts and API callers
     ui/ · workplace/ · front/  design system and Shell

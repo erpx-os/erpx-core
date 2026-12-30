@@ -1,6 +1,6 @@
 # ERPX Foundation 1.5
 
-Use the [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) and [architecture](architecture.md) on `codex/erpx-dioxus-foundation`. The Muse Ember 1.1 lead coordinates the branch. Muse Ember 1.1 workers receive disjoint paths, a base revision, a check and a return condition. Only the lead closes work after review. Keep the original Rust migration ledger unchanged.
+Use the [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) and [architecture](architecture.md) on `codex/erpx-dioxus-foundation`. Codex coordinates the branch unless the owner hands the single lead role to Muse Ember 1.1. Muse Ember 1.1 workers receive disjoint paths, a base revision, a check and a return condition. Only the lead closes work after review. Keep the original Rust migration ledger unchanged.
 
 ## Start here
 
@@ -11,7 +11,7 @@ Open [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) for re
 | Phase | Read first | Inspect or reproduce |
 | --- | --- | --- |
 | P00 | [Source inventory](inventory/source.json) · [handoff](delivery/handoff.md) · [recovery](delivery/recovery.md) | [1,513 entries and 168 candidates](trace/README.md) · [Rust registrations](mounts/README.md) · [migration review](delivery/migration.csv) |
-| P01 | [Architecture](architecture.md) · [decision](../../adr/ADR-059-dioxus-foundation.md) · [terms](delivery/words.md) · [boundaries](delivery/boundaries.md) | [Crates](delivery/crates.csv) · [branches](delivery/branches.md) · [Open Core](delivery/community.md) · [board export](community.csv) |
+| P01 | [Architecture](architecture.md) · [decision](../../adr/ADR-060-feature-first-architecture.md) · [terms](delivery/words.md) · [boundaries](delivery/boundaries.md) | [Crates](delivery/crates.csv) · [branches](delivery/branches.md) · [Open Core](delivery/community.md) · [board export](community.csv) |
 | P02 | [App](contracts/app.md) · [access](contracts/access.md) · [data](contracts/data.md) · [transactions](contracts/transactions.md) | [UI](contracts/ui.md) · [extensions](contracts/extensions.md) · [operations](contracts/operations.md) · [testing](contracts/testing.md) |
 
 Run from the repository root with Python 3.11+ and the pinned Rust toolchain.
@@ -24,7 +24,7 @@ python3 scripts/docs/foundation-crates.py --check
 cargo test --locked -p erpx-talent-server --test talent_attachment_lease
 ```
 
-Use the [handoff procedure](delivery/handoff.md) for new assignments. The board file is a local projection. The GitHub Projects API requires project access before publication can be verified.
+Resume through [Master Goal 5.1](../../../GOAL.md#start-or-resume). Project #1 is the only live registry. Local reports, board exports and previous handoffs are historical references.
 
 ## M00 and P00-BASE
 

@@ -1,8 +1,8 @@
 # Architecture decisions
 
-Current development reading order on `codex/erpx-dioxus-foundation`: [ADR-059 Dioxus Foundation](ADR-059-dioxus-foundation.md), then [ADR-052 Rust backend and domain-aligned frontend](ADR-052-rust-backend-and-domain-aligned-frontend.md), then [ADR-051 Holding addresses](ADR-051-holding-addresses-and-workspace-paths.md), [ADR-050 Apps/Work](ADR-050-apps-feed-and-work-retirement.md), and [ADR-049 independent apps](ADR-049-product-app-workspaces-and-development-verification.md) where not superseded below. Historical decisions retain their original text; supersession notices identify the parts that no longer govern development. [README recovery](../../README.md#recovery) replaces the removed standalone cutover document.
+Current development reading order on `codex/erpx-dioxus-foundation`: [ADR-060 Feature-first architecture](ADR-060-feature-first-architecture.md), [ADR-059 Dioxus Foundation](ADR-059-dioxus-foundation.md), then [ADR-052 Rust backend and domain-aligned frontend](ADR-052-rust-backend-and-domain-aligned-frontend.md), then [ADR-051 Holding addresses](ADR-051-holding-addresses-and-workspace-paths.md), [ADR-050 Apps/Work](ADR-050-apps-feed-and-work-retirement.md), and [ADR-049 independent apps](ADR-049-product-app-workspaces-and-development-verification.md) where not superseded below. Historical decisions retain their original text; supersession notices identify the parts that no longer govern development. [README recovery](../../README.md#recovery) replaces the removed standalone cutover document.
 
-Reviewed 2026-12-17. Decisions retain their identifiers and original rationale; implementation acceptance is recorded separately. Current direction: ADR-059 (Dioxus foundation) over ADR-052 (Rust modular monolith); ADR-020/024 describe the retained Next.js runtime during migration, not the target stack on this branch; configured file storage: ADR-035/036; Sandbox pricing: ADR-037; manual currencies and immutable money snapshots: ADR-038.
+Reviewed 2026-12-30. Decisions retain their identifiers and original rationale; implementation acceptance is recorded separately. ADR-060 supersedes only ADR-052's prescribed internal layer directories and retains ADR-058 owner placement. Current direction: ADR-059 (Dioxus foundation) over ADR-052 (Rust modular monolith); ADR-020/024 describe the retained Next.js runtime during migration, not the target stack on this branch; configured file storage: ADR-035/036; Sandbox pricing: ADR-037; manual currencies and immutable money snapshots: ADR-038.
 
 | Decision | Current disposition |
 | --- | --- |
@@ -70,7 +70,7 @@ Historical Rust terms and dated rollout evidence in older decisions apply to tha
 
 - [ADR-051: Holding addresses and workspace paths](ADR-051-holding-addresses-and-workspace-paths.md) — development host identity, explicit scope and shared app namespaces.
 
-- [ADR-052: Rust modular monolith and domain-aligned frontend](ADR-052-rust-backend-and-domain-aligned-frontend.md) — accepted development migration and sequential container preparation.
+- [ADR-052: Rust modular monolith and domain-aligned frontend](ADR-052-rust-backend-and-domain-aligned-frontend.md) — internal layout partially superseded by [ADR-060](ADR-060-feature-first-architecture.md). Owner boundaries and transaction guarantees remain in force.
 
 - [ADR-053: Explicit PDF seed Key Usage prohibitions](ADR-053-explicit-pdf-seed-key-usage-prohibitions.md) — preserve explicit prohibitions and record the narrow legacy-oracle security exception.
 
@@ -79,3 +79,5 @@ Historical Rust terms and dated rollout evidence in older decisions apply to tha
 - [ADR-058: Module-first workspaces](ADR-058-module-first-workspaces.md)
 
 - [ADR-059 — Dioxus Foundation](ADR-059-dioxus-foundation.md)
+
+- [ADR-060 — Feature-first architecture and vertical use cases](ADR-060-feature-first-architecture.md)
