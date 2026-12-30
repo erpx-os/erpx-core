@@ -12722,9 +12722,35 @@ impl<T: Transport> HttpFinancePort<T> {
             Ok(reply) => {
                 let malformed =
                     || FinanceError::Unavailable("malformed sales receipt export".into());
-                let data = data_of(&reply.body)?;
-                let export = sales_receipt_export_of(&data).ok_or_else(malformed)?;
-                Ok(Some(export))
+                let content = reply.body;
+                let detail = self.sales_receipt_data(id)?.ok_or_else(malformed)?;
+                let sha_ok = detail.sha256.len() == 64
+                    && detail
+                        .sha256
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+                if content.is_empty()
+                    || content.len() > 2 * 1024 * 1024
+                    || !content.starts_with("<!doctype html><html lang=\"en\">")
+                    || !sha_ok
+                    || detail.document_number.is_empty()
+                    || !content.contains(&format!(
+                        "<title>Receipt {}</title>",
+                        html_escape(&detail.document_number)
+                    ))
+                    || !erpx_client::visit_download::verified(
+                        content.as_bytes(),
+                        content.len(),
+                        &detail.sha256,
+                    )
+                {
+                    return Err(malformed());
+                }
+                Ok(Some(SalesReceiptExportData {
+                    content,
+                    sha256: detail.sha256,
+                    document_number: detail.document_number,
+                }))
             }
             Err(FetchError::Http {
                 status: 404,
@@ -24058,12 +24084,19 @@ fn field_sales_receipt_of(
     })
 }
 
-fn sales_receipt_export_of(data: &Value) -> Option<SalesReceiptExportData> {
-    Some(SalesReceiptExportData {
-        content: req_text(data, "content")?,
-        sha256: req_text(data, "sha256")?,
-        document_number: req_text(data, "documentNumber")?,
-    })
+fn html_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn issued_sales_receipt_of(
@@ -39903,6 +39936,86 @@ mod detail_tests {
         assert_eq!(
             run(port.export_sales_receipt("receipt-1")).expect_err("other code"),
             FinanceError::Unavailable("The customer receipt is unavailable.".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    fn sales_receipt_detail_reply(document_number: &str, sha256: &str) -> String {
+        serde_json::json!({
+            "data": {
+                "sha256": sha256,
+                "status": "issued",
+                "receipt": {"id":"receipt-1","company_id":"co-1","payment_id":"pay-1","document_number":document_number,"receipt_date":"2026-09-20","currency":"THB","amount_minor":10701,"snapshot_json":"{}","export_sha256":sha256,"issued_by":"user-1","issued_at":1700000000,"payment_status":"settled","payment_version":3},
+                "snapshot": {"companyName":"Acme Holding","customerName":"Acme Co","customerCode":"CUST-1","documentNumber":document_number,"date":"2026-09-20","currency":"THB","amountMinor":10701,"bankReference":"BANK-9","paymentId":"pay-1","journalId":"journal-9","paymentVersion":3,"allocations":[{"invoiceId":"inv-1","invoiceNumber":"INV-1","amountMinor":10701}]}
+            },
+            "context": {"permissions": ["finance.read"]}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn sales_receipt_export_reads_raw_html_and_verifies_retained_digest() {
+        let content = "<!doctype html><html lang=\"en\"><title>Receipt RCP-1</title>";
+        let sha256 = "343ff44b2369ce922e222cbbbea4e44c57e53b32f531ca633478083fc3fa134c";
+        let (port, seen) = get_port(vec![
+            reply(content),
+            reply(&sales_receipt_detail_reply("RCP-1", sha256)),
+        ]);
+        let export = run(port.export_sales_receipt("receipt-1"))
+            .expect("exported")
+            .expect("some");
+        assert_eq!(export.content, content);
+        assert_eq!(export.sha256, sha256);
+        assert_eq!(export.document_number, "RCP-1");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 2);
+        assert!(
+            calls[0].ends_with("/finance/sales/receipts/receipt-1/export"),
+            "{}",
+            calls[0]
+        );
+        assert!(
+            calls[1].ends_with("/finance/sales/receipts/receipt-1"),
+            "{}",
+            calls[1]
+        );
+    }
+
+    #[test]
+    fn sales_receipt_export_rejects_tampered_bytes_and_wrong_document() {
+        let sha256 = "343ff44b2369ce922e222cbbbea4e44c57e53b32f531ca633478083fc3fa134c";
+        let tampered = "<!doctype html><html lang=\"en\"><title>Receipt RCP-1</title>tampered";
+        let (port, seen) = get_port(vec![
+            reply(tampered),
+            reply(&sales_receipt_detail_reply("RCP-1", sha256)),
+        ]);
+        assert_eq!(
+            run(port.export_sales_receipt("receipt-1")).expect_err("tampered bytes"),
+            FinanceError::Unavailable("malformed sales receipt export".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+        let content = "<!doctype html><html lang=\"en\"><title>Receipt RCP-1</title>";
+        let (port, seen) = get_port(vec![
+            reply(content),
+            reply(&sales_receipt_detail_reply("RCP-2", sha256)),
+        ]);
+        assert_eq!(
+            run(port.export_sales_receipt("receipt-1")).expect_err("wrong document"),
+            FinanceError::Unavailable("malformed sales receipt export".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn sales_receipt_export_not_found_needs_no_detail_read() {
+        let (port, seen) = get_port(vec![err_reply(
+            404,
+            "RECEIPT_NOT_FOUND",
+            "Receipt not found in this workspace.",
+        )]);
+        assert_eq!(
+            run(port.export_sales_receipt("receipt-1")).expect("absent"),
+            None
         );
         assert_eq!(seen.lock().expect("lock").len(), 1);
     }
