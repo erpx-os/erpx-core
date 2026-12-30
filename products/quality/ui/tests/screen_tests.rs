@@ -203,9 +203,12 @@ fn quality_route_context_switch_rebuilds_port() {
             current: cell.clone(),
         },
     );
+    let mut tree = Tree::new();
     let mut texts = Vec::new();
-    collect_texts(&mut texts, &dom.rebuild_to_vec());
-    texts.extend(settle(&mut dom));
+    let mutations = dom.rebuild_to_vec();
+    collect_texts(&mut texts, &mutations);
+    tree.apply(mutations);
+    pump(&mut dom, &mut tree, &mut texts);
     assert!(
         has_text(&texts, "No quality holds are open in this workspace."),
         "positive workspace fixture was not accepted: {texts:?}"
@@ -224,13 +227,11 @@ fn quality_route_context_switch_rebuilds_port() {
         switched.user = "u-2";
     }
     dom.mark_all_dirty();
-    let switched_texts = settle(&mut dom);
+    pump(&mut dom, &mut tree, &mut texts);
+    let live = live_text(&tree);
     assert!(
-        has_text(
-            &switched_texts,
-            "No quality holds are open in this workspace."
-        ),
-        "switched-context workspace fixture was not accepted: {switched_texts:?}"
+        live.contains("No quality holds are open in this workspace."),
+        "switched-context workspace fixture was not accepted: {live}"
     );
     let after = rec.calls();
     let fresh = &after[switched_at..];

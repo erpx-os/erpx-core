@@ -480,7 +480,9 @@ pub fn bound_hint(metric: &Metric) -> String {
 pub fn QualityScreen(port: Arc<dyn QualityPort>, config: Config) -> Element {
     let scope = context_scope(&config, &port);
     rsx! {
-        QualityBodyView { key: "{scope}", port: ScreenPort(port), config: config }
+        for scope_key in [scope] {
+            QualityBodyView { key: "{scope_key}", port: ScreenPort(port.clone()), config: config.clone() }
+        }
     }
 }
 
@@ -520,6 +522,26 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
     if !Arc::ptr_eq(&bound_now, &port) || bound_now.scope_stamp() != port.scope_stamp() {
         bound.set(port.clone());
     }
+    let mut bound_stamp = use_signal(String::new);
+    let stamp_now = flight_stamp(&port);
+    if bound_stamp.read().clone() != stamp_now {
+        bound_stamp.set(stamp_now);
+        selected.set(None);
+        evidence.set(String::new());
+        reason.set(String::new());
+        choice.set(None);
+        values.set(BTreeMap::new());
+        edits.set(0);
+        redits.set(0);
+        pending.set(false);
+        local_error.set(None);
+        inspect_attempt.set(None);
+        release_attempt.set(None);
+        cancel_attempt.set(None);
+        cancel_reason.set(String::new());
+        cancel_choice.set(None);
+        cedits.set(0);
+    }
     let ws_config = config.clone();
     let ws_res = use_resource(move || {
         let p = bound.read().clone();
@@ -527,7 +549,10 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
         async move {
             let stamp = flight_stamp(&p);
             let outcome = p.workspace(&c);
-            stamp_guard(&stamp, &flight_stamp(&bound.read()), outcome)
+            (
+                stamp.clone(),
+                stamp_guard(&stamp, &flight_stamp(&bound.read()), outcome),
+            )
         }
     });
     let detail_config = config.clone();
@@ -944,7 +969,9 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
             s.restart();
         }
     });
-    let ws_snapshot = (*ws_res.read()).clone();
+    let ws_snapshot = (*ws_res.read())
+        .clone()
+        .and_then(|(stamp, outcome)| (stamp == flight_stamp(&bound.read())).then_some(outcome));
     let detail_snapshot = (*detail_res.read()).clone();
     let inspect_view_now = view_for(
         inspect_attempt.read().as_ref(),
@@ -1881,6 +1908,12 @@ mod tests {
         let uncertain = CancelView::Uncertain(QualityError::Unavailable("down".into()));
         assert_eq!(cancel_plan(&uncertain, true), AttemptPlan::Replay);
         assert_eq!(cancel_plan(&uncertain, false), AttemptPlan::Blocked);
+        let unknown = QualityError::Unknown("may have been recorded".into());
+        assert!(is_uncertain(&unknown));
+        let unknown_view = cancel_view_for(Some(&want), Some(&Err(unknown.clone())), 1);
+        assert_eq!(unknown_view, CancelView::Uncertain(unknown));
+        assert_eq!(cancel_plan(&unknown_view, true), AttemptPlan::Replay);
+        assert_eq!(cancel_plan(&unknown_view, false), AttemptPlan::Blocked);
         assert_eq!(cancel_plan(&CancelView::Sending, true), AttemptPlan::Blocked);
         let same = CancelAttempt {
             key: "quality-cancel-key-9".into(),
