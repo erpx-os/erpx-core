@@ -202,7 +202,7 @@ SELECT CASE WHEN $5::boolean THEN to_jsonb(receipt)::text END AS image, EXISTS (
       AND NOT EXISTS(SELECT 1 FROM finance_journal_lines line LEFT JOIN finance_journal_lines mirror ON mirror.journal_id=correction.id AND mirror.ordinal=line.ordinal WHERE line.journal_id=original.id AND (mirror.id IS NULL OR mirror.account_id<>line.account_id OR (mirror.debit_minor,mirror.credit_minor,mirror.base_debit_minor,mirror.base_credit_minor,mirror.dimension_json) IS DISTINCT FROM (line.credit_minor,line.debit_minor,line.base_credit_minor,line.base_debit_minor,line.dimension_json)))
       AND NOT EXISTS(SELECT 1 FROM finance_book_postings original_book LEFT JOIN finance_book_postings correction_book ON correction_book.primary_journal_id=correction.id AND correction_book.rule_id=original_book.rule_id AND correction_book.company_id=payment.company_id
       LEFT JOIN finance_journals original_secondary ON original_secondary.id=original_book.secondary_journal_id LEFT JOIN finance_journals correction_secondary ON correction_secondary.id=correction_book.secondary_journal_id
-      LEFT JOIN finance_book_rules rule ON rule.id=original_book.rule_id WHERE original_book.primary_journal_id=original.id AND (original_book.company_id<>payment.company_id OR correction_book.secondary_journal_id IS NULL OR original_secondary.company_id IS DISTINCT FROM payment.company_id OR original_secondary.chart_id IS DISTINCT FROM correction_secondary.chart_id OR original_secondary.source_type IS DISTINCT FROM 'book_projection' OR original_secondary.source_id IS DISTINCT FROM original.id OR original_secondary.status IS DISTINCT FROM 'reversed' OR original_secondary.reversed_by IS DISTINCT FROM original.reversed_by OR original_secondary.reversed_at IS DISTINCT FROM original.reversed_at OR correction_secondary.source_type IS DISTINCT FROM 'book_projection' OR correction_secondary.source_id IS DISTINCT FROM correction.id OR correction_secondary.status IS DISTINCT FROM 'posted' OR rule.status IS DISTINCT FROM 'approved' OR rule.company_id IS DISTINCT FROM payment.company_id OR rule.primary_chart_id IS DISTINCT FROM original.chart_id OR rule.secondary_chart_id IS DISTINCT FROM original_secondary.chart_id OR rule.prepared_by IS NOT DISTINCT FROM rule.reviewed_by
+      LEFT JOIN finance_book_rules rule ON rule.id=original_book.rule_id WHERE original_book.primary_journal_id=original.id AND (original_book.company_id<>payment.company_id OR correction_book.secondary_journal_id IS NULL OR original_secondary.company_id IS DISTINCT FROM payment.company_id OR original_secondary.chart_id IS DISTINCT FROM correction_secondary.chart_id OR original_secondary.source_type IS DISTINCT FROM 'book_projection' OR original_secondary.source_id IS DISTINCT FROM original.id OR original_secondary.status IS DISTINCT FROM 'reversed' OR original_secondary.reversed_by IS DISTINCT FROM original.reversed_by OR original_secondary.reversed_at IS DISTINCT FROM original.reversed_at OR correction_secondary.company_id IS DISTINCT FROM payment.company_id OR correction_secondary.source_type IS DISTINCT FROM 'book_projection' OR correction_secondary.source_id IS DISTINCT FROM correction.id OR correction_secondary.status IS DISTINCT FROM 'posted' OR rule.status IS DISTINCT FROM 'approved' OR rule.company_id IS DISTINCT FROM payment.company_id OR rule.primary_chart_id IS DISTINCT FROM original.chart_id OR rule.secondary_chart_id IS DISTINCT FROM original_secondary.chart_id OR rule.prepared_by IS NOT DISTINCT FROM rule.reviewed_by
       OR ((SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=original_secondary.id))<>((SELECT count(*) FROM finance_journal_lines line WHERE line.journal_id=correction_secondary.id))
       OR EXISTS(SELECT 1 FROM finance_journal_lines line LEFT JOIN finance_journal_lines mirror ON mirror.journal_id=correction_secondary.id AND mirror.ordinal=line.ordinal LEFT JOIN finance_book_account_mappings mapping ON mapping.rule_id=rule.id AND mapping.primary_account_id=(SELECT account_id FROM finance_journal_lines primary_line WHERE primary_line.journal_id=original.id AND primary_line.ordinal=line.ordinal)
       WHERE line.journal_id=original_secondary.id AND (mirror.id IS NULL OR mirror.account_id<>line.account_id OR mapping.secondary_account_id IS DISTINCT FROM line.account_id OR (mirror.debit_minor,mirror.credit_minor,mirror.base_debit_minor,mirror.base_credit_minor) IS DISTINCT FROM (line.credit_minor,line.debit_minor,line.base_credit_minor,line.base_debit_minor)))))
@@ -294,14 +294,15 @@ fn render_receipt(snapshot: &Value) -> Result<String, Error> {
     ))
 }
 
-const RECEIPT_SCOPE: &str = "($3::text IS NULL AND $4::text IS NULL) OR (\
-    EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=r.payment_id) \
-    AND NOT EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id \
-      WHERE a.payment_id=r.payment_id AND NOT (\
+const RECEIPT_SCOPE: &str = "NOT EXISTS(SELECT 1 FROM finance_allocations mixed WHERE mixed.payment_id=r.payment_id AND (mixed.company_id<>r.company_id OR (mixed.invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_invoices linked WHERE linked.id=mixed.invoice_id AND linked.company_id=r.company_id)))) \
+    AND (($3::text IS NULL AND $4::text IS NULL) OR (\
+    EXISTS(SELECT 1 FROM finance_allocations a WHERE a.payment_id=r.payment_id AND a.company_id=r.company_id) \
+    AND NOT EXISTS(SELECT 1 FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=r.company_id \
+      WHERE a.payment_id=r.payment_id AND a.company_id=r.company_id AND NOT (\
         EXISTS(SELECT 1 FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id \
-          WHERE f.invoice_id=i.id AND o.company_id=i.company_id \
+          WHERE f.invoice_id=i.id AND o.company_id=i.company_id AND o.kind='sales' \
             AND ($3::text IS NULL OR o.branch_id=$3) \
-            AND ($4::text IS NULL OR o.department_id=$4)))))";
+            AND ($4::text IS NULL OR o.department_id=$4))))))";
 
 pub async fn read_customer_receipt(
     c: &mut PgConnection,
@@ -529,10 +530,11 @@ pub async fn issue_customer_receipt(
         "SELECT p.id,p.payment_number,p.payment_date,p.currency,p.amount_minor,p.version,p.journal_id,\
          party.name customer_name,party.code customer_code \
          FROM finance_payments p \
-         JOIN finance_journals j ON j.id=p.journal_id \
-         JOIN finance_parties party ON party.id=p.party_id \
+         JOIN finance_journals j ON j.id=p.journal_id AND j.company_id=p.company_id \
+         JOIN finance_parties party ON party.id=p.party_id AND party.company_id=p.company_id \
          WHERE p.id=$1 AND p.company_id=$2 AND p.kind='receipt' AND p.status='settled' \
            AND j.status='posted' AND NOT erpx_finance_field_payment_owned(p.id) \
+           AND NOT EXISTS(SELECT 1 FROM finance_allocations mixed WHERE mixed.payment_id=p.id AND (mixed.company_id<>p.company_id OR (mixed.invoice_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM finance_invoices linked WHERE linked.id=mixed.invoice_id AND linked.company_id=p.company_id)))) \
          FOR UPDATE OF p",
     )
     .bind(payment_id)
@@ -580,7 +582,7 @@ pub async fn issue_customer_receipt(
     let customer_code: String = payment.try_get("customer_code")?;
     let allocations = sqlx::query(
         "SELECT i.id invoice_id,i.invoice_number,a.amount_minor \
-         FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id \
+         FROM finance_allocations a JOIN finance_invoices i ON i.id=a.invoice_id AND i.company_id=a.company_id \
          WHERE a.payment_id=$1 AND a.company_id=$2 ORDER BY a.created_at,a.id",
     )
     .bind(payment_id)
