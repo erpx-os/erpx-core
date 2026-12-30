@@ -1101,6 +1101,106 @@ mod tests {
     }
 
     #[test]
+    fn plan_lifecycle_matrix_rejects_out_of_state_and_self_review() {
+        let state = |status: &str, version: i64| BenefitRecordState {
+            id: "plan".into(),
+            status: status.into(),
+            version,
+            created_by: "author".into(),
+            acknowledged_by: None,
+            person_id: None,
+            effective_from: None,
+        };
+        let input = |action: &str, version: i64| BenefitTransitionInput {
+            action: action.into(),
+            expected_version: version,
+            reason: "Independent terms review".into(),
+            provider_reference: None,
+            attachment_set_ids: Vec::new(),
+        };
+        assert_eq!(
+            transition_state(
+                BenefitRecordKind::Plan,
+                &state("draft", 1),
+                &input("reject", 1)
+            )
+            .unwrap(),
+            ("draft", "rejected")
+        );
+        assert_eq!(
+            transition_state(
+                BenefitRecordKind::Plan,
+                &state("published", 2),
+                &input("retire", 2)
+            )
+            .unwrap(),
+            ("published", "retired")
+        );
+        for (status, action, version) in [
+            ("published", "publish", 2),
+            ("rejected", "publish", 2),
+            ("retired", "publish", 2),
+            ("draft", "retire", 1),
+            ("published", "reject", 2),
+        ] {
+            assert_eq!(
+                transition_state(
+                    BenefitRecordKind::Plan,
+                    &state(status, version),
+                    &input(action, version)
+                )
+                .unwrap_err()
+                .code,
+                "INVALID_BENEFIT_TRANSITION",
+                "{status} {action}"
+            );
+        }
+        assert!(
+            require_independent_review(&state("draft", 1), &input("reject", 1), "author")
+                .is_err()
+        );
+        assert!(
+            require_independent_review(&state("draft", 1), &input("reject", 1), "reviewer")
+                .is_ok()
+        );
+        assert!(
+            require_independent_review(&state("published", 2), &input("retire", 2), "author")
+                .is_ok()
+        );
+        assert_eq!(
+            transition_changes(&input("publish", 1), "reviewer")
+                .reviewed_by
+                .as_deref(),
+            Some("reviewer")
+        );
+        assert_eq!(
+            transition_changes(&input("retire", 2), "reviewer")
+                .reviewed_by
+                .as_deref(),
+            Some("reviewer")
+        );
+        assert_eq!(
+            transition_changes(&input("submit", 1), "reviewer").reviewed_by,
+            None
+        );
+    }
+
+    #[test]
+    fn plan_input_rejects_inverted_effective_range() {
+        let parsed = BenefitPlanInput::parse(&serde_json::json!({
+            "name": "Coverage",
+            "provider": "Provider",
+            "coverageType": "employee",
+            "currency": "thb",
+            "employeeDeduction": "125.50",
+            "employerCost": "300",
+            "effectiveFrom": "2026-02-01",
+            "effectiveTo": "2026-01-01",
+        }));
+        assert_eq!(parsed.unwrap_err().code, "INVALID_EFFECTIVE_RANGE");
+    }
+
+    #[test]
     fn family_election_requires_selected_verified_dependents() {
         let plan = crate::domain::workspace::BenefitPlanRow {
             id: "plan".into(),
