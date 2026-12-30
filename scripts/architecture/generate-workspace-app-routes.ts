@@ -17,7 +17,7 @@ function live(directory: string): boolean {
   return walk(base);
 }
 
-const ids = new Set(appDefinitions.filter(app => live(app.directory)).map(app => app.id));
+const ids = new Set<string>(appDefinitions.filter(app => live(app.directory)).map(app => app.id));
 for (const id of ids) if (!catalogue.apps.some(app => app.id === id)) throw new Error(`WORKSPACE_APP_ROUTES_MISSING_CATALOGUE_ENTRY:${id}`);
 const apps = catalogue.apps.filter(app => ids.has(app.id));
 const removed = catalogue.apps.filter(app => !ids.has(app.id)).map(app => app.id);
