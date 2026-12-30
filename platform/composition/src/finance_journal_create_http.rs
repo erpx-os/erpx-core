@@ -30,7 +30,7 @@ pub struct FinanceJournalCreateTarget<C> {
 struct CreateState<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    targets: BTreeMap<(String, String), FinanceJournalCreateTarget<C>>,
+    targets: BTreeMap<(String, String, String), FinanceJournalCreateTarget<C>>,
 }
 pub fn finance_journal_create_router<C: Clock + Send + Sync + 'static>(
     policy: Arc<AccountPolicy>,
@@ -45,9 +45,10 @@ pub fn finance_journal_create_router<C: Clock + Send + Sync + 'static>(
             .audience(&target.host)
             .and_then(|a| registry.expected_for_audience(&a).ok())
             .is_some_and(|h| h.slug == target.holding_slug);
+        let company = target.service.company_id().as_str().to_owned();
         if !valid
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert((target.host.clone(), target.holding_slug.clone(), company), target)
                 .is_some()
         {
             return Err(BusinessError::invalid(
@@ -79,10 +80,12 @@ async fn create<C: Clock + Send + Sync + 'static>(
         let host = unique_request_header(request.headers(), "host")?
             .ok_or_else(missing)?
             .to_owned();
-        let target = state
-            .targets
-            .get(&(host.clone(), slug))
-            .ok_or_else(missing)?;
+        let target = crate::http_scope::selected_company_target(
+            &state.targets,
+            &host,
+            &slug,
+            request.headers(),
+        )?;
         let inbound = parse_inbound_account_request(&state.policy, request.headers())?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(missing().into());

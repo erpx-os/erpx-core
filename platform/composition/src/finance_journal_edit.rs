@@ -22,7 +22,9 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
-use erpx_platform_shared_server::public::{BusinessError, Clock, CommandKey, FailureKind, RecordId};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, RecordId,
+};
 use erpx_workflow_server::public::commands::{
     CommandActor, CommandDisposition, CommandJson, PgCommandAuthority, PgCommandLedger,
     PgOwnerCommandEffects, WorkflowOutput, WorkflowRequest,
@@ -59,6 +61,10 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalEditService<C> {
             clock,
             admission: None,
         }
+    }
+    #[cfg(any(feature = "business-http", feature = "finance-field-write"))]
+    pub(crate) fn company_id(&self) -> &CompanyId {
+        &self.configuration.company
     }
     pub fn with_admission(mut self, admission: Option<MandatoryWorkflowAdmission>) -> Self {
         self.admission = admission;

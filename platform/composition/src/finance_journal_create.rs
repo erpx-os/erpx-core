@@ -124,6 +124,10 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalCreateService<C> {
             admission: None,
         }
     }
+    #[cfg(any(feature = "business-http", feature = "finance-field-write"))]
+    pub(crate) fn company_id(&self) -> &CompanyId {
+        &self.configuration.company
+    }
     pub fn with_admission(mut self, admission: Option<MandatoryWorkflowAdmission>) -> Self {
         self.admission = admission;
         self

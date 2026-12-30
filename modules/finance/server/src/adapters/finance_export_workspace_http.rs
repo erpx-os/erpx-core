@@ -905,6 +905,45 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn scope_and_stale_stamp_errors_map_without_export_bytes() {
+        let denied = fake_state(FakeBackend {
+            exported: FakeBackend::ok().exported,
+            error: Some((
+                FailureKind::Forbidden,
+                "COMPANY_FINANCE_REQUIRED",
+                "Use a current Company Finance assignment.",
+            )),
+        });
+        let (status, _, body) = body_text(
+            denied
+                .report_snapshot_export(&headers(), "acme", "snapshot-1", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("COMPANY_FINANCE_REQUIRED"));
+        assert!(!body.contains("abc"));
+
+        let stale = fake_state(FakeBackend {
+            exported: FakeBackend::ok().exported,
+            error: Some((
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            )),
+        });
+        let (status, _, body) = body_text(
+            stale
+                .statement_package_export(&headers(), "acme", "package-1", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("WORK_CONTEXT_CHANGED"));
+        assert!(!body.contains("abc"));
+    }
+
     #[test]
     fn router_constructs_and_rejects_duplicate_targets() {
         let target = || FinanceExportWorkspaceHttpTarget {
