@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "erpx-service",
+    "title": "erpx-platform-composition",
     "description": "",
     "license": {
       "name": "Apache-2.0",

@@ -43,8 +43,8 @@ use erpx_platform_composition::field_service_workspace::{
 };
 use erpx_platform_composition::native_account_preferences::NativeAccountPreferences;
 use erpx_platform_composition::native_work_roles::{
-    NativeAccountCompanies, NativeIamPresentation, NativeWorkPresentation, NativeWorkRoleOption,
-    NativeWorkRoleState,
+    NativeAccountCompanies, NativeIamPresentation, NativeSection, NativeWorkPresentation,
+    NativeWorkRoleOption, NativeWorkRoleState,
 };
 use erpx_platform_composition::service_customer_preparation::{
     ServiceCustomerConfirmation, ServiceCustomerConfirmationResponse,
@@ -330,10 +330,7 @@ fn main() {
     }
     assert!(args.is_empty());
     let config = Config::new();
-    println!(
-        "// Generated from the Rust Field Service reservation contracts. Do not edit by hand.\n// Regenerate: bun scripts/docs/generate-field-service-reserve-contracts.ts"
-    );
-    for declaration in [
+    let declarations = [
         NativeAccountPreferences::decl(&config),
         AccountWorkspacePreference::decl(&config),
         AccountCompanyPreference::decl(&config),
@@ -341,6 +338,7 @@ fn main() {
         AccountCompanyChoice::decl(&config),
         NativeWorkRoleState::decl(&config),
         NativeWorkPresentation::decl(&config),
+        NativeSection::decl(&config),
         NativeIamPresentation::decl(&config),
         AccountWorkspaceChoice::decl(&config),
         NativeWorkRoleOption::decl(&config),
@@ -441,7 +439,76 @@ fn main() {
         FieldServiceStockSnapshot::decl(&config),
         FieldServiceRenderedContext::decl(&config),
         FieldServiceReservationReadResponse::decl(&config),
-    ] {
+    ];
+    let names = declarations
+        .iter()
+        .map(|declaration| {
+            let mut words = declaration.split_whitespace();
+            let first = words.next().unwrap_or_default();
+            if ["type", "enum", "interface"].contains(&first) {
+                words.next().unwrap_or_default()
+            } else {
+                first
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut unresolved = Vec::new();
+    for declaration in &declarations {
+        if declaration.starts_with("enum ") {
+            continue;
+        }
+        let bytes = declaration.as_bytes();
+        let mut index = 0;
+        while index < bytes.len() {
+            let start = if bytes[index] == b'<' {
+                index + 1
+            } else if (bytes[index] == b':'
+                || bytes[index] == b'|'
+                || bytes[index] == b'&'
+                || bytes[index] == b',')
+                && bytes.get(index + 1) == Some(&b' ')
+            {
+                index + 2
+            } else {
+                index += 1;
+                continue;
+            };
+            if bytes
+                .get(start)
+                .is_some_and(|byte| byte.is_ascii_uppercase())
+            {
+                let mut end = start;
+                while bytes
+                    .get(end)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                {
+                    end += 1;
+                }
+                let name = &declaration[start..end];
+                if !names.contains(&name)
+                    && ![
+                        "Array", "Record", "String", "Number", "Boolean", "Date", "Promise", "Map",
+                        "Set", "Object",
+                    ]
+                    .contains(&name)
+                    && !unresolved.contains(&name)
+                {
+                    unresolved.push(name);
+                }
+                index = end;
+            } else {
+                index += 1;
+            }
+        }
+    }
+    assert!(
+        unresolved.is_empty(),
+        "undeclared referenced types: {unresolved:?}"
+    );
+    println!(
+        "// Generated from the Rust Field Service reservation contracts. Do not edit by hand.\n// Regenerate: bun scripts/docs/generate-field-service-reserve-contracts.ts"
+    );
+    for declaration in declarations {
         println!("export {declaration}");
     }
 }

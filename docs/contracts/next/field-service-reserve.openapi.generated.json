@@ -1,7 +1,1009 @@
 {
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ERPX native Field Service reservation",
+    "description": "",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/holdings/{holding_slug}/field-service": {
+      "post": {
+        "tags": [],
+        "operationId": "reserve",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FieldServiceReserveInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceIssueInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceRequestInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceOrderCreateInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceScheduleInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceVisitStepInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceCompletionInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceRecoveryInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceCancelInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceBillingInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceAgreementReviewInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FieldServiceAgreementCreateInput"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Retained reserve command receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReserveResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/agreements/creates/{key}": {
+      "get": {
+        "tags": [],
+        "operationId": "agreement_create_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped Agreement create evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceAgreementCreateReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/agreements/reviews/{key}": {
+      "get": {
+        "tags": [],
+        "operationId": "agreement_review_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped Agreement review evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceAgreementReviewReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/billings/{key}": {
+      "get": {
+        "tags": [],
+        "operationId": "billing_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped billing release evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceBillingReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/customer-preparation": {
+      "get": {
+        "tags": [],
+        "operationId": "customer_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current Company Service customer preparation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCustomerReadResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "customer_create",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceCustomerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Immutable original customer creation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCustomerCreateResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/customer-preparation/confirmations": {
+      "post": {
+        "tags": [],
+        "operationId": "customer_confirm",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceCustomerInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Current customer status for the exact original request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCustomerConfirmationResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/orders/{id}/detail": {
+      "get": {
+        "tags": [],
+        "operationId": "detail_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped Service order detail and workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceOrderDetailResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/orders/{id}/source-record": {
+      "get": {
+        "tags": [],
+        "operationId": "source_record_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped Field source record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceSourceRecordResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/orders/{key}": {
+      "get": {
+        "tags": [],
+        "operationId": "order_create_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped created order evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceOrderCreateReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup": {
+      "get": {
+        "tags": [],
+        "operationId": "parts_posting_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current Service parts posting setup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePostingReadResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "parts_posting_initialize",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Service parts posting initialization receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePostingCommandResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/accounts": {
+      "post": {
+        "tags": [],
+        "operationId": "parts_prerequisite_accounts",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServicePrerequisiteAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original Finance prerequisite command receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePrerequisiteAccountResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/charts": {
+      "post": {
+        "tags": [],
+        "operationId": "parts_prerequisite_charts",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServicePrerequisiteChartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original Finance prerequisite command receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePrerequisiteChartResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/existing": {
+      "post": {
+        "tags": [],
+        "operationId": "parts_posting_confirm",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Service parts posting confirmation receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePostingCommandResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/masters/products": {
+      "post": {
+        "tags": [],
+        "operationId": "parts_stock_products",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceStockProductInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original scoped product command receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceStockMasterResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/masters/warehouses": {
+      "post": {
+        "tags": [],
+        "operationId": "parts_stock_warehouses",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceStockWarehouseInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original scoped warehouse command receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceStockMasterResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/periods": {
+      "post": {
+        "tags": [],
+        "operationId": "parts_prerequisite_periods",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServicePrerequisitePeriodRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original Finance prerequisite command receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePrerequisitePeriodResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/prerequisites": {
+      "get": {
+        "tags": [],
+        "operationId": "parts_prerequisites_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current Company Finance prerequisite choices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePrerequisitesReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/rates": {
+      "post": {
+        "tags": [],
+        "operationId": "parts_prerequisite_rates",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServicePrerequisiteRateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original Finance prerequisite command receipt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServicePrerequisiteRateResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/stock": {
+      "get": {
+        "tags": [],
+        "operationId": "parts_stock_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped Service Stock setup",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceStockReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/requests/{key}": {
+      "get": {
+        "tags": [],
+        "operationId": "request_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped request evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceRequestReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/visits/{key}": {
+      "get": {
+        "tags": [],
+        "operationId": "visit_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped visit evidence",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceVisitReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/work": {
+      "get": {
+        "tags": [],
+        "operationId": "work_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped Field Service Work contribution",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceWorkResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/workspace": {
+      "get": {
+        "tags": [],
+        "operationId": "workspace_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped Service workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceWorkspaceResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/{order_id}/issues/{key}": {
+      "get": {
+        "tags": [],
+        "operationId": "issue_read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped issue readback",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceIssueReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/{order_id}/reservations/{reservation_id}": {
+      "get": {
+        "tags": [],
+        "operationId": "read",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reservation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current scoped reservation readback",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldServiceReservationReadResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
   "components": {
     "schemas": {
       "AccountCompanyChoice": {
+        "type": "object",
+        "required": [
+          "id",
+          "slug",
+          "name"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -12,26 +1014,25 @@
           "slug": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "slug",
-          "name"
-        ],
-        "type": "object"
+        }
       },
       "AccountCompanyPreference": {
+        "type": "object",
+        "required": [
+          "companyId"
+        ],
         "properties": {
           "companyId": {
             "type": "string"
           }
-        },
-        "required": [
-          "companyId"
-        ],
-        "type": "object"
+        }
       },
       "AccountWorkSelection": {
+        "type": "object",
+        "required": [
+          "revision",
+          "expiresAt"
+        ],
         "properties": {
           "assignmentId": {
             "type": [
@@ -40,28 +1041,30 @@
             ]
           },
           "assignmentVersion": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "expiresAt": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "revision": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "revision",
-          "expiresAt"
-        ],
-        "type": "object"
+        }
       },
       "AccountWorkspaceChoice": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "label",
+          "inherited"
+        ],
         "properties": {
           "branchSlug": {
             "type": [
@@ -87,16 +1090,10 @@
           "label": {
             "type": "string"
           }
-        },
-        "required": [
-          "kind",
-          "id",
-          "label",
-          "inherited"
-        ],
-        "type": "object"
+        }
       },
       "AccountWorkspacePreference": {
+        "type": "object",
         "properties": {
           "platformAssignmentId": {
             "type": [
@@ -110,10 +1107,18 @@
               "null"
             ]
           }
-        },
-        "type": "object"
+        }
       },
       "AgreementMoneyEvidence": {
+        "type": "object",
+        "required": [
+          "transactionDate",
+          "currency",
+          "currencyScale",
+          "amountUnits",
+          "usdUnits",
+          "usedLatestFallback"
+        ],
         "properties": {
           "amountUnits": {
             "type": "string"
@@ -122,8 +1127,8 @@
             "type": "string"
           },
           "currencyScale": {
-            "format": "int32",
-            "type": "integer"
+            "type": "integer",
+            "format": "int32"
           },
           "fxRateId": {
             "type": [
@@ -140,18 +1145,20 @@
           "usedLatestFallback": {
             "type": "boolean"
           }
-        },
-        "required": [
-          "transactionDate",
-          "currency",
-          "currencyScale",
-          "amountUnits",
-          "usdUnits",
-          "usedLatestFallback"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceAgreementCreateInput": {
+        "type": "object",
+        "required": [
+          "entity",
+          "branchId",
+          "customerId",
+          "title",
+          "startDate",
+          "endDate",
+          "currency",
+          "visitRateMinor"
+        ],
         "properties": {
           "assetId": {
             "type": [
@@ -187,31 +1194,28 @@
             "type": "string"
           },
           "visitRateMinor": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "warrantyDiscountBps": {
+            "type": "integer",
             "format": "int64",
             "maximum": 10000,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           }
-        },
-        "required": [
-          "entity",
-          "branchId",
-          "customerId",
-          "title",
-          "startDate",
-          "endDate",
-          "currency",
-          "visitRateMinor"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceAgreementCreateReadResponse": {
+        "type": "object",
+        "required": [
+          "context",
+          "receipt",
+          "agreement",
+          "event",
+          "money"
+        ],
         "properties": {
           "agreement": {
             "$ref": "#/components/schemas/FieldServiceReserveResult"
@@ -228,31 +1232,31 @@
           "receipt": {
             "$ref": "#/components/schemas/FieldServiceReserveResult"
           }
-        },
-        "required": [
-          "context",
-          "receipt",
-          "agreement",
-          "event",
-          "money"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceAgreementReviewAction": {
+        "type": "string",
         "enum": [
           "activate",
           "reject",
           "retire"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceAgreementReviewEntity": {
+        "type": "string",
         "enum": [
           "agreement"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceAgreementReviewEvent": {
+        "type": "object",
+        "required": [
+          "version",
+          "action",
+          "actorId",
+          "reason",
+          "status"
+        ],
         "properties": {
           "action": {
             "type": "string"
@@ -267,22 +1271,22 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "version",
-          "action",
-          "actorId",
-          "reason",
-          "status"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceAgreementReviewInput": {
+        "type": "object",
+        "required": [
+          "entity",
+          "id",
+          "action",
+          "expectedVersion",
+          "reason"
+        ],
         "properties": {
           "action": {
             "$ref": "#/components/schemas/FieldServiceAgreementReviewAction"
@@ -291,10 +1295,10 @@
             "$ref": "#/components/schemas/FieldServiceAgreementReviewEntity"
           },
           "expectedVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "id": {
             "type": "string"
@@ -302,17 +1306,16 @@
           "reason": {
             "type": "string"
           }
-        },
-        "required": [
-          "entity",
-          "id",
-          "action",
-          "expectedVersion",
-          "reason"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceAgreementReviewReadResponse": {
+        "type": "object",
+        "required": [
+          "context",
+          "receipt",
+          "agreement",
+          "event"
+        ],
         "properties": {
           "agreement": {
             "$ref": "#/components/schemas/FieldServiceReserveResult"
@@ -326,31 +1329,31 @@
           "receipt": {
             "$ref": "#/components/schemas/FieldServiceReserveResult"
           }
-        },
-        "required": [
-          "context",
-          "receipt",
-          "agreement",
-          "event"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceBillingAction": {
+        "type": "string",
         "enum": [
           "release-billing"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceBillingInput": {
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "expectedVersion",
+          "reason"
+        ],
         "properties": {
           "action": {
             "$ref": "#/components/schemas/FieldServiceBillingAction"
           },
           "expectedVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "id": {
             "type": "string"
@@ -358,16 +1361,17 @@
           "reason": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "action",
-          "expectedVersion",
-          "reason"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceBillingReadResponse": {
+        "type": "object",
+        "required": [
+          "context",
+          "order",
+          "receipt",
+          "event",
+          "release"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -384,24 +1388,31 @@
           "release": {
             "$ref": "#/components/schemas/FieldServiceBillingRelease"
           }
-        },
-        "required": [
-          "context",
-          "order",
-          "receipt",
-          "event",
-          "release"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceBillingRelease": {
+        "type": "object",
+        "required": [
+          "id",
+          "orderId",
+          "agreementId",
+          "customerId",
+          "currency",
+          "amountMinor",
+          "warrantyApplied",
+          "warrantyDiscountBps",
+          "pricingDate",
+          "sourceOrderVersion",
+          "releasedBy",
+          "reason"
+        ],
         "properties": {
           "agreementId": {
             "type": "string"
           },
           "amountMinor": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "currency": {
             "type": "string"
@@ -425,15 +1436,15 @@
             "type": "string"
           },
           "sourceOrderVersion": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "warrantyApplied": {
             "type": "boolean"
           },
           "warrantyDiscountBps": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "warrantyEndSnapshot": {
             "type": [
@@ -441,39 +1452,31 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "id",
-          "orderId",
-          "agreementId",
-          "customerId",
-          "currency",
-          "amountMinor",
-          "warrantyApplied",
-          "warrantyDiscountBps",
-          "pricingDate",
-          "sourceOrderVersion",
-          "releasedBy",
-          "reason"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceCancelAction": {
+        "type": "string",
         "enum": [
           "cancel"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceCancelInput": {
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "expectedVersion",
+          "reason"
+        ],
         "properties": {
           "action": {
             "$ref": "#/components/schemas/FieldServiceCancelAction"
           },
           "expectedVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "id": {
             "type": "string"
@@ -481,22 +1484,25 @@
           "reason": {
             "type": "string"
           }
-        },
+        }
+      },
+      "FieldServiceCompletionAction": {
+        "type": "string",
+        "enum": [
+          "complete"
+        ]
+      },
+      "FieldServiceCompletionInput": {
+        "type": "object",
         "required": [
           "id",
           "action",
           "expectedVersion",
+          "laborMinutes",
+          "evidence",
+          "customerConfirmation",
           "reason"
         ],
-        "type": "object"
-      },
-      "FieldServiceCompletionAction": {
-        "enum": [
-          "complete"
-        ],
-        "type": "string"
-      },
-      "FieldServiceCompletionInput": {
         "properties": {
           "action": {
             "$ref": "#/components/schemas/FieldServiceCompletionAction"
@@ -508,45 +1514,46 @@
             "type": "string"
           },
           "expectedVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "id": {
             "type": "string"
           },
           "laborMinutes": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "reason": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "action",
-          "expectedVersion",
-          "laborMinutes",
-          "evidence",
-          "customerConfirmation",
-          "reason"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceCreatedOrderRead": {
+        "type": "object",
+        "required": [
+          "id",
+          "ticketId",
+          "ticketVersion",
+          "agreementId",
+          "agreementVersion",
+          "customerId",
+          "status",
+          "version"
+        ],
         "properties": {
           "agreementId": {
             "type": "string"
           },
           "agreementVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "assetId": {
             "type": [
@@ -567,121 +1574,73 @@
             "type": "string"
           },
           "ticketVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "id",
-          "ticketId",
-          "ticketVersion",
-          "agreementId",
-          "agreementVersion",
-          "customerId",
-          "status",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceDetailSpares": {
-        "properties": {
-          "lots": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          },
-          "stock": {
-            "items": {
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
+        "type": "object",
         "required": [
           "stock",
           "lots"
         ],
-        "type": "object"
+        "properties": {
+          "lots": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "stock": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
       },
       "FieldServiceIssueAction": {
+        "type": "string",
         "enum": [
           "issue-part"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceIssueAllocation": {
-        "properties": {
-          "balanceVersion": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "lotId": {
-            "type": "string"
-          },
-          "quantityMilli": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "lotId",
           "quantityMilli",
           "balanceVersion"
         ],
-        "type": "object"
-      },
-      "FieldServiceIssueEvent": {
         "properties": {
-          "actorId": {
-            "type": "string"
-          },
-          "consumptionId": {
-            "type": "string"
-          },
-          "costMinor": {
+          "balanceVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
-          "journalId": {
+          "lotId": {
             "type": "string"
           },
           "quantityMilli": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "reason": {
-            "type": "string"
-          },
-          "reservationId": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          },
-          "version": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
+        }
+      },
+      "FieldServiceIssueEvent": {
+        "type": "object",
         "required": [
           "version",
           "actorId",
@@ -693,48 +1652,47 @@
           "quantityMilli",
           "costMinor"
         ],
-        "type": "object"
-      },
-      "FieldServiceIssueInput": {
         "properties": {
-          "action": {
-            "const": "issue-part",
+          "actorId": {
             "type": "string"
           },
-          "allocations": {
-            "items": {
-              "$ref": "#/components/schemas/FieldServiceIssueAllocation"
-            },
-            "type": "array"
+          "consumptionId": {
+            "type": "string"
           },
-          "entryDate": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "expectedVersion": {
+          "costMinor": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
-          "id": {
+          "journalId": {
             "type": "string"
           },
           "quantityMilli": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "reason": {
             "type": "string"
           },
           "reservationId": {
             "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
           }
-        },
+        }
+      },
+      "FieldServiceIssueInput": {
+        "type": "object",
         "required": [
           "id",
           "action",
@@ -744,9 +1702,56 @@
           "allocations",
           "reason"
         ],
-        "type": "object"
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "issue-part"
+          },
+          "allocations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldServiceIssueAllocation"
+            }
+          },
+          "entryDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "id": {
+            "type": "string"
+          },
+          "quantityMilli": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reservationId": {
+            "type": "string"
+          }
+        }
       },
       "FieldServiceIssueReadResponse": {
+        "type": "object",
+        "required": [
+          "context",
+          "order",
+          "receipt",
+          "event",
+          "reservation",
+          "stock"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -766,27 +1771,28 @@
           "stock": {
             "$ref": "#/components/schemas/FieldServiceStockSnapshot"
           }
-        },
-        "required": [
-          "context",
-          "order",
-          "receipt",
-          "event",
-          "reservation",
-          "stock"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceOrderCreateInput": {
+        "type": "object",
+        "required": [
+          "ticketId",
+          "ticketVersion",
+          "agreementId",
+          "agreementVersion",
+          "issue",
+          "site",
+          "technicianId"
+        ],
         "properties": {
           "agreementId": {
             "type": "string"
           },
           "agreementVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "assetId": {
             "type": [
@@ -798,13 +1804,13 @@
             "type": "string"
           },
           "scheduledAt": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
           },
           "site": {
             "type": "string"
@@ -816,24 +1822,22 @@
             "type": "string"
           },
           "ticketVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "ticketId",
-          "ticketVersion",
-          "agreementId",
-          "agreementVersion",
-          "issue",
-          "site",
-          "technicianId"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceOrderCreateReadResponse": {
+        "type": "object",
+        "required": [
+          "context",
+          "receipt",
+          "order",
+          "ticket",
+          "event"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -850,15 +1854,7 @@
           "ticket": {
             "$ref": "#/components/schemas/FieldServiceRequestTicketRead"
           }
-        },
-        "required": [
-          "context",
-          "receipt",
-          "order",
-          "ticket",
-          "event"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceOrderDetail": {
         "allOf": [
@@ -866,6 +1862,15 @@
             "$ref": "#/components/schemas/FieldServiceWorkspace"
           },
           {
+            "type": "object",
+            "required": [
+              "order",
+              "spares",
+              "parts",
+              "consumptions",
+              "history",
+              "canEditVisitFiles"
+            ],
             "properties": {
               "billing": {
                 "type": [
@@ -877,43 +1882,39 @@
                 "type": "boolean"
               },
               "consumptions": {
+                "type": "array",
                 "items": {
                   "type": "object"
-                },
-                "type": "array"
+                }
               },
               "history": {
+                "type": "array",
                 "items": {
                   "type": "object"
-                },
-                "type": "array"
+                }
               },
               "order": {
                 "type": "object"
               },
               "parts": {
+                "type": "array",
                 "items": {
                   "type": "object"
-                },
-                "type": "array"
+                }
               },
               "spares": {
                 "$ref": "#/components/schemas/FieldServiceDetailSpares"
               }
-            },
-            "required": [
-              "order",
-              "spares",
-              "parts",
-              "consumptions",
-              "history",
-              "canEditVisitFiles"
-            ],
-            "type": "object"
+            }
           }
         ]
       },
       "FieldServiceOrderDetailResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -921,30 +1922,32 @@
           "data": {
             "$ref": "#/components/schemas/FieldServiceOrderDetail"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceRecoveryAction": {
+        "type": "string",
         "enum": [
           "exception",
           "resume"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceRecoveryInput": {
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "expectedVersion",
+          "reason"
+        ],
         "properties": {
           "action": {
             "$ref": "#/components/schemas/FieldServiceRecoveryAction"
           },
           "expectedVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "id": {
             "type": "string"
@@ -952,16 +1955,23 @@
           "reason": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "action",
-          "expectedVersion",
-          "reason"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceRenderedContext": {
+        "type": "object",
+        "required": [
+          "userId",
+          "holdingId",
+          "companyId",
+          "assignmentId",
+          "assignmentVersion",
+          "revision",
+          "role",
+          "assignmentScopeKind",
+          "modules",
+          "permissions",
+          "expiresAt"
+        ],
         "properties": {
           "assignmentId": {
             "type": "string"
@@ -970,10 +1980,10 @@
             "type": "string"
           },
           "assignmentVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "branchId": {
             "type": [
@@ -1003,31 +2013,31 @@
             ]
           },
           "expiresAt": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "holdingId": {
             "type": "string"
           },
           "modules": {
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "permissions": {
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "revision": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "role": {
             "type": "string"
@@ -1035,29 +2045,24 @@
           "userId": {
             "type": "string"
           }
-        },
-        "required": [
-          "userId",
-          "holdingId",
-          "companyId",
-          "assignmentId",
-          "assignmentVersion",
-          "revision",
-          "role",
-          "assignmentScopeKind",
-          "modules",
-          "permissions",
-          "expiresAt"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceRequestEntity": {
+        "type": "string",
         "enum": [
           "request"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceRequestEvent": {
+        "type": "object",
+        "required": [
+          "actorId",
+          "status",
+          "version",
+          "issue",
+          "site",
+          "technicianId"
+        ],
         "properties": {
           "actorId": {
             "type": "string"
@@ -1066,13 +2071,13 @@
             "type": "string"
           },
           "scheduledAt": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
           },
           "site": {
             "type": "string"
@@ -1084,48 +2089,49 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
+        }
+      },
+      "FieldServiceRequestInput": {
+        "type": "object",
         "required": [
-          "actorId",
-          "status",
-          "version",
+          "entity",
+          "agreementId",
+          "agreementVersion",
+          "title",
           "issue",
           "site",
           "technicianId"
         ],
-        "type": "object"
-      },
-      "FieldServiceRequestInput": {
         "properties": {
           "agreementId": {
             "type": "string"
           },
           "agreementVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "entity": {
-            "const": "request",
-            "type": "string"
+            "type": "string",
+            "const": "request"
           },
           "issue": {
             "type": "string"
           },
           "scheduledAt": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
           },
           "site": {
             "type": "string"
@@ -1136,28 +2142,28 @@
           "title": {
             "type": "string"
           }
-        },
-        "required": [
-          "entity",
-          "agreementId",
-          "agreementVersion",
-          "title",
-          "issue",
-          "site",
-          "technicianId"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceRequestOrderRead": {
+        "type": "object",
+        "required": [
+          "id",
+          "ticketId",
+          "agreementId",
+          "agreementVersion",
+          "customerId",
+          "status",
+          "version"
+        ],
         "properties": {
           "agreementId": {
             "type": "string"
           },
           "agreementVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "customerId": {
             "type": "string"
@@ -1172,25 +2178,23 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "id",
-          "ticketId",
-          "agreementId",
-          "agreementVersion",
-          "customerId",
-          "status",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceRequestReadResponse": {
+        "type": "object",
         "description": "Request verification separates immutable create evidence from current state.",
+        "required": [
+          "context",
+          "receipt",
+          "order",
+          "ticket",
+          "event"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -1207,18 +2211,17 @@
           "ticket": {
             "$ref": "#/components/schemas/FieldServiceRequestTicketRead"
           }
-        },
-        "required": [
-          "context",
-          "receipt",
-          "order",
-          "ticket",
-          "event"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceRequestResult": {
+        "type": "object",
         "description": "Retained Service request result. Version and status are the original result.",
+        "required": [
+          "id",
+          "ticketId",
+          "version",
+          "status"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -1230,21 +2233,20 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "id",
-          "ticketId",
-          "version",
-          "status"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceRequestTicketRead": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "version"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -1253,32 +2255,37 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "id",
-          "status",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceReservationRead": {
+        "type": "object",
+        "required": [
+          "id",
+          "orderId",
+          "warehouseId",
+          "productId",
+          "quantityMilli",
+          "consumedMilli",
+          "releasedMilli",
+          "expiresAt"
+        ],
         "properties": {
           "consumedMilli": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "expiresAt": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "id": {
             "type": "string"
@@ -1290,34 +2297,32 @@
             "type": "string"
           },
           "quantityMilli": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "releasedMilli": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "warehouseId": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "orderId",
-          "warehouseId",
-          "productId",
-          "quantityMilli",
-          "consumedMilli",
-          "releasedMilli",
-          "expiresAt"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceReservationReadResponse": {
+        "type": "object",
+        "required": [
+          "context",
+          "order",
+          "receipt",
+          "event",
+          "reservation",
+          "stock"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -1337,24 +2342,22 @@
           "stock": {
             "$ref": "#/components/schemas/FieldServiceStockSnapshot"
           }
-        },
-        "required": [
-          "context",
-          "order",
-          "receipt",
-          "event",
-          "reservation",
-          "stock"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceReserveAction": {
+        "type": "string",
         "enum": [
           "reserve-part"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceReserveEvent": {
+        "type": "object",
+        "required": [
+          "version",
+          "actorId",
+          "reason",
+          "status"
+        ],
         "properties": {
           "actorId": {
             "type": "string"
@@ -1366,57 +2369,15 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "version",
-          "actorId",
-          "reason",
-          "status"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceReserveInput": {
-        "properties": {
-          "action": {
-            "const": "reserve-part",
-            "type": "string"
-          },
-          "expectedVersion": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "expiresAt": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "id": {
-            "type": "string"
-          },
-          "productId": {
-            "type": "string"
-          },
-          "quantityMilli": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "reason": {
-            "type": "string"
-          },
-          "warehouseId": {
-            "type": "string"
-          }
-        },
+        "type": "object",
         "required": [
           "id",
           "action",
@@ -1427,9 +2388,50 @@
           "expiresAt",
           "reason"
         ],
-        "type": "object"
+        "properties": {
+          "action": {
+            "type": "string",
+            "const": "reserve-part"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "id": {
+            "type": "string"
+          },
+          "productId": {
+            "type": "string"
+          },
+          "quantityMilli": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "reason": {
+            "type": "string"
+          },
+          "warehouseId": {
+            "type": "string"
+          }
+        }
       },
       "FieldServiceReserveResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "version"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -1438,52 +2440,21 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "id",
-          "status",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceScheduleAction": {
+        "type": "string",
         "enum": [
           "schedule"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceScheduleInput": {
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/FieldServiceScheduleAction"
-          },
-          "expectedVersion": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "id": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          },
-          "scheduledAt": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "technicianId": {
-            "type": "string"
-          }
-        },
+        "type": "object",
         "required": [
           "id",
           "action",
@@ -1492,9 +2463,42 @@
           "scheduledAt",
           "reason"
         ],
-        "type": "object"
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/FieldServiceScheduleAction"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "scheduledAt": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "technicianId": {
+            "type": "string"
+          }
+        }
       },
       "FieldServiceSourceRecord": {
+        "type": "object",
+        "required": [
+          "id",
+          "companyId",
+          "version",
+          "title",
+          "status"
+        ],
         "properties": {
           "branchId": {
             "type": [
@@ -1515,11 +2519,11 @@
             "type": "string"
           },
           "scheduledAt": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "status": {
             "type": "string"
@@ -1528,27 +2532,24 @@
             "type": "string"
           },
           "version": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "visitCompletedAt": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           }
-        },
-        "required": [
-          "id",
-          "companyId",
-          "version",
-          "title",
-          "status"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceSourceRecordResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -1556,43 +2557,47 @@
           "data": {
             "$ref": "#/components/schemas/FieldServiceSourceRecord"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceStockSnapshot": {
-        "properties": {
-          "productId": {
-            "type": "string"
-          },
-          "quantityMilli": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "version": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "warehouseId": {
-            "type": "string"
-          }
-        },
+        "type": "object",
         "required": [
           "warehouseId",
           "productId",
           "quantityMilli",
           "version"
         ],
-        "type": "object"
+        "properties": {
+          "productId": {
+            "type": "string"
+          },
+          "quantityMilli": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
+          },
+          "warehouseId": {
+            "type": "string"
+          }
+        }
       },
       "FieldServiceVisitEvent": {
+        "type": "object",
+        "required": [
+          "version",
+          "action",
+          "actorId",
+          "reason",
+          "status",
+          "technicianId"
+        ],
         "properties": {
           "action": {
             "type": "string"
@@ -1613,25 +2618,25 @@
             ]
           },
           "laborMinutes": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 0
           },
           "reason": {
             "type": "string"
           },
           "scheduledAt": {
-            "format": "int64",
-            "maximum": 9007199254740991,
-            "minimum": 1,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": 1
           },
           "status": {
             "type": "string"
@@ -1640,23 +2645,21 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           }
-        },
-        "required": [
-          "version",
-          "action",
-          "actorId",
-          "reason",
-          "status",
-          "technicianId"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceVisitReadResponse": {
+        "type": "object",
+        "required": [
+          "context",
+          "order",
+          "receipt",
+          "event"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -1670,32 +2673,32 @@
           "receipt": {
             "$ref": "#/components/schemas/FieldServiceReserveResult"
           }
-        },
-        "required": [
-          "context",
-          "order",
-          "receipt",
-          "event"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceVisitStepAction": {
+        "type": "string",
         "enum": [
           "dispatch",
           "start"
-        ],
-        "type": "string"
+        ]
       },
       "FieldServiceVisitStepInput": {
+        "type": "object",
+        "required": [
+          "id",
+          "action",
+          "expectedVersion",
+          "reason"
+        ],
         "properties": {
           "action": {
             "$ref": "#/components/schemas/FieldServiceVisitStepAction"
           },
           "expectedVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "id": {
             "type": "string"
@@ -1703,16 +2706,23 @@
           "reason": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "action",
-          "expectedVersion",
-          "reason"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceWorkItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "title",
+          "detail",
+          "href",
+          "status",
+          "updatedAt",
+          "queue",
+          "canAct",
+          "responsibleQueue",
+          "relationships"
+        ],
         "properties": {
           "blocker": {
             "type": [
@@ -1727,11 +2737,11 @@
             "type": "string"
           },
           "dueAt": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "href": {
             "type": "string"
@@ -1749,10 +2759,10 @@
             "type": "string"
           },
           "relationships": {
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "responsibleQueue": {
             "type": "string"
@@ -1767,63 +2777,66 @@
             "type": "string"
           },
           "updatedAt": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "id",
-          "type",
-          "title",
-          "detail",
-          "href",
-          "status",
-          "updatedAt",
-          "queue",
-          "canAct",
-          "responsibleQueue",
-          "relationships"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceWorkResponse": {
-        "properties": {
-          "context": {
-            "$ref": "#/components/schemas/FieldServiceRenderedContext"
-          },
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/FieldServiceWorkItem"
-            },
-            "type": "array"
-          },
-          "workflowSourceIds": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
+        "type": "object",
         "required": [
           "data",
           "workflowSourceIds",
           "context"
         ],
-        "type": "object"
+        "properties": {
+          "context": {
+            "$ref": "#/components/schemas/FieldServiceRenderedContext"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldServiceWorkItem"
+            }
+          },
+          "workflowSourceIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "FieldServiceWorkspace": {
+        "type": "object",
+        "required": [
+          "agreements",
+          "orders",
+          "customers",
+          "assets",
+          "tickets",
+          "people",
+          "nodes",
+          "referenceScope",
+          "workspaceKey",
+          "canWrite",
+          "canCreateAgreement",
+          "canCreateOrder",
+          "canUseParts",
+          "canUseAssetReferences"
+        ],
         "properties": {
           "agreements": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "assets": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "canCreateAgreement": {
             "type": "boolean"
@@ -1841,61 +2854,49 @@
             "type": "boolean"
           },
           "customers": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "nodes": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "orders": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "people": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "referenceScope": {
             "$ref": "#/components/schemas/FieldServiceWorkspaceScope"
           },
           "tickets": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "workspaceKey": {
             "type": "string"
           }
-        },
-        "required": [
-          "agreements",
-          "orders",
-          "customers",
-          "assets",
-          "tickets",
-          "people",
-          "nodes",
-          "referenceScope",
-          "workspaceKey",
-          "canWrite",
-          "canCreateAgreement",
-          "canCreateOrder",
-          "canUseParts",
-          "canUseAssetReferences"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceWorkspaceResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -1903,14 +2904,10 @@
           "data": {
             "$ref": "#/components/schemas/FieldServiceWorkspace"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "FieldServiceWorkspaceScope": {
+        "type": "object",
         "properties": {
           "branchId": {
             "type": [
@@ -1924,23 +2921,32 @@
               "null"
             ]
           }
-        },
-        "type": "object"
+        }
       },
       "NativeAccountCompanies": {
+        "type": "object",
+        "required": [
+          "holdingId",
+          "sessionId",
+          "userId",
+          "name",
+          "email",
+          "expiresAt",
+          "companies"
+        ],
         "properties": {
           "companies": {
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/AccountCompanyChoice"
-            },
-            "type": "array"
+            }
           },
           "email": {
             "type": "string"
           },
           "expiresAt": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "holdingId": {
             "type": "string"
@@ -1954,19 +2960,17 @@
           "userId": {
             "type": "string"
           }
-        },
-        "required": [
-          "holdingId",
-          "sessionId",
-          "userId",
-          "name",
-          "email",
-          "expiresAt",
-          "companies"
-        ],
-        "type": "object"
+        }
       },
       "NativeAccountPreferences": {
+        "type": "object",
+        "required": [
+          "holdingId",
+          "holdingSlug",
+          "holdingName",
+          "userId",
+          "sessionId"
+        ],
         "properties": {
           "company": {
             "oneOf": [
@@ -2003,75 +3007,10 @@
               }
             ]
           }
-        },
-        "required": [
-          "holdingId",
-          "holdingSlug",
-          "holdingName",
-          "userId",
-          "sessionId"
-        ],
-        "type": "object"
+        }
       },
       "NativeIamPresentation": {
-        "properties": {
-          "emergencyUntil": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "freshUntil": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "grantablePermissions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "hrAppointmentVersion": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "identityVersion": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "permissions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "personId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "personUserIds": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "principalId": {
-            "type": "string"
-          },
-          "roleRevision": {
-            "format": "int64",
-            "type": "integer"
-          }
-        },
+        "type": "object",
         "required": [
           "roleRevision",
           "identityVersion",
@@ -2080,36 +3019,125 @@
           "principalId",
           "personUserIds"
         ],
-        "type": "object"
-      },
-      "NativeWorkPresentation": {
         "properties": {
-          "beta": {
-            "type": "boolean"
+          "emergencyUntil": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           },
-          "expiresAt": {
-            "format": "int64",
-            "type": "integer"
+          "freshUntil": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           },
-          "iam": {
-            "$ref": "#/components/schemas/NativeIamPresentation"
-          },
-          "modules": {
+          "grantablePermissions": {
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
+          },
+          "hrAppointmentVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "identityVersion": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "personId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "personUserIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "principalId": {
+            "type": "string"
+          },
+          "roleRevision": {
+            "type": "integer",
+            "format": "int64"
           }
-        },
+        }
+      },
+      "NativeSection": {
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "NativeWorkPresentation": {
+        "type": "object",
         "required": [
           "iam",
           "modules",
           "beta",
           "expiresAt"
         ],
-        "type": "object"
+        "properties": {
+          "beta": {
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "iam": {
+            "$ref": "#/components/schemas/NativeIamPresentation"
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NativeSection"
+            }
+          }
+        }
       },
       "NativeWorkRoleOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "role",
+          "companyId",
+          "modules",
+          "scopeKind",
+          "label",
+          "validUntil"
+        ],
         "properties": {
           "branchId": {
             "type": [
@@ -2139,10 +3167,10 @@
             "type": "string"
           },
           "modules": {
+            "type": "array",
             "items": {
               "type": "string"
-            },
-            "type": "array"
+            }
           },
           "role": {
             "type": "string"
@@ -2157,27 +3185,30 @@
             ]
           },
           "validUntil": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "version": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           }
-        },
-        "required": [
-          "id",
-          "version",
-          "role",
-          "companyId",
-          "modules",
-          "scopeKind",
-          "label",
-          "validUntil"
-        ],
-        "type": "object"
+        }
       },
       "NativeWorkRoleState": {
+        "type": "object",
+        "required": [
+          "holdingName",
+          "holdingId",
+          "companyId",
+          "userId",
+          "sessionId",
+          "expiresAt",
+          "companyName",
+          "companySlug",
+          "workspaces",
+          "options",
+          "valid"
+        ],
         "properties": {
           "branchId": {
             "type": [
@@ -2235,8 +3266,8 @@
             ]
           },
           "expiresAt": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "holdingId": {
             "type": "string"
@@ -2245,10 +3276,10 @@
             "type": "string"
           },
           "options": {
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/NativeWorkRoleOption"
-            },
-            "type": "array"
+            }
           },
           "selection": {
             "oneOf": [
@@ -2270,40 +3301,37 @@
             "type": "boolean"
           },
           "workspaces": {
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/AccountWorkspaceChoice"
-            },
-            "type": "array"
+            }
           }
-        },
-        "required": [
-          "holdingName",
-          "holdingId",
-          "companyId",
-          "userId",
-          "sessionId",
-          "expiresAt",
-          "companyName",
-          "companySlug",
-          "workspaces",
-          "options",
-          "valid"
-        ],
-        "type": "object"
+        }
       },
       "ReserveResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
         "properties": {
           "data": {
             "$ref": "#/components/schemas/FieldServiceReserveResult"
           }
-        },
-        "required": [
-          "data"
-        ],
-        "type": "object"
+        }
       },
       "ServiceCustomerConfirmation": {
+        "type": "object",
         "description": "Public command contracts exclude the private native queue origin stored in\nthe immutable Workflow receipt.",
+        "required": [
+          "commandId",
+          "companyId",
+          "id",
+          "kind",
+          "status",
+          "code",
+          "name",
+          "currency"
+        ],
         "properties": {
           "code": {
             "type": "string"
@@ -2321,33 +3349,27 @@
             "type": "string"
           },
           "kind": {
-            "const": "customer",
-            "type": "string"
+            "type": "string",
+            "const": "customer"
           },
           "name": {
             "type": "string"
           },
           "status": {
+            "type": "string",
             "enum": [
               "active",
               "blocked"
-            ],
-            "type": "string"
+            ]
           }
-        },
-        "required": [
-          "commandId",
-          "companyId",
-          "id",
-          "kind",
-          "status",
-          "code",
-          "name",
-          "currency"
-        ],
-        "type": "object"
+        }
       },
       "ServiceCustomerConfirmationResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -2355,14 +3377,14 @@
           "data": {
             "$ref": "#/components/schemas/ServiceCustomerConfirmation"
           }
-        },
+        }
+      },
+      "ServiceCustomerCreateResponse": {
+        "type": "object",
         "required": [
           "data",
           "context"
         ],
-        "type": "object"
-      },
-      "ServiceCustomerCreateResponse": {
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -2370,14 +3392,14 @@
           "data": {
             "$ref": "#/components/schemas/ServiceCustomerResult"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServiceCustomerCurrency": {
+        "type": "object",
+        "required": [
+          "code",
+          "name"
+        ],
         "properties": {
           "code": {
             "type": "string"
@@ -2385,36 +3407,37 @@
           "name": {
             "type": "string"
           }
-        },
-        "required": [
-          "code",
-          "name"
-        ],
-        "type": "object"
+        }
       },
       "ServiceCustomerInput": {
-        "additionalProperties": false,
-        "properties": {
-          "contextKey": {
-            "type": "string"
-          },
-          "expectedVersion": {
-            "const": 0,
-            "type": "integer"
-          },
-          "input": {
-            "$ref": "#/components/schemas/ServiceCustomerParty"
-          }
-        },
+        "type": "object",
         "required": [
           "expectedVersion",
           "contextKey",
           "input"
         ],
-        "type": "object"
+        "properties": {
+          "contextKey": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "const": 0
+          },
+          "input": {
+            "$ref": "#/components/schemas/ServiceCustomerParty"
+          }
+        },
+        "additionalProperties": false
       },
       "ServiceCustomerParty": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "code",
+          "name",
+          "currency"
+        ],
         "properties": {
           "code": {
             "type": "string"
@@ -2426,16 +3449,16 @@
             "type": "string"
           },
           "kind": {
-            "const": "customer",
-            "type": "string"
+            "type": "string",
+            "const": "customer"
           },
           "name": {
             "type": "string"
           },
           "paymentTermsDays": {
+            "type": "integer",
             "format": "int32",
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "taxRegistration": {
             "type": [
@@ -2444,15 +3467,17 @@
             ]
           }
         },
-        "required": [
-          "kind",
-          "code",
-          "name",
-          "currency"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "ServiceCustomerPreparation": {
+        "type": "object",
+        "required": [
+          "companyId",
+          "available",
+          "canCreate",
+          "currencies",
+          "customers"
+        ],
         "properties": {
           "available": {
             "type": "boolean"
@@ -2470,16 +3495,16 @@
             ]
           },
           "currencies": {
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/ServiceCustomerCurrency"
-            },
-            "type": "array"
+            }
           },
           "customers": {
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/ServiceCustomerReference"
-            },
-            "type": "array"
+            }
           },
           "unavailableReason": {
             "type": [
@@ -2487,17 +3512,14 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "companyId",
-          "available",
-          "canCreate",
-          "currencies",
-          "customers"
-        ],
-        "type": "object"
+        }
       },
       "ServiceCustomerReadResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -2505,14 +3527,16 @@
           "data": {
             "$ref": "#/components/schemas/ServiceCustomerPreparation"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServiceCustomerReference": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "name",
+          "currency"
+        ],
         "properties": {
           "code": {
             "type": "string"
@@ -2526,14 +3550,7 @@
           "name": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "code",
-          "name",
-          "currency"
-        ],
-        "type": "object"
+        }
       },
       "ServiceCustomerResult": {
         "allOf": [
@@ -2541,26 +3558,31 @@
             "$ref": "#/components/schemas/ServiceCustomerParty"
           },
           {
-            "properties": {
-              "creditLimitMinor": {
-                "format": "int64",
-                "maximum": 9007199254740991,
-                "minimum": -9007199254740991,
-                "type": "integer"
-              },
-              "id": {
-                "type": "string"
-              }
-            },
+            "type": "object",
             "required": [
               "id",
               "creditLimitMinor"
             ],
-            "type": "object"
+            "properties": {
+              "creditLimitMinor": {
+                "type": "integer",
+                "format": "int64",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991
+              },
+              "id": {
+                "type": "string"
+              }
+            }
           }
         ]
       },
       "ServicePostingCommandResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -2568,14 +3590,14 @@
           "data": {
             "$ref": "#/components/schemas/ServicePostingResult"
           }
-        },
+        }
+      },
+      "ServicePostingReadResponse": {
+        "type": "object",
         "required": [
           "data",
           "context"
         ],
-        "type": "object"
-      },
-      "ServicePostingReadResponse": {
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -2583,14 +3605,15 @@
           "data": {
             "$ref": "#/components/schemas/ServicePostingView"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServicePostingResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "version"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -2599,25 +3622,30 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int32",
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           }
-        },
-        "required": [
-          "id",
-          "status",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "ServicePostingView": {
+        "type": "object",
+        "required": [
+          "companyId",
+          "available",
+          "schemaAvailable",
+          "sourceReady",
+          "canConfigure",
+          "canConfirmExisting",
+          "charts",
+          "accounts"
+        ],
         "properties": {
           "accounts": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "approvedSalesDefaults": {
             "type": [
@@ -2635,10 +3663,10 @@
             "type": "boolean"
           },
           "charts": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "companyId": {
             "type": "string"
@@ -2680,27 +3708,23 @@
             ]
           },
           "version": {
-            "format": "int32",
-            "minimum": 0,
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int32",
+            "minimum": 0
           }
-        },
-        "required": [
-          "companyId",
-          "available",
-          "schemaAvailable",
-          "sourceReady",
-          "canConfigure",
-          "canConfirmExisting",
-          "charts",
-          "accounts"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteAccountInput": {
+        "type": "object",
+        "required": [
+          "chartId",
+          "code",
+          "name",
+          "category"
+        ],
         "properties": {
           "category": {
             "type": "string"
@@ -2738,37 +3762,35 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "chartId",
-          "code",
-          "name",
-          "category"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteAccountRequest": {
-        "properties": {
-          "contextKey": {
-            "type": "string"
-          },
-          "expectedVersion": {
-            "format": "int32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "input": {
-            "$ref": "#/components/schemas/ServicePrerequisiteAccountInput"
-          }
-        },
+        "type": "object",
         "required": [
           "expectedVersion",
           "contextKey",
           "input"
         ],
-        "type": "object"
+        "properties": {
+          "contextKey": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "input": {
+            "$ref": "#/components/schemas/ServicePrerequisiteAccountInput"
+          }
+        }
       },
       "ServicePrerequisiteAccountResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -2776,14 +3798,22 @@
           "data": {
             "$ref": "#/components/schemas/ServicePrerequisiteAccountResult"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteAccountResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "chartId",
+          "code",
+          "name",
+          "category",
+          "currency",
+          "isControl",
+          "controlKind",
+          "companyId",
+          "version"
+        ],
         "properties": {
           "category": {
             "type": "string"
@@ -2819,26 +3849,18 @@
             ]
           },
           "version": {
+            "type": "integer",
             "format": "int32",
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           }
-        },
-        "required": [
-          "id",
-          "chartId",
-          "code",
-          "name",
-          "category",
-          "currency",
-          "isControl",
-          "controlKind",
-          "companyId",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteChartInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "baseCurrency"
+        ],
         "properties": {
           "accountingBasis": {
             "type": [
@@ -2852,35 +3874,35 @@
           "name": {
             "type": "string"
           }
-        },
-        "required": [
-          "name",
-          "baseCurrency"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteChartRequest": {
-        "properties": {
-          "contextKey": {
-            "type": "string"
-          },
-          "expectedVersion": {
-            "format": "int32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "input": {
-            "$ref": "#/components/schemas/ServicePrerequisiteChartInput"
-          }
-        },
+        "type": "object",
         "required": [
           "expectedVersion",
           "contextKey",
           "input"
         ],
-        "type": "object"
+        "properties": {
+          "contextKey": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "input": {
+            "$ref": "#/components/schemas/ServicePrerequisiteChartInput"
+          }
+        }
       },
       "ServicePrerequisiteChartResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -2888,15 +3910,19 @@
           "data": {
             "$ref": "#/components/schemas/ServicePrerequisiteChartResult"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteChartResult": {
+        "type": "object",
         "description": "Wire schemas for the distinct retained command receipts. Runtime emits the\noriginal ordered CommandJson so lone UTF-16 surrogates remain replay-safe.",
+        "required": [
+          "id",
+          "name",
+          "baseCurrency",
+          "accountingBasis",
+          "companyId",
+          "version"
+        ],
         "properties": {
           "accountingBasis": {
             "type": "string"
@@ -2914,22 +3940,19 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int32",
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           }
-        },
-        "required": [
-          "id",
-          "name",
-          "baseCurrency",
-          "accountingBasis",
-          "companyId",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisitePeriodInput": {
+        "type": "object",
+        "required": [
+          "name",
+          "startDate",
+          "endDate"
+        ],
         "properties": {
           "endDate": {
             "type": "string"
@@ -2940,36 +3963,35 @@
           "startDate": {
             "type": "string"
           }
-        },
-        "required": [
-          "name",
-          "startDate",
-          "endDate"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisitePeriodRequest": {
-        "properties": {
-          "contextKey": {
-            "type": "string"
-          },
-          "expectedVersion": {
-            "format": "int32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "input": {
-            "$ref": "#/components/schemas/ServicePrerequisitePeriodInput"
-          }
-        },
+        "type": "object",
         "required": [
           "expectedVersion",
           "contextKey",
           "input"
         ],
-        "type": "object"
+        "properties": {
+          "contextKey": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "input": {
+            "$ref": "#/components/schemas/ServicePrerequisitePeriodInput"
+          }
+        }
       },
       "ServicePrerequisitePeriodResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -2977,14 +3999,19 @@
           "data": {
             "$ref": "#/components/schemas/ServicePrerequisitePeriodResult"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisitePeriodResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "startDate",
+          "endDate",
+          "state",
+          "companyId",
+          "version"
+        ],
         "properties": {
           "companyId": {
             "type": "string"
@@ -3005,23 +4032,19 @@
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int32",
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           }
-        },
-        "required": [
-          "id",
-          "name",
-          "startDate",
-          "endDate",
-          "state",
-          "companyId",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteRateInput": {
+        "type": "object",
+        "required": [
+          "currency",
+          "effectiveDate",
+          "currencyPerUsd"
+        ],
         "properties": {
           "currency": {
             "type": "string"
@@ -3038,36 +4061,35 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "currency",
-          "effectiveDate",
-          "currencyPerUsd"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteRateRequest": {
-        "properties": {
-          "contextKey": {
-            "type": "string"
-          },
-          "expectedVersion": {
-            "format": "int32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "input": {
-            "$ref": "#/components/schemas/ServicePrerequisiteRateInput"
-          }
-        },
+        "type": "object",
         "required": [
           "expectedVersion",
           "contextKey",
           "input"
         ],
-        "type": "object"
+        "properties": {
+          "contextKey": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "input": {
+            "$ref": "#/components/schemas/ServicePrerequisiteRateInput"
+          }
+        }
       },
       "ServicePrerequisiteRateResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -3075,20 +4097,23 @@
           "data": {
             "$ref": "#/components/schemas/ServicePrerequisiteRateResult"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisiteRateResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "currency",
+          "effectiveDate",
+          "currencyPerUsd",
+          "confirmedAt"
+        ],
         "properties": {
           "confirmedAt": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "currency": {
             "type": "string"
@@ -3102,17 +4127,14 @@
           "id": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "currency",
-          "effectiveDate",
-          "currencyPerUsd",
-          "confirmedAt"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisitesReadResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -3120,20 +4142,28 @@
           "data": {
             "$ref": "#/components/schemas/ServicePrerequisitesView"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServicePrerequisitesView": {
+        "type": "object",
+        "required": [
+          "companyId",
+          "available",
+          "canCreateChart",
+          "canCreateAccount",
+          "canCreatePeriod",
+          "canConfirmRate",
+          "charts",
+          "accounts",
+          "periods",
+          "rates"
+        ],
         "properties": {
           "accounts": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "available": {
             "type": "boolean"
@@ -3151,10 +4181,10 @@
             "type": "boolean"
           },
           "charts": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "companyId": {
             "type": "string"
@@ -3172,16 +4202,16 @@
             ]
           },
           "periods": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "rates": {
+            "type": "array",
             "items": {
               "type": "object"
-            },
-            "type": "array"
+            }
           },
           "unavailableReason": {
             "type": [
@@ -3189,22 +4219,14 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "companyId",
-          "available",
-          "canCreateChart",
-          "canCreateAccount",
-          "canCreatePeriod",
-          "canConfirmRate",
-          "charts",
-          "accounts",
-          "periods",
-          "rates"
-        ],
-        "type": "object"
+        }
       },
       "ServiceStockBranch": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
         "properties": {
           "id": {
             "type": "string"
@@ -3212,14 +4234,14 @@
           "name": {
             "type": "string"
           }
-        },
-        "required": [
-          "id",
-          "name"
-        ],
-        "type": "object"
+        }
       },
       "ServiceStockMasterResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -3227,31 +4249,32 @@
           "data": {
             "$ref": "#/components/schemas/ServiceStockMasterResult"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServiceStockMasterResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "version"
+        ],
         "properties": {
           "id": {
             "type": "string"
           },
           "version": {
+            "type": "integer",
             "format": "int32",
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           }
-        },
-        "required": [
-          "id",
-          "version"
-        ],
-        "type": "object"
+        }
       },
       "ServiceStockProductInput": {
+        "type": "object",
+        "required": [
+          "sku",
+          "name",
+          "price"
+        ],
         "properties": {
           "itemType": {
             "type": "string"
@@ -3269,9 +4292,9 @@
             "type": "string"
           },
           "taxBps": {
+            "type": "integer",
             "format": "int32",
-            "minimum": 0,
-            "type": "integer"
+            "minimum": 0
           },
           "trackingMode": {
             "type": "string"
@@ -3279,15 +4302,14 @@
           "unit": {
             "type": "string"
           }
-        },
-        "required": [
-          "sku",
-          "name",
-          "price"
-        ],
-        "type": "object"
+        }
       },
       "ServiceStockReadResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "context"
+        ],
         "properties": {
           "context": {
             "$ref": "#/components/schemas/FieldServiceRenderedContext"
@@ -3295,15 +4317,16 @@
           "data": {
             "$ref": "#/components/schemas/ServiceStockWorkspace"
           }
-        },
-        "required": [
-          "data",
-          "context"
-        ],
-        "type": "object"
+        }
       },
       "ServiceStockWarehouseInput": {
+        "type": "object",
         "description": "Contract-only request/result shapes; runtime uses ordered CommandJson for\nthe retained exact Workflow fingerprint.",
+        "required": [
+          "code",
+          "name",
+          "branchId"
+        ],
         "properties": {
           "branchId": {
             "type": "string"
@@ -3317,24 +4340,28 @@
           "status": {
             "type": "string"
           }
-        },
-        "required": [
-          "code",
-          "name",
-          "branchId"
-        ],
-        "type": "object"
+        }
       },
       "ServiceStockWorkspace": {
+        "type": "object",
+        "required": [
+          "companyId",
+          "available",
+          "schemaAvailable",
+          "sourceReady",
+          "canCreateWarehouse",
+          "canCreateProduct",
+          "branches"
+        ],
         "properties": {
           "available": {
             "type": "boolean"
           },
           "branches": {
+            "type": "array",
             "items": {
               "$ref": "#/components/schemas/ServiceStockBranch"
-            },
-            "type": "array"
+            }
           },
           "canCreateProduct": {
             "type": "boolean"
@@ -3363,1013 +4390,7 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "companyId",
-          "available",
-          "schemaAvailable",
-          "sourceReady",
-          "canCreateWarehouse",
-          "canCreateProduct",
-          "branches"
-        ],
-        "type": "object"
-      }
-    }
-  },
-  "info": {
-    "description": "",
-    "license": {
-      "identifier": "Apache-2.0",
-      "name": "Apache-2.0"
-    },
-    "title": "ERPX native Field Service reservation",
-    "version": "0.1.0"
-  },
-  "openapi": "3.1.0",
-  "paths": {
-    "/api/v1/holdings/{holding_slug}/field-service": {
-      "post": {
-        "operationId": "reserve",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "oneOf": [
-                  {
-                    "$ref": "#/components/schemas/FieldServiceReserveInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceIssueInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceRequestInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceOrderCreateInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceScheduleInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceVisitStepInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceCompletionInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceRecoveryInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceCancelInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceBillingInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceAgreementReviewInput"
-                  },
-                  {
-                    "$ref": "#/components/schemas/FieldServiceAgreementCreateInput"
-                  }
-                ]
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReserveResponse"
-                }
-              }
-            },
-            "description": "Retained reserve command receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/agreements/creates/{key}": {
-      "get": {
-        "operationId": "agreement_create_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceAgreementCreateReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped Agreement create evidence"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/agreements/reviews/{key}": {
-      "get": {
-        "operationId": "agreement_review_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceAgreementReviewReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped Agreement review evidence"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/billings/{key}": {
-      "get": {
-        "operationId": "billing_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceBillingReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped billing release evidence"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/customer-preparation": {
-      "get": {
-        "operationId": "customer_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceCustomerReadResponse"
-                }
-              }
-            },
-            "description": "Current Company Service customer preparation"
-          }
-        },
-        "tags": []
-      },
-      "post": {
-        "operationId": "customer_create",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServiceCustomerInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceCustomerCreateResponse"
-                }
-              }
-            },
-            "description": "Immutable original customer creation receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/customer-preparation/confirmations": {
-      "post": {
-        "operationId": "customer_confirm",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServiceCustomerInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceCustomerConfirmationResponse"
-                }
-              }
-            },
-            "description": "Current customer status for the exact original request"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/orders/{id}/detail": {
-      "get": {
-        "operationId": "detail_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceOrderDetailResponse"
-                }
-              }
-            },
-            "description": "Current scoped Service order detail and workspace"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/orders/{id}/source-record": {
-      "get": {
-        "operationId": "source_record_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "version",
-            "required": false,
-            "schema": {
-              "format": "int64",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceSourceRecordResponse"
-                }
-              }
-            },
-            "description": "Current scoped Field source record"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/orders/{key}": {
-      "get": {
-        "operationId": "order_create_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceOrderCreateReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped created order evidence"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup": {
-      "get": {
-        "operationId": "parts_posting_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServicePostingReadResponse"
-                }
-              }
-            },
-            "description": "Current Service parts posting setup"
-          }
-        },
-        "tags": []
-      },
-      "post": {
-        "operationId": "parts_posting_initialize",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServicePostingCommandResponse"
-                }
-              }
-            },
-            "description": "Service parts posting initialization receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/accounts": {
-      "post": {
-        "operationId": "parts_prerequisite_accounts",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServicePrerequisiteAccountRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServicePrerequisiteAccountResponse"
-                }
-              }
-            },
-            "description": "Original Finance prerequisite command receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/charts": {
-      "post": {
-        "operationId": "parts_prerequisite_charts",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServicePrerequisiteChartRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServicePrerequisiteChartResponse"
-                }
-              }
-            },
-            "description": "Original Finance prerequisite command receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/existing": {
-      "post": {
-        "operationId": "parts_posting_confirm",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServicePostingCommandResponse"
-                }
-              }
-            },
-            "description": "Service parts posting confirmation receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/masters/products": {
-      "post": {
-        "operationId": "parts_stock_products",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServiceStockProductInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceStockMasterResponse"
-                }
-              }
-            },
-            "description": "Original scoped product command receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/masters/warehouses": {
-      "post": {
-        "operationId": "parts_stock_warehouses",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServiceStockWarehouseInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceStockMasterResponse"
-                }
-              }
-            },
-            "description": "Original scoped warehouse command receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/periods": {
-      "post": {
-        "operationId": "parts_prerequisite_periods",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServicePrerequisitePeriodRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServicePrerequisitePeriodResponse"
-                }
-              }
-            },
-            "description": "Original Finance prerequisite command receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/prerequisites": {
-      "get": {
-        "operationId": "parts_prerequisites_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServicePrerequisitesReadResponse"
-                }
-              }
-            },
-            "description": "Current Company Finance prerequisite choices"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/rates": {
-      "post": {
-        "operationId": "parts_prerequisite_rates",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ServicePrerequisiteRateRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServicePrerequisiteRateResponse"
-                }
-              }
-            },
-            "description": "Original Finance prerequisite command receipt"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/parts-setup/stock": {
-      "get": {
-        "operationId": "parts_stock_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceStockReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped Service Stock setup"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/requests/{key}": {
-      "get": {
-        "operationId": "request_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceRequestReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped request evidence"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/visits/{key}": {
-      "get": {
-        "operationId": "visit_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceVisitReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped visit evidence"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/work": {
-      "get": {
-        "operationId": "work_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceWorkResponse"
-                }
-              }
-            },
-            "description": "Current scoped Field Service Work contribution"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/workspace": {
-      "get": {
-        "operationId": "workspace_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceWorkspaceResponse"
-                }
-              }
-            },
-            "description": "Current scoped Service workspace"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/{order_id}/issues/{key}": {
-      "get": {
-        "operationId": "issue_read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "order_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceIssueReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped issue readback"
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/{order_id}/reservations/{reservation_id}": {
-      "get": {
-        "operationId": "read",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "order_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "reservation_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldServiceReservationReadResponse"
-                }
-              }
-            },
-            "description": "Current scoped reservation readback"
-          }
-        },
-        "tags": []
+        }
       }
     }
   }

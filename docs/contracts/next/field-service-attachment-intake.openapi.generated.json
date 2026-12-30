@@ -1,15 +1,783 @@
 {
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ERPX native Field attachment intake",
+    "description": "",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/holdings/{holding_slug}/field-service/attachment-links/{id}/content": {
+      "get": {
+        "tags": [],
+        "operationId": "content",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "variant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "423": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/attachment-links/{id}/status": {
+      "get": {
+        "tags": [],
+        "operationId": "status",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldFileStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/attachment-sets": {
+      "get": {
+        "tags": [],
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetType",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "purposeKey",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "componentKind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expectedTargetVersion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "create",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FieldIntakeCreateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeCreateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/attachment-sets/{id}/files": {
+      "post": {
+        "tags": [],
+        "operationId": "reserve",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FieldFileReserveInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldFileReservationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/field-service/uploads/{id}/content": {
+      "put": {
+        "tags": [],
+        "operationId": "upload",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Content-Type",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldFileUploadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-links/{id}/content": {
+      "get": {
+        "tags": [],
+        "operationId": "payment_content",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "variant",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int32",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "423": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-links/{id}/status": {
+      "get": {
+        "tags": [],
+        "operationId": "payment_status",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldFileStatusResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-links/{id}/withdraw": {
+      "post": {
+        "tags": [],
+        "operationId": "payment_withdraw",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldFileStatusResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-sets": {
+      "get": {
+        "tags": [],
+        "operationId": "payment_list",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetType",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "targetId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "purposeKey",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "componentKind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "expectedTargetVersion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [],
+        "operationId": "payment_create",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FieldIntakeCreateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeCreateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-sets/{id}/files": {
+      "post": {
+        "tags": [],
+        "operationId": "payment_reserve",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FieldFileReserveInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldFileReservationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/holdings/{holding_slug}/finance/payment-files/uploads/{id}/content": {
+      "put": {
+        "tags": [],
+        "operationId": "payment_upload",
+        "parameters": [
+          {
+            "name": "holding_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Content-Type",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldFileUploadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
   "components": {
     "schemas": {
       "FieldFileReservationData": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "uploadIntentId",
+          "attachmentLinkId",
+          "expiresAt",
+          "uploadUrl"
+        ],
         "properties": {
           "attachmentLinkId": {
             "type": "string"
           },
           "expiresAt": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "uploadIntentId": {
             "type": "string"
@@ -18,33 +786,33 @@
             "type": "string"
           }
         },
-        "required": [
-          "uploadIntentId",
-          "attachmentLinkId",
-          "expiresAt",
-          "uploadUrl"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldFileReservationResponse": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data"
+        ],
         "properties": {
           "data": {
             "$ref": "#/components/schemas/FieldFileReservationData"
           }
         },
-        "required": [
-          "data"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldFileReserveInput": {
+        "type": "object",
+        "required": [
+          "filename",
+          "mediaType",
+          "bytes"
+        ],
         "properties": {
           "bytes": {
+            "type": "integer",
             "format": "int64",
             "maximum": 10485760,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "caption": {
             "type": [
@@ -64,27 +832,29 @@
               "null"
             ]
           }
-        },
-        "required": [
-          "filename",
-          "mediaType",
-          "bytes"
-        ],
-        "type": "object"
+        }
       },
       "FieldFileScanStatus": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "attempts",
+          "lastResult",
+          "lastError",
+          "signature",
+          "definitionUpdatedAt",
+          "scannedAt"
+        ],
         "properties": {
           "attempts": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "definitionUpdatedAt": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "lastError": {
             "type": [
@@ -99,11 +869,11 @@
             ]
           },
           "scannedAt": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "signature": {
             "type": [
@@ -112,32 +882,37 @@
             ]
           }
         },
-        "required": [
-          "attempts",
-          "lastResult",
-          "lastError",
-          "signature",
-          "definitionUpdatedAt",
-          "scannedAt"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldFileStatusData": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "linkId",
+          "setId",
+          "linkState",
+          "scan",
+          "previewAvailable",
+          "bindable",
+          "expiresAt",
+          "sourceId",
+          "sourceState",
+          "boundAt",
+          "withdrawnAt"
+        ],
         "properties": {
           "bindable": {
             "type": "boolean"
           },
           "boundAt": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "expiresAt": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "linkId": {
             "type": "string"
@@ -171,42 +946,36 @@
             ]
           },
           "withdrawnAt": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           }
         },
-        "required": [
-          "linkId",
-          "setId",
-          "linkState",
-          "scan",
-          "previewAvailable",
-          "bindable",
-          "expiresAt",
-          "sourceId",
-          "sourceState",
-          "boundAt",
-          "withdrawnAt"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldFileStatusResponse": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data"
+        ],
         "properties": {
           "data": {
             "$ref": "#/components/schemas/FieldFileStatusData"
           }
         },
-        "required": [
-          "data"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldFileUploadData": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "uploadIntentId",
+          "attachmentLinkId",
+          "sourceId",
+          "state",
+          "status"
+        ],
         "properties": {
           "attachmentLinkId": {
             "type": "string"
@@ -224,37 +993,31 @@
             "type": "string"
           }
         },
-        "required": [
-          "uploadIntentId",
-          "attachmentLinkId",
-          "sourceId",
-          "state",
-          "status"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldFileUploadResponse": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data"
+        ],
         "properties": {
           "data": {
             "$ref": "#/components/schemas/FieldFileUploadData"
           }
         },
-        "required": [
-          "data"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldIntakeClassification": {
+        "type": "string",
         "enum": [
           "Public",
           "Internal",
           "Confidential",
           "Restricted"
-        ],
-        "type": "string"
+        ]
       },
       "FieldIntakeComponent": {
+        "type": "string",
         "enum": [
           "Record",
           "Action",
@@ -262,10 +1025,17 @@
           "Event",
           "Message",
           "Publication"
-        ],
-        "type": "string"
+        ]
       },
       "FieldIntakeCreateInput": {
+        "type": "object",
+        "required": [
+          "targetType",
+          "targetId",
+          "componentKind",
+          "purposeKey",
+          "expectedTargetVersion"
+        ],
         "properties": {
           "componentKind": {
             "$ref": "#/components/schemas/FieldIntakeComponent"
@@ -274,10 +1044,10 @@
             "type": "string"
           },
           "expectedTargetVersion": {
+            "type": "integer",
             "format": "int64",
             "maximum": 9007199254740991,
-            "minimum": 1,
-            "type": "integer"
+            "minimum": 1
           },
           "purposeKey": {
             "type": "string"
@@ -288,30 +1058,26 @@
           "targetType": {
             "$ref": "#/components/schemas/FieldIntakeTarget"
           }
-        },
-        "required": [
-          "targetType",
-          "targetId",
-          "componentKind",
-          "purposeKey",
-          "expectedTargetVersion"
-        ],
-        "type": "object"
+        }
       },
       "FieldIntakeCreateResponse": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "data"
+        ],
         "properties": {
           "data": {
             "$ref": "#/components/schemas/FieldIntakeSet"
           }
         },
-        "required": [
-          "data"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldIntakeError": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
         "properties": {
           "code": {
             "type": "string"
@@ -320,40 +1086,50 @@
             "type": "string"
           }
         },
-        "required": [
-          "code",
-          "message"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldIntakeErrorResponse": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "error"
+        ],
         "properties": {
           "error": {
             "$ref": "#/components/schemas/FieldIntakeError"
           }
         },
-        "required": [
-          "error"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldIntakeLink": {
-        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "filename",
+          "mediaType",
+          "linkState",
+          "previewAvailable",
+          "createdAt",
+          "expiresAt",
+          "sourceId",
+          "bytes",
+          "sourceState",
+          "caption",
+          "boundAt"
+        ],
         "properties": {
           "boundAt": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "bytes": {
-            "format": "int64",
             "type": [
               "integer",
               "null"
-            ]
+            ],
+            "format": "int64"
           },
           "caption": {
             "type": [
@@ -362,12 +1138,12 @@
             ]
           },
           "createdAt": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "expiresAt": {
-            "format": "int64",
-            "type": "integer"
+            "type": "integer",
+            "format": "int64"
           },
           "filename": {
             "type": "string"
@@ -401,98 +1177,25 @@
             ]
           }
         },
-        "required": [
-          "id",
-          "filename",
-          "mediaType",
-          "linkState",
-          "previewAvailable",
-          "createdAt",
-          "expiresAt",
-          "sourceId",
-          "bytes",
-          "sourceState",
-          "caption",
-          "boundAt"
-        ],
-        "type": "object"
+        "additionalProperties": false
       },
       "FieldIntakeListResponse": {
-        "additionalProperties": false,
-        "properties": {
-          "data": {
-            "items": {
-              "$ref": "#/components/schemas/FieldIntakeSet"
-            },
-            "type": "array"
-          }
-        },
+        "type": "object",
         "required": [
           "data"
         ],
-        "type": "object"
-      },
-      "FieldIntakeSet": {
-        "additionalProperties": false,
         "properties": {
-          "classification": {
-            "$ref": "#/components/schemas/FieldIntakeClassification"
-          },
-          "componentKind": {
-            "$ref": "#/components/schemas/FieldIntakeComponent"
-          },
-          "componentRef": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "createdAt": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "expectedTargetVersion": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "id": {
-            "type": "string"
-          },
-          "links": {
+          "data": {
+            "type": "array",
             "items": {
-              "$ref": "#/components/schemas/FieldIntakeLink"
-            },
-            "type": "array"
-          },
-          "maxFiles": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "policyVersion": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "purposeKey": {
-            "type": "string"
-          },
-          "requiredCount": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "state": {
-            "$ref": "#/components/schemas/FieldIntakeState"
-          },
-          "targetId": {
-            "type": "string"
-          },
-          "targetType": {
-            "$ref": "#/components/schemas/FieldIntakeTarget"
-          },
-          "updatedAt": {
-            "format": "int64",
-            "type": "integer"
+              "$ref": "#/components/schemas/FieldIntakeSet"
+            }
           }
         },
+        "additionalProperties": false
+      },
+      "FieldIntakeSet": {
+        "type": "object",
         "required": [
           "id",
           "targetType",
@@ -510,9 +1213,69 @@
           "links",
           "componentRef"
         ],
-        "type": "object"
+        "properties": {
+          "classification": {
+            "$ref": "#/components/schemas/FieldIntakeClassification"
+          },
+          "componentKind": {
+            "$ref": "#/components/schemas/FieldIntakeComponent"
+          },
+          "componentRef": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "expectedTargetVersion": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldIntakeLink"
+            }
+          },
+          "maxFiles": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "policyVersion": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "purposeKey": {
+            "type": "string"
+          },
+          "requiredCount": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "$ref": "#/components/schemas/FieldIntakeState"
+          },
+          "targetId": {
+            "type": "string"
+          },
+          "targetType": {
+            "$ref": "#/components/schemas/FieldIntakeTarget"
+          },
+          "updatedAt": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "additionalProperties": false
       },
       "FieldIntakeSourceState": {
+        "type": "string",
         "enum": [
           "LegacyUnscanned",
           "Quarantined",
@@ -521,787 +1284,24 @@
           "ScanError",
           "MalwareRejected",
           "Destroyed"
-        ],
-        "type": "string"
+        ]
       },
       "FieldIntakeState": {
+        "type": "string",
         "enum": [
           "Draft",
           "Bound",
           "Withdrawn",
           "Expired"
-        ],
-        "type": "string"
+        ]
       },
       "FieldIntakeTarget": {
+        "type": "string",
         "enum": [
           "FieldVisit",
           "FinancePayment",
           "FieldJournal"
-        ],
-        "type": "string"
-      }
-    }
-  },
-  "info": {
-    "description": "",
-    "license": {
-      "identifier": "Apache-2.0",
-      "name": "Apache-2.0"
-    },
-    "title": "ERPX native Field attachment intake",
-    "version": "0.1.0"
-  },
-  "openapi": "3.1.0",
-  "paths": {
-    "/api/v1/holdings/{holding_slug}/field-service/attachment-links/{id}/content": {
-      "get": {
-        "operationId": "content",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "variant",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "items": {
-                    "format": "int32",
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "type": "array"
-                }
-              }
-            }
-          },
-          "423": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/attachment-links/{id}/status": {
-      "get": {
-        "operationId": "status",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldFileStatusResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/attachment-sets": {
-      "get": {
-        "operationId": "list",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "targetType",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "targetId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "purposeKey",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "componentKind",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "expectedTargetVersion",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeListResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      },
-      "post": {
-        "operationId": "create",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FieldIntakeCreateInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeCreateResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/attachment-sets/{id}/files": {
-      "post": {
-        "operationId": "reserve",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FieldFileReserveInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldFileReservationResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/field-service/uploads/{id}/content": {
-      "put": {
-        "operationId": "upload",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Content-Type",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/octet-stream": {
-              "schema": {
-                "items": {
-                  "format": "int32",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "array"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldFileUploadResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-links/{id}/content": {
-      "get": {
-        "operationId": "payment_content",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "variant",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/octet-stream": {
-                "schema": {
-                  "items": {
-                    "format": "int32",
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "type": "array"
-                }
-              }
-            }
-          },
-          "423": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-links/{id}/status": {
-      "get": {
-        "operationId": "payment_status",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldFileStatusResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-links/{id}/withdraw": {
-      "post": {
-        "operationId": "payment_withdraw",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldFileStatusResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-sets": {
-      "get": {
-        "operationId": "payment_list",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "targetType",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "targetId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "purposeKey",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "componentKind",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "expectedTargetVersion",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeListResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      },
-      "post": {
-        "operationId": "payment_create",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FieldIntakeCreateInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeCreateResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/finance/payment-files/attachment-sets/{id}/files": {
-      "post": {
-        "operationId": "payment_reserve",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FieldFileReserveInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldFileReservationResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
-      }
-    },
-    "/api/v1/holdings/{holding_slug}/finance/payment-files/uploads/{id}/content": {
-      "put": {
-        "operationId": "payment_upload",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "holding_slug",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Content-Type",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/octet-stream": {
-              "schema": {
-                "items": {
-                  "format": "int32",
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "type": "array"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldFileUploadResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FieldIntakeErrorResponse"
-                }
-              }
-            }
-          }
-        },
-        "tags": []
+        ]
       }
     }
   }
