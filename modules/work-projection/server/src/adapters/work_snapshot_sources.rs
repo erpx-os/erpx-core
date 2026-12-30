@@ -25,7 +25,9 @@ use erpx_finance_server::public::supplier_bill_work::{
     SupplierBillFlowFact, SupplierBillWorkActor, SupplierBillWorkRow, supplier_bill_work_item,
 };
 use erpx_learning_server::public::learning::AssignmentRow;
-use erpx_maintenance_server::public::read::{MaintenancePlanRow, MaintenanceWorkRow};
+use erpx_maintenance_server::public::read::{
+    MaintenancePlanRow, MaintenanceProjectionMode, MaintenanceWorkRow,
+};
 use erpx_marketing_server::public::lead_candidate::MarketingLeadCandidateRow;
 use erpx_operations_server::public::field_exceptions::ExceptionWork;
 use erpx_organization_server::public::company_business_acceptance_work::{
@@ -446,13 +448,17 @@ pub fn maintenance_items(
     rows: &[MaintenanceWorkRow],
     actor_user_id: &str,
     can_review: bool,
+    mode: MaintenanceProjectionMode,
 ) -> Vec<WorkItemFact> {
+    if !mode.history {
+        return Vec::new();
+    }
     rows.iter()
         .map(|row| {
             let terminal = matches!(row.status.as_str(), "completed" | "cancelled");
             let manage = can_review && row.can_review > 0;
             let own = row.owner_id == actor_user_id && row.owner_eligible > 0;
-            let can_act = !terminal && (own || manage);
+            let can_act = !terminal && (own || manage) && mode.settle_existing;
             let relationships = if row.owner_id == actor_user_id {
                 vec!["assigned".to_owned()]
             } else if row.created_by == actor_user_id {
@@ -467,6 +473,8 @@ pub fn maintenance_items(
                 kind: "maintenance_work".into(),
                 queue: if terminal {
                     WorkQueue::Completed
+                } else if !mode.settle_existing {
+                    WorkQueue::Waiting
                 } else if can_act {
                     WorkQueue::Todo
                 } else {
@@ -506,13 +514,19 @@ pub fn preventive_plan_items(
     can_write: bool,
     can_review: bool,
     now: i64,
+    mode: MaintenanceProjectionMode,
 ) -> Vec<WorkItemFact> {
+    if !mode.history {
+        return Vec::new();
+    }
     rows.iter()
         .map(|row| {
             let terminal = row.status == "cancelled";
             let own = row.owner_id == actor_user_id && row.owner_eligible > 0;
-            let due = row.next_due_at <= now + i64::from(row.lead_days) * 86_400_000;
+            let due = row.next_due_at
+                <= now.saturating_add(i64::from(row.lead_days).saturating_mul(86_400_000));
             let can_act = can_write
+                && mode.new_work
                 && !terminal
                 && if matches!(row.status.as_str(), "draft" | "paused") {
                     can_review && row.edited_by != actor_user_id
@@ -3507,18 +3521,82 @@ mod tests {
             owner_name: None,
             owner_eligible: 1,
         };
-        let items = preventive_plan_items(&[plan.clone()], "owner", true, false, 2_000_000);
+        let items = preventive_plan_items(
+            &[plan.clone()],
+            "owner",
+            true,
+            false,
+            2_000_000,
+            MaintenanceProjectionMode::default(),
+        );
         assert_eq!(items[0].queue, WorkQueue::Todo);
+        assert_eq!(items[0].can_act, Some(true));
         assert_eq!(items[0].relationships, ["assigned"]);
-        let not_due = preventive_plan_items(&[plan.clone()], "owner", true, false, 0);
+        let not_due = preventive_plan_items(
+            &[plan.clone()],
+            "owner",
+            true,
+            false,
+            0,
+            MaintenanceProjectionMode::default(),
+        );
         assert_eq!(not_due[0].queue, WorkQueue::Waiting);
         let draft = erpx_maintenance_server::public::read::MaintenancePlanRow {
             status: "draft".into(),
             edited_by: "owner".into(),
+            ..plan.clone()
+        };
+        let self_edit = preventive_plan_items(
+            &[draft],
+            "owner",
+            true,
+            true,
+            10,
+            MaintenanceProjectionMode::default(),
+        );
+        assert_eq!(self_edit[0].queue, WorkQueue::Waiting);
+        let hidden = preventive_plan_items(
+            &[plan.clone()],
+            "owner",
+            true,
+            false,
+            2_000_000,
+            MaintenanceProjectionMode {
+                history: false,
+                ..Default::default()
+            },
+        );
+        assert!(hidden.is_empty());
+        let draining = preventive_plan_items(
+            &[plan.clone()],
+            "owner",
+            true,
+            false,
+            2_000_000,
+            MaintenanceProjectionMode {
+                new_work: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(draining[0].can_act, Some(false));
+        assert_eq!(draining[0].queue, WorkQueue::Waiting);
+        let cancelled = erpx_maintenance_server::public::read::MaintenancePlanRow {
+            status: "cancelled".into(),
             ..plan
         };
-        let self_edit = preventive_plan_items(&[draft], "owner", true, true, 10);
-        assert_eq!(self_edit[0].queue, WorkQueue::Waiting);
+        let terminal_draining = preventive_plan_items(
+            &[cancelled],
+            "owner",
+            true,
+            false,
+            2_000_000,
+            MaintenanceProjectionMode {
+                new_work: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(terminal_draining[0].can_act, Some(false));
+        assert_eq!(terminal_draining[0].queue, WorkQueue::Completed);
     }
 
     #[test]
@@ -3549,14 +3627,62 @@ mod tests {
             owner_eligible: 1,
             can_review: 0,
         };
-        let items = maintenance_items(&[row.clone()], "owner", false);
+        let items = maintenance_items(
+            &[row.clone()],
+            "owner",
+            false,
+            MaintenanceProjectionMode::default(),
+        );
         assert_eq!(items[0].id, "maintenance:work-1");
         assert_eq!(items[0].queue, WorkQueue::Todo);
         assert_eq!(items[0].relationships, ["assigned"]);
         assert_eq!(items[0].updated_at, 9);
-        let waiting = maintenance_items(&[row], "someone", false);
+        let waiting = maintenance_items(
+            &[row.clone()],
+            "someone",
+            false,
+            MaintenanceProjectionMode::default(),
+        );
         assert_eq!(waiting[0].queue, WorkQueue::Waiting);
         assert_eq!(waiting[0].relationships, ["team"]);
+        let hidden = maintenance_items(
+            &[row.clone()],
+            "owner",
+            false,
+            MaintenanceProjectionMode {
+                history: false,
+                ..Default::default()
+            },
+        );
+        assert!(hidden.is_empty());
+        let draining = maintenance_items(
+            &[row.clone()],
+            "owner",
+            false,
+            MaintenanceProjectionMode {
+                settle_existing: false,
+                ..Default::default()
+            },
+        );
+        assert_eq!(draining[0].can_act, Some(false));
+        assert_eq!(draining[0].queue, WorkQueue::Waiting);
+        for status in ["cancelled", "completed"] {
+            let terminal = erpx_maintenance_server::public::read::MaintenanceWorkRow {
+                status: status.into(),
+                ..row.clone()
+            };
+            let terminal_draining = maintenance_items(
+                &[terminal],
+                "owner",
+                false,
+                MaintenanceProjectionMode {
+                    settle_existing: false,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(terminal_draining[0].can_act, Some(false));
+            assert_eq!(terminal_draining[0].queue, WorkQueue::Completed);
+        }
     }
 
     #[test]
