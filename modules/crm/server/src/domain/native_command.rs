@@ -7,6 +7,14 @@ use serde_json::Value;
 pub const MAX_VALUES: usize = 64;
 pub const MAX_VALUE_SCALARS: usize = 16 * 1024;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeStatement {
+    pub kind: &'static str,
+    pub sql: &'static str,
+    pub bind_count: usize,
+    pub scope: &'static str,
+}
+
 #[derive(Clone, Debug)]
 pub struct NativeCommand {
     pub kind: String,
@@ -53,7 +61,7 @@ impl NativeCommand {
     }
     pub fn plan<'a>(
         &'a self,
-        statement: &'a crate::adapters::native_command_sql::NativeStatement,
+        statement: &'a NativeStatement,
     ) -> Result<CommandPlan<'a>, BusinessError> {
         if statement.kind != self.kind || self.values.len() != statement.bind_count {
             return Err(invalid());
@@ -121,7 +129,12 @@ mod tests {
     }
     #[test]
     fn plan_rejects_oversized_text_values_in_scalars() {
-        let statement = crate::adapters::native_command_sql::statement("crm_stmt_6").unwrap();
+        let statement = &NativeStatement {
+            kind: "crm_stmt_6",
+            sql: "fixture",
+            bind_count: 3,
+            scope: "holding",
+        };
         let at_limit = NativeCommand { kind: "crm_stmt_6".to_owned(), values: vec![json!("\u{1f600}".repeat(MAX_VALUE_SCALARS - 2)), json!(1), json!(2)], now: 0 };
         assert!(at_limit.plan(statement).is_ok());
         let over_limit = NativeCommand { kind: "crm_stmt_6".to_owned(), values: vec![json!("\u{00e9}".repeat(MAX_VALUE_SCALARS - 1)), json!(1), json!(2)], now: 0 };

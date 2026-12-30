@@ -1,5 +1,4 @@
 use crate::domain::vip_reward::{RewardError, RewardGrant};
-use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -56,13 +55,17 @@ async fn authorize_reward(
     evidence.require(reward)
 }
 
-pub async fn grant_reward(
-    connection: &mut PgConnection,
+pub trait RewardStore: Send {
+    fn persist<'a>(&'a mut self, reward: &'a RewardGrant) -> RewardFuture<'a, bool>;
+}
+
+pub async fn grant_reward_with_store<S: RewardStore>(
+    store: &mut S,
     authorizer: &mut dyn RewardAuthorizer,
     reward: &RewardGrant,
 ) -> Result<bool, RewardError> {
     authorize_reward(authorizer, reward).await?;
-    match crate::adapters::vip_reward::persist(connection, reward).await {
+    match store.persist(reward).await {
         Ok(inserted) => Ok(inserted),
         Err(RewardError::Conflict) => {
             authorize_reward(authorizer, reward).await?;

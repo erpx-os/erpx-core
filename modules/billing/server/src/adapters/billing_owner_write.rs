@@ -9,20 +9,7 @@
 use crate::domain::billing_owner_write::*;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId};
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BillingOwnerWriteInput {
-    pub kind: String,
-    pub values: Vec<serde_json::Value>,
-    pub now: i64,
-}
-
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BillingOwnerStatement {
-    pub sql: String,
-    pub values: Vec<serde_json::Value>,
-}
+pub use crate::domain::billing_owner_write::{BillingOwnerStatement, BillingOwnerWriteInput};
 
 fn invalid() -> BusinessError {
     BusinessError::new(
@@ -421,6 +408,31 @@ pub fn billing_owner_statement(
         sql: statement.to_owned(),
         values: input.values.clone(),
     })
+}
+
+pub struct BillingOwnerStatementBuilder;
+
+impl crate::application::billing_owner_write::BillingOwnerStatementPort
+    for BillingOwnerStatementBuilder
+{
+    fn statement(
+        &self,
+        holding: &HoldingId,
+        input: &BillingOwnerWriteInput,
+    ) -> Result<BillingOwnerStatement, BusinessError> {
+        billing_owner_statement(holding, input)
+    }
+}
+
+pub fn build_owner_write(
+    holding: &HoldingId,
+    command: &BillingOwnerWriteInput,
+) -> Result<BillingOwnerStatement, BusinessError> {
+    crate::application::billing_owner_write::build_owner_write_with(
+        &BillingOwnerStatementBuilder,
+        holding,
+        command,
+    )
 }
 
 #[cfg(test)]

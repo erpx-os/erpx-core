@@ -72,3 +72,47 @@ pub fn build_access_event(
         reason,
     }
 }
+
+pub struct PgAccessEventRepository<'a> {
+    connection: &'a mut PgConnection,
+}
+
+impl<'a> PgAccessEventRepository<'a> {
+    pub fn new(connection: &'a mut PgConnection) -> Self {
+        Self { connection }
+    }
+}
+
+impl crate::application::access_event::AccessEventRepository for PgAccessEventRepository<'_> {
+    type Error = PgTransactionError<BusinessError>;
+
+    fn append<'a>(
+        &'a mut self,
+        target: &'a HoldingId,
+        actor: &'a BillingActor,
+        event: &'a ValidatedAccessEvent,
+        now: TimestampMillis,
+    ) -> crate::application::BillingFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            append_access_event(&mut *self.connection, target, actor, event, now).await
+        })
+    }
+}
+
+pub async fn record_access_event(
+    connection: &mut PgConnection,
+    actor: &BillingActor,
+    target: &HoldingId,
+    command: &AccessEvent,
+    now: TimestampMillis,
+) -> Result<(), PgTransactionError<BusinessError>> {
+    let mut repository = PgAccessEventRepository::new(connection);
+    crate::application::access_event::record_access_event(
+        &mut repository,
+        actor,
+        target,
+        command,
+        now,
+    )
+    .await
+}

@@ -7,13 +7,13 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use sqlx::postgres::{PgArguments, PgConnection};
-use sqlx::{Arguments, Column, Connection, PgPool, Row, TypeInfo};
+use sqlx::{Arguments, Column, Connection, Row, TypeInfo};
 use std::collections::BTreeMap;
 
-pub const MAX_ROWS: usize = 500;
-pub const MAX_TEXT: usize = 1_048_576;
+const MAX_ROWS: usize = 500;
+const MAX_TEXT: usize = 1_048_576;
 
-pub fn invalid() -> BusinessError {
+fn invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::InvalidInput,
         "AGENT_PLAN_EXECUTE_INVALID",
@@ -21,7 +21,7 @@ pub fn invalid() -> BusinessError {
     )
 }
 
-pub fn unavailable() -> BusinessError {
+fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
         "AGENT_PLAN_EXECUTE_UNAVAILABLE",
@@ -29,7 +29,7 @@ pub fn unavailable() -> BusinessError {
     )
 }
 
-pub fn transaction_required() -> BusinessError {
+fn transaction_required() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
         "AGENT_PLAN_EXECUTE_TRANSACTION_REQUIRED",
@@ -37,11 +37,11 @@ pub fn transaction_required() -> BusinessError {
     )
 }
 
-pub fn head(sql: &str) -> &str {
+fn head(sql: &str) -> &str {
     sql.trim_start()
 }
 
-pub fn returns_rows(sql: &str) -> bool {
+fn returns_rows(sql: &str) -> bool {
     let sql = head(sql);
     sql.get(..6)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select"))
@@ -50,17 +50,17 @@ pub fn returns_rows(sql: &str) -> bool {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("with"))
 }
 
-pub fn is_lock(sql: &str) -> bool {
+fn is_lock(sql: &str) -> bool {
     head(sql)
         .get(..4)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("lock"))
 }
 
-pub fn is_guard(sql: &str) -> bool {
+fn is_guard(sql: &str) -> bool {
     !returns_rows(sql) && !is_lock(sql)
 }
 
-pub fn is_lock_sql(sql: &str) -> bool {
+fn is_lock_sql(sql: &str) -> bool {
     if is_lock(sql) {
         return true;
     }
@@ -68,11 +68,11 @@ pub fn is_lock_sql(sql: &str) -> bool {
     lowered.contains("for share") || lowered.contains("pg_advisory_xact_lock")
 }
 
-pub fn guard_sql(sql: &str) -> String {
+fn guard_sql(sql: &str) -> String {
     format!("SELECT ({sql}) AS \"value\"")
 }
 
-pub fn pg_sql(sql: &str) -> String {
+fn pg_sql(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len() + 16);
     let mut bind = 0usize;
     let mut chars = sql.chars().peekable();
@@ -102,7 +102,7 @@ pub fn pg_sql(sql: &str) -> String {
     out
 }
 
-pub fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
+fn bind_values(values: &[Value]) -> Result<PgArguments, BusinessError> {
     let mut arguments = PgArguments::default();
     for value in values {
         match value {
@@ -212,7 +212,7 @@ fn cell(
     }
 }
 
-pub fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
+fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> {
     let mut object = serde_json::Map::new();
     for column in row.columns() {
         let name = column.name();
@@ -222,7 +222,7 @@ pub fn row_to_json(row: &sqlx::postgres::PgRow) -> Result<Value, BusinessError> 
     Ok(Value::Object(object))
 }
 
-pub async fn execute_plan_statement(
+async fn execute_plan_statement(
     connection: &mut PgConnection,
     sql: &str,
     values: &[Value],
@@ -251,15 +251,6 @@ pub async fn execute_plan_statement(
         .map(row_to_json)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(serde_json::json!({"rows": rows}))
-}
-
-pub async fn execute_plan_pool(
-    pool: &PgPool,
-    sql: &str,
-    values: &[Value],
-) -> Result<Value, BusinessError> {
-    let mut connection = pool.acquire().await.map_err(|_| unavailable())?;
-    execute_plan_statement(&mut connection, sql, values).await
 }
 
 fn persistence(error: PgTransactionError<BusinessError>) -> BusinessError {

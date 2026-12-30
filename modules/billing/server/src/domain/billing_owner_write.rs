@@ -264,6 +264,21 @@ fn invalid() -> BusinessError {
     )
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BillingOwnerWriteInput {
+    pub kind: String,
+    pub values: Vec<serde_json::Value>,
+    pub now: i64,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillingOwnerStatement {
+    pub sql: String,
+    pub values: Vec<serde_json::Value>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnerWriteKind(&'static str);
 

@@ -1,5 +1,6 @@
+use crate::application::vip_reward::{RewardAuthorizer, RewardFuture, RewardStore};
 use crate::domain::vip_reward::{RewardError, RewardGrant};
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 
 const INSERT_SQL: &str = "INSERT INTO crm_vip_reward_grants(company_id,branch_id,sale_id,party_id,rule_id,graph_run_id,approval_id,manager_id,currency,sale_version,rule_revision,total_minor)VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING company_id";
 const BY_SALE_SQL: &str = "SELECT company_id,branch_id,sale_id,party_id,rule_id,graph_run_id,approval_id,manager_id,currency,sale_version,rule_revision,total_minor FROM crm_vip_reward_grants WHERE company_id=$1 AND sale_id=$2";
@@ -119,6 +120,27 @@ pub(crate) async fn persist(
         fetch(connection, BY_APPROVAL_SQL, &grant.company_id, &grant.approval_id).await?
     };
     outcome(grant, sale, approval)
+}
+
+pub struct PgRewardStore<'a>(&'a mut PgConnection);
+
+impl RewardStore for PgRewardStore<'_> {
+    fn persist<'a>(&'a mut self, reward: &'a RewardGrant) -> RewardFuture<'a, bool> {
+        Box::pin(async move { persist(&mut *self.0, reward).await })
+    }
+}
+
+pub async fn grant_reward(
+    connection: &mut PgConnection,
+    authorizer: &mut dyn RewardAuthorizer,
+    reward: &RewardGrant,
+) -> Result<bool, RewardError> {
+    crate::application::vip_reward::grant_reward_with_store(
+        &mut PgRewardStore(connection),
+        authorizer,
+        reward,
+    )
+    .await
 }
 
 #[cfg(test)]

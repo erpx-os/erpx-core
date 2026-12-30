@@ -1,8 +1,22 @@
 //! Scoped Marketing asset input normalization; no command or IAM authority.
 use erpx_platform_shared_server::public::BusinessError;
-use erpx_workflow_server::public::source_ordered_json::{
-    SourceOrderedJson, SourceOrderedObject, SourceOrderedObjectValue, SourceOrderedValue,
-};
+
+pub trait AssetJsonValue<'a>: Copy {
+    fn kind(&self) -> &'static str;
+    fn is_object(&self) -> bool;
+    fn property(&self, key: &str) -> Option<Self>;
+    fn utf16(&self) -> Option<&'a [u16]>;
+    fn number(&self) -> Option<f64>;
+    fn boolean(&self) -> Option<bool>;
+}
+
+pub trait AssetJsonObject<'a> {
+    type Value: AssetJsonValue<'a>;
+    fn new() -> Self;
+    fn push_utf16(&mut self, key: &str, value: Vec<u16>) -> Result<(), BusinessError>;
+    fn push_value(&mut self, key: &str, value: Self::Value) -> Result<(), BusinessError>;
+    fn stringify(self) -> String;
+}
 fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("VALIDATION_FAILED", message)
 }
@@ -24,7 +38,7 @@ fn trim_units(v: &[u16]) -> &[u16] {
 fn zod_string_length(v: &[u16]) -> usize {
     char::decode_utf16(v.iter().copied()).count()
 }
-fn type_error(value: Option<SourceOrderedValue<'_>>, target: &str) -> BusinessError {
+fn type_error<'a, V: AssetJsonValue<'a>>(value: Option<V>, target: &str) -> BusinessError {
     let kind = value.map(|v| v.kind()).unwrap_or("undefined");
     let message = match (target, kind) {
         ("string", "undefined") => "Invalid input: expected string, received undefined",
@@ -42,7 +56,7 @@ fn type_error(value: Option<SourceOrderedValue<'_>>, target: &str) -> BusinessEr
     };
     invalid(message)
 }
-fn presentation_validation(v: SourceOrderedValue<'_>) -> Result<(), BusinessError> {
+fn presentation_validation<'a, V: AssetJsonValue<'a>>(v: V) -> Result<(), BusinessError> {
     for key in ["contentAssetId", "contentVersion", "mediaPublicationId"] {
         if let Some(x) = v.property(key) {
             if key == "contentVersion" {
@@ -107,8 +121,11 @@ fn presentation_validation(v: SourceOrderedValue<'_>) -> Result<(), BusinessErro
 }
 /// Normalize only after caller performs the original authorization/purchase order.
 /// Returns Zod-shaped serialized JSON. The returned value grants no authority.
-pub fn normalize_asset_input(raw: &SourceOrderedJson) -> Result<String, BusinessError> {
-    let root = raw.root();
+pub fn normalize_asset_input<'a, V, O>(root: V) -> Result<String, BusinessError>
+where
+    V: AssetJsonValue<'a>,
+    O: AssetJsonObject<'a, Value = V>,
+{
     if !root.is_object() {
         return Err(invalid(match root.kind() {
             "array" => "Invalid input: expected object, received array",
@@ -157,16 +174,10 @@ pub fn normalize_asset_input(raw: &SourceOrderedJson) -> Result<String, Business
             ));
         }
     }
-    let mut output = SourceOrderedObject::new();
-    output.push(
-        "kind",
-        SourceOrderedObjectValue::Utf16(kind.encode_utf16().collect()),
-    )?;
-    output.push("name", SourceOrderedObjectValue::Utf16(name.to_vec()))?;
-    output.push(
-        "configuration",
-        SourceOrderedObjectValue::Borrowed(configuration),
-    )?;
-    output.push("preview", SourceOrderedObjectValue::Borrowed(preview))?;
+    let mut output = O::new();
+    output.push_utf16("kind", kind.encode_utf16().collect())?;
+    output.push_utf16("name", name.to_vec())?;
+    output.push_value("configuration", configuration)?;
+    output.push_value("preview", preview)?;
     Ok(output.stringify())
 }

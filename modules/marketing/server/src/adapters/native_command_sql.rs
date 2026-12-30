@@ -115,6 +115,53 @@ pub fn is_write(kind: &str) -> bool {
     })
 }
 
+pub struct NativeStatementCatalog;
+
+impl crate::application::native_command::StatementCatalog for NativeStatementCatalog {
+    fn admitted(
+        &self,
+        kind: &str,
+    ) -> Option<crate::domain::native_command::AdmittedStatement> {
+        statement(kind).map(|entry| crate::domain::native_command::AdmittedStatement {
+            kind: entry.kind,
+            sql: entry.sql,
+            bind_count: entry.bind_count,
+            scope: entry.scope,
+            int_binds: entry.int_binds,
+            company_bind: entry.company_bind,
+        })
+    }
+}
+
+pub fn admit(
+    command: &crate::domain::native_command::NativeCommand,
+) -> Result<crate::domain::native_command::AdmittedStatement, erpx_platform_shared_server::public::BusinessError> {
+    crate::application::native_command::admit_with(&NativeStatementCatalog, command)
+}
+
+pub fn plan<'a>(
+    command: &'a crate::domain::native_command::NativeCommand,
+) -> Result<crate::domain::native_command::CommandPlan<'a>, erpx_platform_shared_server::public::BusinessError> {
+    crate::application::native_command::plan_with(&NativeStatementCatalog, command)
+}
+
+pub fn execute_native_command<'a, R: crate::application::native_command::NativeCommandRepository>(
+    command: &'a crate::domain::native_command::NativeCommand,
+    key: &'a str,
+    repository: &'a mut R,
+) -> crate::application::native_command::NativeCommandFuture<
+    'a,
+    crate::application::native_command::NativeCommandOutcome,
+> {
+    static CATALOG: NativeStatementCatalog = NativeStatementCatalog;
+    crate::application::native_command::execute_native_command_with(
+        &CATALOG,
+        command,
+        key,
+        repository,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

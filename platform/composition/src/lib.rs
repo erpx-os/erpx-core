@@ -114,6 +114,8 @@ pub mod http_scope;
 #[cfg(feature = "private-field-api")]
 pub mod native_lane_mounts;
 #[cfg(feature = "private-field-api")]
+pub mod people_mounts;
+#[cfg(feature = "private-field-api")]
 pub mod assets_page;
 #[cfg(all(feature = "private-field-api", feature = "existing-business"))]
 pub mod projects_page;

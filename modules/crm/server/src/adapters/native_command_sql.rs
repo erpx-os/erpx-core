@@ -2,13 +2,8 @@
 //! retired TypeScript write literals with full-parity positional payloads.
 //! The axum executor runs these in the caller-owned serializable unit.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NativeStatement {
-    pub kind: &'static str,
-    pub sql: &'static str,
-    pub bind_count: usize,
-    pub scope: &'static str,
-}
+use crate::domain::native_command::{self, CommandPlan, NativeCommand, NativeStatement};
+use erpx_platform_shared_server::public::BusinessError;
 
 const STATEMENTS: &[NativeStatement] = &[
     NativeStatement {
@@ -114,6 +109,12 @@ pub fn statement(kind: &str) -> Option<&'static NativeStatement> {
 }
 pub fn supported(kind: &str) -> bool {
     statement(kind).is_some()
+}
+pub fn admit(command: &NativeCommand) -> Result<&'static NativeStatement, BusinessError> {
+    statement(&command.kind).ok_or_else(native_command::invalid)
+}
+pub fn plan<'a>(command: &'a NativeCommand) -> Result<CommandPlan<'a>, BusinessError> {
+    command.plan(admit(command)?)
 }
 
 #[cfg(test)]

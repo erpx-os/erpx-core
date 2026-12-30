@@ -3,12 +3,10 @@
 //! before any I/O, then executes the fixed family through an owner repository
 //! port. The caller-owned serializable unit and the receipt/audit/outbox ledger
 //! are bound by the Postgres adapter and are never opened or duplicated here.
-use crate::adapters::owner_write_postgres::PgOwnerWrite;
 use crate::domain::owner_write_registry::validate;
 use crate::domain::release_command::ReleaseCommand;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
-use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -24,29 +22,24 @@ pub struct ReleaseCommandOutcome {
 
 /// Owner repository port implemented by the Postgres adapter in this crate.
 pub trait ReleaseCommandRepository: Send {
-    fn connection(&mut self) -> Option<&mut PgConnection>;
-
     fn execute<'a>(
         &'a mut self,
-        sql: &'static str,
+        kind: &'a str,
         values: &'a [Value],
         key: &'a str,
     ) -> ReleaseCommandFuture<'a, u64>;
 }
 
-/// One admitted statement: owner SQL from the allow-list plus the caller's
-/// positional values. No caller SQL ever reaches this structure.
 #[derive(Clone, Debug)]
 pub struct AdmittedStatement {
-    pub sql: &'static str,
+    pub kind: String,
     pub values: Vec<Value>,
 }
 
-/// Resolve a kind to fixed owner SQL and validate exact bind arity.
 pub fn admit_statement(kind: &str, values: &[Value]) -> Result<AdmittedStatement, BusinessError> {
     validate(kind, values.len())?;
     Ok(AdmittedStatement {
-        sql: PgOwnerWrite::sql(kind)?,
+        kind: kind.to_owned(),
         values: values.to_vec(),
     })
 }
@@ -73,7 +66,7 @@ pub fn execute_release_command<'a, R: ReleaseCommandRepository>(
         let mut rows = 0u64;
         for statement in &family {
             rows += repository
-                .execute(statement.sql, &statement.values, key)
+                .execute(&statement.kind, &statement.values, key)
                 .await?;
         }
         Ok(ReleaseCommandOutcome {
@@ -98,19 +91,16 @@ mod tests {
     }
 
     impl ReleaseCommandRepository for Recorder {
-        fn connection(&mut self) -> Option<&mut PgConnection> {
-            None
-        }
         fn execute<'a>(
             &'a mut self,
-            sql: &'static str,
+            kind: &'a str,
             values: &'a [Value],
             _: &'a str,
         ) -> ReleaseCommandFuture<'a, u64> {
             self.seen
                 .lock()
                 .unwrap()
-                .push((sql.to_owned(), values.len()));
+                .push((kind.to_owned(), values.len()));
             Box::pin(async { Ok(1) })
         }
     }
@@ -161,7 +151,7 @@ mod tests {
         assert_eq!(outcome.rows, 2);
         let seen = repo.seen.lock().unwrap();
         assert_eq!(seen.len(), 2);
-        assert!(seen[0].0.contains("UPDATE company_release_acceptances"));
+        assert_eq!(seen[0].0, PL_RELEASE_REVOKE);
         assert!(seen[1].1 == 4);
     }
 

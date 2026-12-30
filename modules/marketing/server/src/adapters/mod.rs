@@ -1,4 +1,5 @@
 pub mod actor_context;
+pub mod asset_normalization;
 pub mod campaign_attribution;
 pub mod campaign_attribution_http;
 pub mod crm_handoff;

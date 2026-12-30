@@ -39,6 +39,10 @@ pub mod sales_report;
 pub mod sales_report_http;
 pub mod vip_reward {
     pub use crate::domain::vip_reward::{RewardGrant, RewardError};
-    pub use crate::application::vip_reward::*;
+    pub use crate::application::vip_reward::{
+        DenyingRewardAuthorizer, RewardAuthorizer, RewardEvidence, RewardFuture, RewardStore,
+        grant_reward_with_store,
+    };
+    pub use crate::adapters::vip_reward::grant_reward;
 }
 pub mod workspace_detail;

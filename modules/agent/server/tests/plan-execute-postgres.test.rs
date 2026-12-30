@@ -5,7 +5,7 @@ use erpx_agent_server::public::owner_write_http::{
 use erpx_agent_server::public::owner_write::{
     OwnerWriteCommand, PgOwnerWrite, execute_owner_write,
 };
-use erpx_agent_server::public::plan_execute::{PgAgentPlanExecutor, execute_plan_pool};
+use erpx_agent_server::public::plan_execute::PgAgentPlanExecutor;
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, PgTransactionError, PgUnitOfWork, PoolLimits,
     TransactionOptions, connect_pool,
@@ -459,22 +459,6 @@ fn reads_and_locks_execute_with_not_found_semantics() {
             .execute("ag_guard_private_session", &json!(["session-1"]).as_array().unwrap().clone())
             .await
             .is_err());
-        let pooled_lock = execute_plan_pool(
-            pool.raw(),
-            "LOCK TABLE ai_company_settings IN SHARE ROW EXCLUSIVE MODE",
-            &[],
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(pooled_lock.code, "AGENT_PLAN_EXECUTE_TRANSACTION_REQUIRED");
-        let pooled_share = execute_plan_pool(
-            pool.raw(),
-            "SELECT session_id FROM ai_private_session_controls WHERE session_id=$1 FOR SHARE",
-            &json!(["session-1"]).as_array().unwrap().clone(),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(pooled_share.code, "AGENT_PLAN_EXECUTE_TRANSACTION_REQUIRED");
     });
 }
 

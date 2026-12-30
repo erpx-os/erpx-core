@@ -178,9 +178,6 @@ fn row_json(row: &PgRow) -> Value {
     Value::Object(object)
 }
 impl NativeCommandRepository for PgNativeCommandRepository<'_> {
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        Some(&mut *self.connection)
-    }
     fn execute<'a>(
         &'a mut self,
         sql: &'static str,

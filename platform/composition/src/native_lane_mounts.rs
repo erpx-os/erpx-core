@@ -2669,47 +2669,7 @@ pub fn mount(
         return Err("PRIVATE_API_NATIVE_LANE_POOL_MISMATCH");
     }
 
-    // People & Payroll lane 6: calendar availability leave days.
-    router = router.merge(
-        erpx_people_payroll_server::public::native_lane_6::router_for_holdings(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    (
-                        erpx_people_payroll_server::public::native_lane_6::LaneTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                        },
-                        pools[i + 1].clone(),
-                    )
-                })
-                .collect(),
-        )
-        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LANE6_INVALID")?,
-    );
-
-    // People & Payroll lane 9: person-image evidence.
-    router = router.merge(
-        erpx_people_payroll_server::public::native_lane_9::router_for_holdings(
-            config
-                .holdings
-                .iter()
-                .enumerate()
-                .map(|(i, holding)| {
-                    (
-                        erpx_people_payroll_server::public::native_lane_9::LaneTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                        },
-                        pools[i + 1].clone(),
-                    )
-                })
-                .collect(),
-        )
-        .map_err(|_| "PRIVATE_API_PEOPLE_PAYROLL_LANE9_INVALID")?,
-    );
+    router = crate::people_mounts::mount_people_payroll_lanes_6_9(router, config, pools)?;
 
     use erpx_people_payroll_server::public::native_pay_group_options::{
         PayGroupOptionsTarget, router as pay_group_options_router,

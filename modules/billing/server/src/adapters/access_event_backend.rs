@@ -7,6 +7,7 @@ use crate::adapters::evidence_transfer_backend::{
     BillingEvidenceSessionPort, FailClosedBillingEvidenceSessionPort,
 };
 use crate::adapters::owner_write_execute::PgBillingOwnerWriteExecutor;
+use crate::adapters::access_event_postgres::PgAccessEventRepository;
 use crate::application::access_event::record_access_event;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -104,7 +105,8 @@ impl BillingAccessEventHttpBackend for BillingAccessEventBackend {
                 let holding = holding.clone();
                 let command = command.clone();
                 Box::pin(async move {
-                    record_access_event(connection, &actor, &holding, &command, now).await
+                    let mut repository = PgAccessEventRepository::new(connection);
+                    record_access_event(&mut repository, &actor, &holding, &command, now).await
                 })
             })
             .await
