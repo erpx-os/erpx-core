@@ -2459,4 +2459,31 @@ mod tests {
             record,
         ));
     }
+
+    #[test]
+    fn sharing_room_predicate_requires_active_same_company_node_membership() {
+        let sql = messaging_room_organization_sql("r", "$2");
+        assert!(sql.starts_with("EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=r.organization_node_id AND n.company_id=r.company_id AND n.status='active' AND EXISTS(SELECT 1 FROM hr_people op"));
+        assert!(sql.contains("op.company_id=n.company_id AND op.user_id=$2 AND op.status='active' AND op.merged_into_id IS NULL"));
+        assert!(sql.contains("oe.status='active'"));
+        assert!(sql.contains("(n.kind='company' OR (n.kind='branch' AND oe.branch_id=n.id) OR (n.kind='department' AND oe.department_id=n.id))"));
+        assert!(sql.contains("EXISTS(SELECT 1 FROM assignments oa WHERE oa.company_id=op.company_id AND oa.user_id=op.user_id AND oa.revoked_at IS NULL AND oa.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND oa.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint)"));
+    }
+
+    #[test]
+    fn sharing_member_sql_requires_exactly_one_current_engagement() {
+        let sql = member_sql("n", "p.user_id");
+        assert!(sql.contains("op.user_id=p.user_id"));
+        assert!(sql.contains("oe.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')"));
+        assert!(sql.contains("(oe.end_date IS NULL OR oe.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD'))"));
+        assert!(sql.contains("(SELECT count(*) FROM hr_engagements other WHERE other.person_id=op.id AND other.company_id=op.company_id AND other.status='active' AND other.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (other.end_date IS NULL OR other.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))=1"));
+    }
+
+    #[test]
+    fn sharing_team_predicate_uses_active_company_node() {
+        let sql = messaging_team_organization_sql("t", "$4");
+        assert!(sql.starts_with("EXISTS(SELECT 1 FROM organization_nodes n WHERE n.company_id=t.company_id AND n.kind='company' AND n.status='active' AND EXISTS(SELECT 1 FROM hr_people op JOIN hr_engagements oe"));
+        assert!(sql.contains("op.user_id=$4"));
+        assert!(sql.contains("(n.kind='company' OR (n.kind='branch' AND oe.branch_id=n.id) OR (n.kind='department' AND oe.department_id=n.id))"));
+    }
 }

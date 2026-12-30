@@ -388,3 +388,130 @@ pub fn exception_work(row: &Exception, actor: &Actor, can_write: bool) -> Except
         }],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(status: &str) -> Exception {
+        Exception {
+            id: "exception-1".into(),
+            company_id: "company-1".into(),
+            branch_id: None,
+            department_id: None,
+            area: "customer_service".into(),
+            source_kind: "staff_task".into(),
+            source_id: "task-1".into(),
+            source_version: 3,
+            source_reference_json: "{}".into(),
+            policy_id: "policy-1".into(),
+            policy_snapshot_json: "{}".into(),
+            title: "Delayed follow-up".into(),
+            issue: "A customer follow-up is past its target.".into(),
+            priority: "high".into(),
+            status: status.into(),
+            owner_id: "owner-1".into(),
+            escalation_owner_id: None,
+            resolution: Some("Called the customer and confirmed a new date.".into()),
+            resolved_by: Some("owner-1".into()),
+            reviewed_by: None,
+            version: 4,
+            created_by: "creator-1".into(),
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_100_000,
+            due_at: 1_700_000_200_000,
+        }
+    }
+
+    fn reviewer() -> Actor {
+        Actor {
+            user: "reviewer-1".into(),
+            can_review: true,
+            same_person_owner: false,
+            same_person_resolver: false,
+        }
+    }
+
+    fn decide(action: Action) -> TransitionInput {
+        TransitionInput {
+            action,
+            expected_version: 4,
+            reason: "Evidence reviewed.".into(),
+            owner_id: None,
+            escalation_owner_id: None,
+            resolution: None,
+            priority: None,
+        }
+    }
+
+    #[test]
+    fn approve_resolves_and_records_reviewer() {
+        let got = transition(
+            &reviewer(),
+            &row("awaiting_review"),
+            &decide(Action::Approve),
+        )
+        .expect("independent reviewer approves");
+        assert_eq!(got.status, "resolved");
+        assert_eq!(got.reviewed_by.as_deref(), Some("reviewer-1"));
+        assert_eq!(got.resolved_by.as_deref(), Some("owner-1"));
+        assert_eq!(
+            got.resolution.as_deref(),
+            Some("Called the customer and confirmed a new date.")
+        );
+        assert_eq!(got.owner, "owner-1");
+        assert_eq!(got.version, 5);
+    }
+
+    #[test]
+    fn reject_returns_to_in_progress_and_clears_review_facts() {
+        let got = transition(
+            &reviewer(),
+            &row("awaiting_review"),
+            &decide(Action::Reject),
+        )
+        .expect("independent reviewer rejects");
+        assert_eq!(got.status, "in_progress");
+        assert_eq!(got.reviewed_by, None);
+        assert_eq!(got.resolved_by, None);
+        assert_eq!(got.resolution, None);
+        assert_eq!(got.version, 5);
+    }
+
+    #[test]
+    fn owner_and_resolver_cannot_decide() {
+        for same_person_owner in [true, false] {
+            let mut actor = reviewer();
+            actor.same_person_owner = same_person_owner;
+            actor.same_person_resolver = !same_person_owner;
+            let error = transition(&actor, &row("awaiting_review"), &decide(Action::Approve))
+                .expect_err("same person must not decide");
+            assert_eq!(error.code, "OPERATIONS_INDEPENDENT_REVIEW");
+        }
+    }
+
+    #[test]
+    fn decision_without_review_permission_is_forbidden() {
+        let mut actor = reviewer();
+        actor.can_review = false;
+        let error = transition(&actor, &row("awaiting_review"), &decide(Action::Reject))
+            .expect_err("review permission is required");
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+    }
+
+    #[test]
+    fn decision_outside_awaiting_review_conflicts() {
+        let error = transition(&reviewer(), &row("in_progress"), &decide(Action::Approve))
+            .expect_err("only awaiting_review can be decided");
+        assert_eq!(error.code, "OPERATIONS_STATE_CHANGED");
+    }
+
+    #[test]
+    fn decision_with_stale_version_conflicts() {
+        let mut input = decide(Action::Approve);
+        input.expected_version = 3;
+        let error = transition(&reviewer(), &row("awaiting_review"), &input)
+            .expect_err("stale version must conflict");
+        assert_eq!(error.code, "OPERATIONS_STATE_CHANGED");
+    }
+}
