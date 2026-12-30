@@ -31,25 +31,16 @@
 //! - `clock`: the composition clock port; [`Self::fail_closed`] carries a
 //!   system clock because no read is served before actor + pool exist.
 use crate::adapters::calendar_http::{
-    CALENDAR_LAYERS, CalendarHttpBackend, CalendarHttpFuture, CalendarHttpReadReply,
-    CalendarHttpReadRequest, CalendarQueryInput, CalendarReadKind,
+    CALENDAR_LAYERS, CalendarHttpBackend, CalendarHttpFuture, CalendarHttpReadRequest,
 };
 use crate::adapters::calendar_post_http::{
     CalendarPostBackend, CalendarPostFuture, CalendarPostReply, CalendarPostRequest,
 };
 use crate::adapters::calendar_read_pg::{
-    CalendarReadCommand, execute_calendar_read, READ_60, READ_61, READ_62, READ_63, READ_64,
-    READ_68, READ_69, READ_70, READ_71, READ_72, READ_73, READ_74, READ_75, READ_76, READ_77,
-    READ_78, READ_79, READ_80, READ_81, READ_82, READ_83, READ_84, READ_85, READ_86, READ_87,
-    READ_88, READ_89, READ_90, READ_91, READ_92, READ_93, READ_94, READ_95, READ_96, READ_97,
-    READ_98, READ_99, READ_100, READ_101, READ_102, READ_103, READ_104, READ_105,
-    READ_107, READ_108, READ_109, READ_110, READ_111, READ_112, READ_113, READ_114,
-    READ_121, READ_122, READ_123, READ_124,
-    READ_125, READ_126, READ_127, READ_128, READ_129, READ_130, READ_131, READ_132, READ_133,
-    READ_134, READ_135, READ_136, READ_137, READ_138, READ_139, READ_140,
+    CalendarReadPg, execute_calendar_read,
 };
 use crate::adapters::calendar_write_pg::{
-    CalendarNode, announcement_authority, announcement_image, announcement_version,
+    CalendarWritePg, announcement_authority, announcement_image, announcement_version,
     appointment_authority, appointment_exists, appointment_image, appointment_version,
     calendar_receipt_exists, command_receipt_prior, invited_attendee_exists,
     lock_calendar_manual_sources, organizer_person_exists, reminder_authorization_insert,
@@ -63,7 +54,15 @@ use crate::adapters::calendar_task_ports::{
 use crate::adapters::push_session_backend::SystemPushClock;
 use crate::application::calendar::{
     CalendarActor, CalendarService, CalendarTaskPorts, bangkok_today, data_unavailable,
-    descendants,
+    descendants, CalendarHttpReadReply, CalendarNode, CalendarQueryInput, CalendarReadCommand,
+    CalendarReadKind, READ_60, READ_61, READ_62, READ_63, READ_64, READ_68, READ_69, READ_70,
+    READ_71, READ_72, READ_73, READ_74, READ_75, READ_76, READ_77, READ_78, READ_79, READ_80,
+    READ_81, READ_82, READ_83, READ_84, READ_85, READ_86, READ_87, READ_88, READ_89, READ_90,
+    READ_91, READ_92, READ_93, READ_94, READ_95, READ_96, READ_97, READ_98, READ_99, READ_100,
+    READ_101, READ_102, READ_103, READ_104, READ_105, READ_107, READ_108, READ_109, READ_110,
+    READ_111, READ_112, READ_113, READ_114, READ_121, READ_122, READ_123, READ_124, READ_125,
+    READ_126, READ_127, READ_128, READ_129, READ_130, READ_131, READ_132, READ_133, READ_134,
+    READ_135, READ_136, READ_137, READ_138, READ_139, READ_140,
 };
 use crate::domain::calendar_command::{
     CalendarCommandKind, CalendarCommandReceipt, ChangeScope,
@@ -375,7 +374,7 @@ impl CalendarHttpBackend for CalendarBackend {
                     let clock = clock.clone();
                     let kind = kind.clone();
                     Box::pin(async move {
-                        let mut service = CalendarService::new(connection, actor, clock.clone());
+                        let mut service = CalendarService::new(connection, actor, clock.clone()).with_ports(Arc::new(CalendarReadPg), Arc::new(CalendarWritePg));
                         service
                             .read(kind, move |connection, actor, kind, clock| {
                                 Box::pin(async move {
@@ -757,7 +756,7 @@ async fn build_access(
 ) -> Result<LocalAccess, BusinessError> {
     let now = clock.now().get();
     let base = {
-        let mut service = CalendarService::new(&mut *connection, actor.clone(), clock.clone());
+        let mut service = CalendarService::new(&mut *connection, actor.clone(), clock.clone()).with_ports(Arc::new(CalendarReadPg), Arc::new(CalendarWritePg));
         service.access().await?
     };
     let staff_rows = exec_rows(
@@ -3875,7 +3874,7 @@ async fn capture_reminder_authority(
         };
         for (recipient_id, version) in recipients {
             let image = {
-                let mut service = CalendarService::new(connection, actor.clone(), clock.clone());
+                let mut service = CalendarService::new(connection, actor.clone(), clock.clone()).with_ports(Arc::new(CalendarReadPg), Arc::new(CalendarWritePg));
                 service
                     .reminder_configuration(id, &recipient_id)
                     .await?
@@ -4077,7 +4076,7 @@ async fn run_manual_boundary(
     .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
     boundary.begin(connection, holding, &catalogue).await?;
     let result = {
-        let mut service = CalendarService::new(connection, actor.clone(), clock.clone());
+        let mut service = CalendarService::new(connection, actor.clone(), clock.clone()).with_ports(Arc::new(CalendarReadPg), Arc::new(CalendarWritePg));
         match family {
             ManualFamily::Announcement => service.write_announcement(kind, key).await?,
             ManualFamily::Appointment => {
@@ -4259,7 +4258,7 @@ async fn run_roster_boundary(
     require_roster_assignment_authority(connection, actor, company.as_str(), clock.now().get())
         .await?;
     let result = {
-        let mut service = CalendarService::new(connection, actor.clone(), clock.clone());
+        let mut service = CalendarService::new(connection, actor.clone(), clock.clone()).with_ports(Arc::new(CalendarReadPg), Arc::new(CalendarWritePg));
         if let Some(ports) = task_ports {
             service = service.with_task_ports(ports.clone());
         }
@@ -4380,7 +4379,7 @@ async fn run_people_preparation_boundary(
         .await
         .map_err(TxError::from)?;
     let result = {
-        let mut service = CalendarService::new(connection, actor.clone(), clock.clone());
+        let mut service = CalendarService::new(connection, actor.clone(), clock.clone()).with_ports(Arc::new(CalendarReadPg), Arc::new(CalendarWritePg));
         if let Some(ports) = task_ports {
             service = service.with_task_ports(ports.clone());
         }
@@ -4493,7 +4492,7 @@ impl CalendarPostBackend for CalendarBackend {
                             // transaction over the dispatch.
                             PackageEnforcementMode::Disabled => {
                                 let mut service =
-                                    CalendarService::new(connection, actor, clock);
+                                    CalendarService::new(connection, actor, clock).with_ports(Arc::new(CalendarReadPg), Arc::new(CalendarWritePg));
                                 if let Some(ports) = &task_ports {
                                     service = service.with_task_ports(ports.clone());
                                 }
@@ -4542,7 +4541,7 @@ impl CalendarPostBackend for CalendarBackend {
                                 // and no bound Holding required.
                                 CalendarCommandKind::TaskReschedule { .. } => {
                                     let mut service =
-                                        CalendarService::new(connection, actor, clock);
+                                        CalendarService::new(connection, actor, clock).with_ports(Arc::new(CalendarReadPg), Arc::new(CalendarWritePg));
                                     if let Some(ports) = &task_ports {
                                         service = service.with_task_ports(ports.clone());
                                     }
@@ -4617,7 +4616,7 @@ impl CalendarPostBackend for CalendarBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::calendar_http::CalendarReadKind;
+    use crate::application::calendar::CalendarReadKind;
     use erpx_platform_shared_server::public::TimestampMillis;
 
     struct FixedActors {

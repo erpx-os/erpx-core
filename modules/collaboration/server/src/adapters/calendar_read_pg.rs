@@ -16,110 +16,19 @@ use serde_json::{Value, json};
 use sqlx::{
     AssertSqlSafe, Column, Database, PgConnection, Row, TypeInfo, postgres::PgRow, query::Query,
 };
-
-/// One allow-listed kind per clock/command read fact (F1-F6).
-pub const READ_01: &str = "wp_cal_read_01"; // local interval time (F1)
-pub const READ_03: &str = "wp_cal_read_03"; // series (F2)
-pub const READ_04: &str = "wp_cal_read_04"; // attendee users (F3)
-pub const READ_12: &str = "wp_cal_read_12"; // appointment (F4)
-pub const READ_13: &str = "wp_cal_read_13"; // participants (F6)
-pub const READ_23: &str = "wp_cal_read_23"; // announcement (F5)
-pub const READ_26: &str = "wp_cal_read_26"; // appointment (F4)
-pub const READ_30: &str = "wp_cal_read_30"; // attendee state (F3)
-pub const READ_37: &str = "wp_cal_read_37"; // appointment (F4)
-pub const READ_38: &str = "wp_cal_read_38"; // attendance (F3)
-pub const READ_42: &str = "wp_cal_read_42"; // organizer (F3)
-pub const READ_53: &str = "wp_cal_read_53"; // announcement (F5)
-
-// Occurrence exception/response read tail (calendar-appointments-facts.ts
-// read4/read5 and calendar-availability-facts.ts readOccurrence* helpers).
-pub const READ_60: &str = "wp_cal_read_60"; // occurrence exception by key
-pub const READ_61: &str = "wp_cal_read_61"; // occurrence response by key/user
-pub const READ_62: &str = "wp_cal_read_62"; // moved occurrences
-pub const READ_63: &str = "wp_cal_read_63"; // exceptions by appointment list
-pub const READ_64: &str = "wp_cal_read_64"; // responses by appointment list
-
-// Reminder authority read tail (calendar/reminder-authority.ts,
-// calendar/reminder-purchases.ts and calendar-reminders-facts.ts).
-pub const READ_65: &str = "wp_cal_read_65"; // appointment version
-pub const READ_66: &str = "wp_cal_read_66"; // reminder configuration image
-pub const READ_67: &str = "wp_cal_read_67"; // latest execution authorization
-
-// Work index read tail (calendar-index-facts.ts read2/read5).
-pub const READ_68: &str = "wp_cal_read_68"; // interval from_ms/to_ms bounds
-pub const READ_69: &str = "wp_cal_read_69"; // authorized calendar history
-// Layer-list kinds 70-140 (OC167 allocation; SQL copied from owner consts).
-pub const READ_70: &str = "wp_cal_read_70"; // OC167 layer kind 70
-pub const READ_71: &str = "wp_cal_read_71"; // OC167 layer kind 71
-pub const READ_72: &str = "wp_cal_read_72"; // OC167 layer kind 72
-pub const READ_73: &str = "wp_cal_read_73"; // OC167 layer kind 73
-pub const READ_74: &str = "wp_cal_read_74"; // OC167 layer kind 74
-pub const READ_75: &str = "wp_cal_read_75"; // OC167 layer kind 75
-pub const READ_76: &str = "wp_cal_read_76"; // OC167 layer kind 76
-pub const READ_77: &str = "wp_cal_read_77"; // OC167 layer kind 77
-pub const READ_78: &str = "wp_cal_read_78"; // OC167 layer kind 78
-pub const READ_79: &str = "wp_cal_read_79"; // OC167 layer kind 79
-pub const READ_80: &str = "wp_cal_read_80"; // OC167 layer kind 80
-pub const READ_81: &str = "wp_cal_read_81"; // OC167 layer kind 81
-pub const READ_82: &str = "wp_cal_read_82"; // OC167 layer kind 82
-pub const READ_83: &str = "wp_cal_read_83"; // OC167 layer kind 83
-pub const READ_84: &str = "wp_cal_read_84"; // OC167 layer kind 84
-pub const READ_85: &str = "wp_cal_read_85"; // OC167 layer kind 85
-pub const READ_86: &str = "wp_cal_read_86"; // OC167 layer kind 86
-pub const READ_87: &str = "wp_cal_read_87"; // OC167 layer kind 87
-pub const READ_88: &str = "wp_cal_read_88"; // OC167 layer kind 88
-pub const READ_89: &str = "wp_cal_read_89"; // OC167 layer kind 89
-pub const READ_90: &str = "wp_cal_read_90"; // OC167 layer kind 90
-pub const READ_91: &str = "wp_cal_read_91"; // OC167 layer kind 91
-pub const READ_92: &str = "wp_cal_read_92"; // OC167 layer kind 92
-pub const READ_93: &str = "wp_cal_read_93"; // OC167 layer kind 93
-pub const READ_94: &str = "wp_cal_read_94"; // OC167 layer kind 94
-pub const READ_95: &str = "wp_cal_read_95"; // OC167 layer kind 95
-pub const READ_96: &str = "wp_cal_read_96"; // OC167 layer kind 96
-pub const READ_97: &str = "wp_cal_read_97"; // OC167 layer kind 97
-pub const READ_98: &str = "wp_cal_read_98"; // OC167 layer kind 98
-pub const READ_99: &str = "wp_cal_read_99"; // OC167 layer kind 99
-pub const READ_100: &str = "wp_cal_read_100"; // OC167 layer kind 100
-pub const READ_101: &str = "wp_cal_read_101"; // OC167 layer kind 101
-pub const READ_102: &str = "wp_cal_read_102"; // OC167 layer kind 102
-pub const READ_103: &str = "wp_cal_read_103"; // OC167 layer kind 103
-pub const READ_104: &str = "wp_cal_read_104"; // OC167 layer kind 104
-pub const READ_105: &str = "wp_cal_read_105"; // OC167 layer kind 105
-pub const READ_106: &str = "wp_cal_read_106"; // OC167 layer kind 106
-pub const READ_107: &str = "wp_cal_read_107"; // OC167 layer kind 107
-pub const READ_108: &str = "wp_cal_read_108"; // OC167 layer kind 108
-pub const READ_109: &str = "wp_cal_read_109"; // OC167 layer kind 109
-pub const READ_110: &str = "wp_cal_read_110"; // OC167 layer kind 110
-pub const READ_111: &str = "wp_cal_read_111"; // OC167 layer kind 111
-pub const READ_112: &str = "wp_cal_read_112"; // OC167 layer kind 112
-pub const READ_113: &str = "wp_cal_read_113"; // OC167 layer kind 113
-pub const READ_114: &str = "wp_cal_read_114"; // OC167 layer kind 114
-pub const READ_115: &str = "wp_cal_read_115"; // OC167 layer kind 115
-pub const READ_116: &str = "wp_cal_read_116"; // OC167 layer kind 116
-pub const READ_117: &str = "wp_cal_read_117"; // OC167 layer kind 117
-pub const READ_118: &str = "wp_cal_read_118"; // OC167 layer kind 118
-pub const READ_119: &str = "wp_cal_read_119"; // OC167 layer kind 119
-pub const READ_120: &str = "wp_cal_read_120"; // OC167 layer kind 120
-pub const READ_121: &str = "wp_cal_read_121"; // OC167 layer kind 121
-pub const READ_122: &str = "wp_cal_read_122"; // OC167 layer kind 122
-pub const READ_123: &str = "wp_cal_read_123"; // OC167 layer kind 123
-pub const READ_124: &str = "wp_cal_read_124"; // OC167 layer kind 124
-pub const READ_125: &str = "wp_cal_read_125"; // OC167 layer kind 125
-pub const READ_126: &str = "wp_cal_read_126"; // OC167 layer kind 126
-pub const READ_127: &str = "wp_cal_read_127"; // OC167 layer kind 127
-pub const READ_128: &str = "wp_cal_read_128"; // OC167 layer kind 128
-pub const READ_129: &str = "wp_cal_read_129"; // OC167 layer kind 129
-pub const READ_130: &str = "wp_cal_read_130"; // OC167 layer kind 130
-pub const READ_131: &str = "wp_cal_read_131"; // OC167 layer kind 131
-pub const READ_132: &str = "wp_cal_read_132"; // OC167 layer kind 132
-pub const READ_133: &str = "wp_cal_read_133"; // OC167 layer kind 133
-pub const READ_134: &str = "wp_cal_read_134"; // OC167 layer kind 134
-pub const READ_135: &str = "wp_cal_read_135"; // OC167 layer kind 135
-pub const READ_136: &str = "wp_cal_read_136"; // OC167 layer kind 136
-pub const READ_137: &str = "wp_cal_read_137"; // OC167 layer kind 137
-pub const READ_138: &str = "wp_cal_read_138"; // OC167 layer kind 138
-pub const READ_139: &str = "wp_cal_read_139"; // OC167 layer kind 139
-pub const READ_140: &str = "wp_cal_read_140"; // OC167 layer kind 140
+use crate::application::calendar::{
+    CalendarReadCommand, CalendarReadPort, CalendarReadPortFuture, READ_01, READ_03, READ_04,
+    READ_12, READ_13, READ_23, READ_26, READ_30, READ_37, READ_38, READ_42, READ_53, READ_60,
+    READ_61, READ_62, READ_63, READ_64, READ_65, READ_66, READ_67, READ_68, READ_69, READ_70,
+    READ_71, READ_72, READ_73, READ_74, READ_75, READ_76, READ_77, READ_78, READ_79, READ_80,
+    READ_81, READ_82, READ_83, READ_84, READ_85, READ_86, READ_87, READ_88, READ_89, READ_90,
+    READ_91, READ_92, READ_93, READ_94, READ_95, READ_96, READ_97, READ_98, READ_99, READ_100,
+    READ_101, READ_102, READ_103, READ_104, READ_105, READ_106, READ_107, READ_108, READ_109,
+    READ_110, READ_111, READ_112, READ_113, READ_114, READ_115, READ_116, READ_117, READ_118,
+    READ_119, READ_120, READ_121, READ_122, READ_123, READ_124, READ_125, READ_126, READ_127,
+    READ_128, READ_129, READ_130, READ_131, READ_132, READ_133, READ_134, READ_135, READ_136,
+    READ_137, READ_138, READ_139, READ_140,
+};
 
 const ALL: &[&str] = &[
     READ_01, READ_03, READ_04, READ_12, READ_13, READ_23, READ_26, READ_30, READ_37, READ_38,
@@ -723,13 +632,6 @@ fn storage() -> BusinessError {
         "CALENDAR_READ_QUERY_FAILED",
         "The calendar reader is unavailable.",
     )
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct CalendarReadCommand<'a> {
-    pub kind: &'a str,
-    pub values: &'a [Value],
-    pub company_id: &'a str,
 }
 
 type BoundQuery<'q> = Query<'q, sqlx::Postgres, <sqlx::Postgres as Database>::Arguments>;
@@ -1904,6 +1806,18 @@ pub async fn execute_calendar_read(
         }
         _ => storage(),
     })
+}
+
+pub(crate) struct CalendarReadPg;
+
+impl CalendarReadPort for CalendarReadPg {
+    fn execute_calendar_read<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        command: &'a CalendarReadCommand<'a>,
+    ) -> CalendarReadPortFuture<'a> {
+        Box::pin(async move { execute_calendar_read(connection, command).await })
+    }
 }
 
 #[cfg(test)]

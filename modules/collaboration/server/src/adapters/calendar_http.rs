@@ -37,6 +37,7 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
+use crate::application::calendar::{CalendarHttpReadReply, CalendarQueryInput, CalendarReadKind};
 
 /// Retained `calendarLayers` in canonical order
 /// (`modules/work-projection/ui/src/lib/calendar-domain.ts`).
@@ -66,58 +67,11 @@ const MAX_AVAILABILITY_MS: i64 = 31 * DAY_MS;
 pub type CalendarHttpFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
-/// Transport-validated `calendarData` query. `date: None` keeps the retained
-/// schema default (today at the backend clock); `layers` is the validated
-/// selection (canonical filtering stays with the backend service).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CalendarQueryInput {
-    pub date: Option<String>,
-    pub view: String,
-    pub hierarchy: String,
-    pub mode: Option<String>,
-    pub preset: Option<String>,
-    pub person: Option<String>,
-    pub node: Option<String>,
-    pub search: String,
-    pub layers: Vec<String>,
-    pub timezone: String,
-    pub cursor: i64,
-    pub limit: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CalendarReadKind {
-    Data(Box<CalendarQueryInput>),
-    Availability {
-        user_ids: Vec<String>,
-        from: i64,
-        to: i64,
-    },
-    Hierarchy {
-        cursor: i64,
-        search: String,
-        limit: i64,
-    },
-    PublishedAnnouncements,
-}
-
 pub struct CalendarHttpReadRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
     pub headers: &'a HeaderMap,
     pub kind: CalendarReadKind,
-}
-
-/// The backend returns the retained service value verbatim (the `data`
-/// member of the TS `{data}` envelope): `CalendarData`, the availability
-/// `{intervals, from, to}`, `CalendarHierarchy`, or the published
-/// `{items, sources}` object.
-#[derive(Clone)]
-pub enum CalendarHttpReadReply {
-    Data(Value),
-    Availability(Value),
-    Hierarchy(Value),
-    PublishedAnnouncements(Value),
 }
 
 pub trait CalendarHttpBackend: Send + Sync {

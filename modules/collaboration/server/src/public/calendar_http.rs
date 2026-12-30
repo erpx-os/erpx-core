@@ -5,10 +5,9 @@
 pub const CONTRACT_VERSION: &str = "collaboration.calendar.http.v1";
 
 pub use crate::adapters::calendar_http::{
-    CALENDAR_LAYERS, CalendarHttpBackend, CalendarHttpFuture, CalendarHttpReadReply,
-    CalendarHttpReadRequest, CalendarHttpState, CalendarHttpTarget, CalendarQueryInput,
-    CalendarReadKind, calendar_router, read_announcements, read_appointments, read_availability,
-    read_data, read_hierarchy, read_unknown,
+    CALENDAR_LAYERS, CalendarHttpBackend, CalendarHttpFuture, CalendarHttpReadRequest,
+    CalendarHttpState, CalendarHttpTarget, calendar_router, read_announcements,
+    read_appointments, read_availability, read_data, read_hierarchy, read_unknown,
 };
 
 /// Owner-local service + backend prerequisite. Composition supplies the
@@ -25,8 +24,8 @@ pub use crate::adapters::calendar_backend::{
     CalendarActorPort, CalendarBackend, UnavailableCalendarActorPort,
 };
 pub use crate::adapters::calendar_read_pg::{
-    CALENDAR_HISTORY_SQL, CalendarReadCommand, INTERVAL_BOUNDS_SQL, arity, execute_calendar_read,
-    supported, validate,
+    CALENDAR_HISTORY_SQL, INTERVAL_BOUNDS_SQL, arity, execute_calendar_read, supported,
+    validate,
 };
 pub use crate::adapters::calendar_task_ports::{
     ClearanceAttachmentBinder, ClearanceInvoiceAccess, ClearanceJournalAccess,
@@ -37,4 +36,5 @@ pub use crate::adapters::calendar_task_ports::{
 pub use crate::application::calendar::{
     CalendarActor, CalendarService, CalendarShiftReschedule, CalendarTaskPortFuture,
     CalendarTaskPorts, CalendarTaskView, bangkok_today, command_unavailable,
+    CalendarHttpReadReply, CalendarQueryInput, CalendarReadCommand, CalendarReadKind,
 };

@@ -5,7 +5,7 @@
 //! mirroring the Work Projection read-tail port
 //! (`modules/work-projection/server/src/application/calendar_read_tail.rs`):
 //! every method executes exactly one allow-listed kind through
-//! [`crate::adapters::calendar_read_pg::execute_calendar_read`] and returns
+//! [`CalendarReadPort::execute_calendar_read`] and returns
 //! the row shape the retained TypeScript facts already consume. No SQL, no
 //! pool and no session resolution live here.
 //!
@@ -14,7 +14,7 @@
 //! dispatch exactly once over this service's connection, actor and
 //! clock (OC328, OC167 §3.2). Transport validation (query schema,
 //! availability bounds, hierarchy page bounds) already happened in
-//! `crate::adapters::calendar_http`; access computation, the 17 layer
+//! the calendar HTTP adapter; access computation, the 17 layer
 //! list reads, purchase-controls filtering and
 //! `canonicalDestinationLinks` rewriting stay with that supplied
 //! dispatch, which keeps pool and transaction ownership in the
@@ -26,25 +26,6 @@
 //! (`write_shift_reschedule`, delegated to the bound
 //! [`CalendarTaskPorts`] roster seam). Every other write stays
 //! with the retained TypeScript `calendarCommand` handler.
-use crate::adapters::calendar_http::{CalendarHttpReadReply, CalendarReadKind};
-use crate::adapters::calendar_read_pg::{
-    CalendarReadCommand, READ_01, READ_03, READ_04, READ_12, READ_13, READ_23, READ_26, READ_30,
-    READ_37, READ_38, READ_42, READ_53, READ_60, READ_61, READ_62, READ_63, READ_64, READ_66,
-    READ_68, READ_69, execute_calendar_read,
-};
-use crate::adapters::calendar_write_pg::{
-    CalendarNode, EligiblePerson, HistoryInsert, PreparationTaskRow, WriteError, absence_witness,
-    active_recipient_ids, actor_staff_persons, announcement_dates, announcement_status,
-    announcement_upsert, appointment_clone, appointment_status_write, appointment_update,
-    appointment_upsert, appointment_version_bump, attendee_clone, attendee_conflict,
-    attendee_delete, attendee_insert, attendee_reminder_update, attendee_response_update,
-    command_authority_exists, eligible_persons, history_insert, occurrence_exception_cancel,
-    occurrence_exception_upsert, occurrence_response_upsert, participant_clone,
-    participant_conflict, participant_delete, participant_insert, person_id_by_user,
-    prep_task_complete, prep_task_reschedule, publish_calendar_notice, reminder_delivery_delete,
-    replay_receipt, role_allows, same_person, series_delete, series_insert, series_until,
-    series_upsert, task_assignee, task_row, unlinked_user_person, write_command_receipt,
-};
 use crate::domain::calendar_command::{
     AnnouncementStatus, AppointmentSaveInput, AppointmentScope, CalendarCommandKind,
     CalendarCommandReceipt,
@@ -53,7 +34,6 @@ use crate::domain::calendar_command::{
 use crate::domain::calendar_recurrence::{
     RecurrenceRule, days_from_civil, occurrence_key_matches, occurrence_ordinal,
 };
-use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -61,6 +41,673 @@ use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+
+/// One allow-listed kind per clock/command read fact (F1-F6).
+pub const READ_01: &str = "wp_cal_read_01"; // local interval time (F1)
+pub const READ_03: &str = "wp_cal_read_03"; // series (F2)
+pub const READ_04: &str = "wp_cal_read_04"; // attendee users (F3)
+pub const READ_12: &str = "wp_cal_read_12"; // appointment (F4)
+pub const READ_13: &str = "wp_cal_read_13"; // participants (F6)
+pub const READ_23: &str = "wp_cal_read_23"; // announcement (F5)
+pub const READ_26: &str = "wp_cal_read_26"; // appointment (F4)
+pub const READ_30: &str = "wp_cal_read_30"; // attendee state (F3)
+pub const READ_37: &str = "wp_cal_read_37"; // appointment (F4)
+pub const READ_38: &str = "wp_cal_read_38"; // attendance (F3)
+pub const READ_42: &str = "wp_cal_read_42"; // organizer (F3)
+pub const READ_53: &str = "wp_cal_read_53"; // announcement (F5)
+
+// Occurrence exception/response read tail (calendar-appointments-facts.ts
+// read4/read5 and calendar-availability-facts.ts readOccurrence* helpers).
+pub const READ_60: &str = "wp_cal_read_60"; // occurrence exception by key
+pub const READ_61: &str = "wp_cal_read_61"; // occurrence response by key/user
+pub const READ_62: &str = "wp_cal_read_62"; // moved occurrences
+pub const READ_63: &str = "wp_cal_read_63"; // exceptions by appointment list
+pub const READ_64: &str = "wp_cal_read_64"; // responses by appointment list
+
+// Reminder authority read tail (calendar/reminder-authority.ts,
+// calendar/reminder-purchases.ts and calendar-reminders-facts.ts).
+pub const READ_65: &str = "wp_cal_read_65"; // appointment version
+pub const READ_66: &str = "wp_cal_read_66"; // reminder configuration image
+pub const READ_67: &str = "wp_cal_read_67"; // latest execution authorization
+
+// Work index read tail (calendar-index-facts.ts read2/read5).
+pub const READ_68: &str = "wp_cal_read_68"; // interval from_ms/to_ms bounds
+pub const READ_69: &str = "wp_cal_read_69"; // authorized calendar history
+// Layer-list kinds 70-140 (OC167 allocation; SQL copied from owner consts).
+pub const READ_70: &str = "wp_cal_read_70"; // OC167 layer kind 70
+pub const READ_71: &str = "wp_cal_read_71"; // OC167 layer kind 71
+pub const READ_72: &str = "wp_cal_read_72"; // OC167 layer kind 72
+pub const READ_73: &str = "wp_cal_read_73"; // OC167 layer kind 73
+pub const READ_74: &str = "wp_cal_read_74"; // OC167 layer kind 74
+pub const READ_75: &str = "wp_cal_read_75"; // OC167 layer kind 75
+pub const READ_76: &str = "wp_cal_read_76"; // OC167 layer kind 76
+pub const READ_77: &str = "wp_cal_read_77"; // OC167 layer kind 77
+pub const READ_78: &str = "wp_cal_read_78"; // OC167 layer kind 78
+pub const READ_79: &str = "wp_cal_read_79"; // OC167 layer kind 79
+pub const READ_80: &str = "wp_cal_read_80"; // OC167 layer kind 80
+pub const READ_81: &str = "wp_cal_read_81"; // OC167 layer kind 81
+pub const READ_82: &str = "wp_cal_read_82"; // OC167 layer kind 82
+pub const READ_83: &str = "wp_cal_read_83"; // OC167 layer kind 83
+pub const READ_84: &str = "wp_cal_read_84"; // OC167 layer kind 84
+pub const READ_85: &str = "wp_cal_read_85"; // OC167 layer kind 85
+pub const READ_86: &str = "wp_cal_read_86"; // OC167 layer kind 86
+pub const READ_87: &str = "wp_cal_read_87"; // OC167 layer kind 87
+pub const READ_88: &str = "wp_cal_read_88"; // OC167 layer kind 88
+pub const READ_89: &str = "wp_cal_read_89"; // OC167 layer kind 89
+pub const READ_90: &str = "wp_cal_read_90"; // OC167 layer kind 90
+pub const READ_91: &str = "wp_cal_read_91"; // OC167 layer kind 91
+pub const READ_92: &str = "wp_cal_read_92"; // OC167 layer kind 92
+pub const READ_93: &str = "wp_cal_read_93"; // OC167 layer kind 93
+pub const READ_94: &str = "wp_cal_read_94"; // OC167 layer kind 94
+pub const READ_95: &str = "wp_cal_read_95"; // OC167 layer kind 95
+pub const READ_96: &str = "wp_cal_read_96"; // OC167 layer kind 96
+pub const READ_97: &str = "wp_cal_read_97"; // OC167 layer kind 97
+pub const READ_98: &str = "wp_cal_read_98"; // OC167 layer kind 98
+pub const READ_99: &str = "wp_cal_read_99"; // OC167 layer kind 99
+pub const READ_100: &str = "wp_cal_read_100"; // OC167 layer kind 100
+pub const READ_101: &str = "wp_cal_read_101"; // OC167 layer kind 101
+pub const READ_102: &str = "wp_cal_read_102"; // OC167 layer kind 102
+pub const READ_103: &str = "wp_cal_read_103"; // OC167 layer kind 103
+pub const READ_104: &str = "wp_cal_read_104"; // OC167 layer kind 104
+pub const READ_105: &str = "wp_cal_read_105"; // OC167 layer kind 105
+pub const READ_106: &str = "wp_cal_read_106"; // OC167 layer kind 106
+pub const READ_107: &str = "wp_cal_read_107"; // OC167 layer kind 107
+pub const READ_108: &str = "wp_cal_read_108"; // OC167 layer kind 108
+pub const READ_109: &str = "wp_cal_read_109"; // OC167 layer kind 109
+pub const READ_110: &str = "wp_cal_read_110"; // OC167 layer kind 110
+pub const READ_111: &str = "wp_cal_read_111"; // OC167 layer kind 111
+pub const READ_112: &str = "wp_cal_read_112"; // OC167 layer kind 112
+pub const READ_113: &str = "wp_cal_read_113"; // OC167 layer kind 113
+pub const READ_114: &str = "wp_cal_read_114"; // OC167 layer kind 114
+pub const READ_115: &str = "wp_cal_read_115"; // OC167 layer kind 115
+pub const READ_116: &str = "wp_cal_read_116"; // OC167 layer kind 116
+pub const READ_117: &str = "wp_cal_read_117"; // OC167 layer kind 117
+pub const READ_118: &str = "wp_cal_read_118"; // OC167 layer kind 118
+pub const READ_119: &str = "wp_cal_read_119"; // OC167 layer kind 119
+pub const READ_120: &str = "wp_cal_read_120"; // OC167 layer kind 120
+pub const READ_121: &str = "wp_cal_read_121"; // OC167 layer kind 121
+pub const READ_122: &str = "wp_cal_read_122"; // OC167 layer kind 122
+pub const READ_123: &str = "wp_cal_read_123"; // OC167 layer kind 123
+pub const READ_124: &str = "wp_cal_read_124"; // OC167 layer kind 124
+pub const READ_125: &str = "wp_cal_read_125"; // OC167 layer kind 125
+pub const READ_126: &str = "wp_cal_read_126"; // OC167 layer kind 126
+pub const READ_127: &str = "wp_cal_read_127"; // OC167 layer kind 127
+pub const READ_128: &str = "wp_cal_read_128"; // OC167 layer kind 128
+pub const READ_129: &str = "wp_cal_read_129"; // OC167 layer kind 129
+pub const READ_130: &str = "wp_cal_read_130"; // OC167 layer kind 130
+pub const READ_131: &str = "wp_cal_read_131"; // OC167 layer kind 131
+pub const READ_132: &str = "wp_cal_read_132"; // OC167 layer kind 132
+pub const READ_133: &str = "wp_cal_read_133"; // OC167 layer kind 133
+pub const READ_134: &str = "wp_cal_read_134"; // OC167 layer kind 134
+pub const READ_135: &str = "wp_cal_read_135"; // OC167 layer kind 135
+pub const READ_136: &str = "wp_cal_read_136"; // OC167 layer kind 136
+pub const READ_137: &str = "wp_cal_read_137"; // OC167 layer kind 137
+pub const READ_138: &str = "wp_cal_read_138"; // OC167 layer kind 138
+pub const READ_139: &str = "wp_cal_read_139"; // OC167 layer kind 139
+pub const READ_140: &str = "wp_cal_read_140"; // OC167 layer kind 140
+
+#[derive(Clone, Copy, Debug)]
+pub struct CalendarReadCommand<'a> {
+    pub kind: &'a str,
+    pub values: &'a [Value],
+    pub company_id: &'a str,
+}
+
+/// One organization node row for the retained calendar access scope.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CalendarNode {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    pub kind: String,
+    pub branch_id: Option<String>,
+}
+
+/// One eligible-person row (`eligiblePerson`): the active engagement
+/// and account for a person id in the actor's Company.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EligiblePerson {
+    pub person_id: String,
+    pub user_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+}
+
+/// Retained `write57` history row. The retained writer mints a random
+/// UUID; the native id is instead derived from the command key so a
+/// retried transaction attempt cannot mint a second row for one
+/// command (the table key is TEXT and unique per company/source/
+/// record/version, and the receipt replay returns before this write).
+pub(crate) struct HistoryInsert<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) company_id: &'a str,
+    pub(crate) source: &'a str,
+    pub(crate) record_id: &'a str,
+    pub(crate) action: &'a str,
+    pub(crate) actor_id: &'a str,
+    pub(crate) version: i64,
+    pub(crate) now: i64,
+}
+
+pub(crate) struct StoredReceipt {
+    pub request_hash: String,
+    pub result_json: String,
+}
+
+/// One preparation-task row (`people_payroll_rd_calendar_task_row`):
+/// the `taskCommand` guards and branches consume only these members.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PreparationTaskRow {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub version: i64,
+    pub privileged: bool,
+    pub assignee_id: Option<String>,
+    pub clearance_type: Option<String>,
+    pub title: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+}
+
+/// Transport-validated `calendarData` query. `date: None` keeps the retained
+/// schema default (today at the backend clock); `layers` is the validated
+/// selection (canonical filtering stays with the backend service).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalendarQueryInput {
+    pub date: Option<String>,
+    pub view: String,
+    pub hierarchy: String,
+    pub mode: Option<String>,
+    pub preset: Option<String>,
+    pub person: Option<String>,
+    pub node: Option<String>,
+    pub search: String,
+    pub layers: Vec<String>,
+    pub timezone: String,
+    pub cursor: i64,
+    pub limit: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CalendarReadKind {
+    Data(Box<CalendarQueryInput>),
+    Availability {
+        user_ids: Vec<String>,
+        from: i64,
+        to: i64,
+    },
+    Hierarchy {
+        cursor: i64,
+        search: String,
+        limit: i64,
+    },
+    PublishedAnnouncements,
+}
+
+/// The backend returns the retained service value verbatim (the `data`
+/// member of the TS `{data}` envelope): `CalendarData`, the availability
+/// `{intervals, from, to}`, `CalendarHierarchy`, or the published
+/// `{items, sources}` object.
+#[derive(Clone)]
+pub enum CalendarHttpReadReply {
+    Data(Value),
+    Availability(Value),
+    Hierarchy(Value),
+    PublishedAnnouncements(Value),
+}
+
+pub enum CalendarStoreError {
+    Business(BusinessError),
+    Unavailable,
+}
+
+pub type CalendarReadPortFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, BusinessError>> + Send + 'a>>;
+
+pub type CalendarWritePortFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, CalendarStoreError>> + Send + 'a>>;
+
+pub trait CalendarReadPort: Send + Sync {
+    fn execute_calendar_read<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        command: &'a CalendarReadCommand<'a>,
+    ) -> CalendarReadPortFuture<'a>;
+}
+
+pub trait CalendarWritePort: Send + Sync {
+    fn absence_witness<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        person_ids: &'a [String],
+        ends_at: i64,
+        timezone: &'a str,
+        starts_at: i64,
+    ) -> CalendarWritePortFuture<'a, bool>;
+
+    fn active_recipient_ids<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_ids: &'a [String],
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, Vec<String>>;
+
+    fn actor_staff_persons<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, Vec<String>>;
+
+    fn announcement_dates<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        start_date: &'a str,
+        end_date: &'a str,
+        now: i64,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn announcement_status<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        status: &'a str,
+        now: i64,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn announcement_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        title: &'a str,
+        content: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
+        status: &'a str,
+        version: i64,
+        created_by: &'a str,
+        created_at: i64,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn appointment_clone<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        new_id: &'a str,
+        starts_at: i64,
+        ends_at: i64,
+        timezone: &'a str,
+        now: i64,
+        all_day: bool,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+        source_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn appointment_status_write<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        status: &'a str,
+        now: i64,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn appointment_update<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        starts_at: i64,
+        ends_at: i64,
+        timezone: &'a str,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+        now: i64,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn appointment_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
+        organizer_person_id: Option<&'a str>,
+        title: &'a str,
+        description: &'a str,
+        starts_at: i64,
+        ends_at: i64,
+        timezone: &'a str,
+        location: &'a str,
+        meeting_url: &'a str,
+        private: bool,
+        guests_json: &'a str,
+        version: i64,
+        created_by: &'a str,
+        created_at: i64,
+        now: i64,
+        all_day: bool,
+        start_date: Option<&'a str>,
+        end_date: Option<&'a str>,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn appointment_version_bump<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        now: i64,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn attendee_clone<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        new_id: &'a str,
+        source_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn attendee_conflict<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        exclude_id: &'a str,
+        ends_at: i64,
+        starts_at: i64,
+        user_ids: &'a [String],
+    ) -> CalendarWritePortFuture<'a, bool>;
+
+    fn attendee_delete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn attendee_insert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        user_id: &'a str,
+        person_id: Option<&'a str>,
+        attendance: &'a str,
+        response: &'a str,
+        reminder_minutes: Option<i64>,
+        response_at: Option<i64>,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn attendee_reminder_update<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        minutes: Option<i64>,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<String>>;
+
+    fn attendee_response_update<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        response: &'a str,
+        now: i64,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn command_authority_exists<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, bool>;
+
+    fn eligible_persons<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        now: i64,
+        person_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Vec<EligiblePerson>>;
+
+    fn history_insert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        insert: HistoryInsert<'a>,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn occurrence_exception_cancel<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        occurrence_key: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn occurrence_exception_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        occurrence_key: &'a str,
+        start_local: &'a str,
+        end_local: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn occurrence_response_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        occurrence_key: &'a str,
+        user_id: &'a str,
+        response: &'a str,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn participant_clone<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        new_id: &'a str,
+        source_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn participant_conflict<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        exclude_id: &'a str,
+        ends_at: i64,
+        starts_at: i64,
+        person_ids: &'a [String],
+    ) -> CalendarWritePortFuture<'a, bool>;
+
+    fn participant_delete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn participant_insert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        person_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn person_id_by_user<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<String>>;
+
+    fn prep_task_complete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        status: &'a str,
+        reason: &'a str,
+        references_json: &'a str,
+        completed_by: &'a str,
+        now: i64,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn prep_task_reschedule<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        due_date: Option<&'a str>,
+        assignee_id: Option<&'a str>,
+        responsibility: &'a str,
+        now: i64,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn publish_calendar_notice<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        event_key: &'a str,
+        source_id: &'a str,
+        source_version: i64,
+        actor_user_id: &'a str,
+        preview: &'a str,
+        recipient_ids: &'a [String],
+        source_type: &'a str,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn reminder_delivery_delete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        appointment_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn replay_receipt<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        key: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<StoredReceipt>>;
+
+    fn role_allows<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        role: Option<&'a str>,
+        company_id: &'a str,
+        permission: &'a str,
+    ) -> CalendarWritePortFuture<'a, bool>;
+
+    fn same_person<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        assignee_id: Option<&'a str>,
+        user_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, bool>;
+
+    fn series_delete<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn series_insert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+        frequency: &'a str,
+        interval_count: i64,
+        weekdays: &'a str,
+        end_kind: &'a str,
+        occurrence_count: Option<i64>,
+        until_date: Option<&'a str>,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn series_until<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        until_date: &'a str,
+        appointment_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn series_upsert<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        appointment_id: &'a str,
+        company_id: &'a str,
+        frequency: &'a str,
+        interval_count: i64,
+        weekdays: &'a str,
+        end_kind: &'a str,
+        occurrence_count: Option<i64>,
+        until_date: Option<&'a str>,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn task_assignee<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<(Option<String>, String)>>;
+
+    fn task_row<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        id: &'a str,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<PreparationTaskRow>>;
+
+    fn unlinked_user_person<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        user_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Option<String>>;
+
+    fn write_command_receipt<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        key: &'a str,
+        operation: &'a str,
+        actor_id: &'a str,
+        assignment_id: &'a str,
+        request_hash: &'a str,
+        record_id: &'a str,
+        result_json: &'a str,
+        authority_json: &'a str,
+        version: i64,
+        now: i64,
+    ) -> CalendarWritePortFuture<'a, ()>;
+
+    fn organization_nodes<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+    ) -> CalendarWritePortFuture<'a, Vec<CalendarNode>>;
+}
 
 /// Verified work actor the calendar reads and Slice 1/2 writes are
 /// scoped to. `branch_id` / `department_id` are the selected
@@ -175,10 +822,10 @@ pub fn command_unavailable() -> BusinessError {
     )
 }
 
-fn write_err(error: WriteError) -> BusinessError {
+fn write_err(error: CalendarStoreError) -> BusinessError {
     match error {
-        PgTransactionError::Business(business) => business,
-        PgTransactionError::Persistence(_) => command_unavailable(),
+        CalendarStoreError::Business(business) => business,
+        CalendarStoreError::Unavailable => command_unavailable(),
     }
 }
 
@@ -591,6 +1238,8 @@ pub struct CalendarService<'a> {
     actor: CalendarActor,
     clock: Arc<dyn Clock + Send + Sync>,
     task_ports: Option<Arc<dyn CalendarTaskPorts>>,
+    read_port: Option<Arc<dyn CalendarReadPort>>,
+    write_port: Option<Arc<dyn CalendarWritePort>>,
 }
 
 struct CalendarNotice<'a> {
@@ -614,6 +1263,8 @@ impl<'a> CalendarService<'a> {
             actor,
             clock,
             task_ports: None,
+            read_port: None,
+            write_port: None,
         }
     }
 
@@ -621,6 +1272,16 @@ impl<'a> CalendarService<'a> {
     /// roster). Unbound services fail those branches closed.
     pub fn with_task_ports(mut self, ports: Arc<dyn CalendarTaskPorts>) -> Self {
         self.task_ports = Some(ports);
+        self
+    }
+
+    pub fn with_ports(
+        mut self,
+        read_port: Arc<dyn CalendarReadPort>,
+        write_port: Arc<dyn CalendarWritePort>,
+    ) -> Self {
+        self.read_port = Some(read_port);
+        self.write_port = Some(write_port);
         self
     }
 
@@ -674,7 +1335,11 @@ impl<'a> CalendarService<'a> {
             values: &values,
             company_id: &self.actor.company_id,
         };
-        execute_calendar_read(&mut *self.connection, &command).await
+        self.read_port
+            .clone()
+            .ok_or_else(data_unavailable)?
+            .execute_calendar_read(&mut *self.connection, &command)
+            .await
     }
 
     /// Retained organization scope for this actor (nodes + descendant
@@ -686,8 +1351,7 @@ impl<'a> CalendarService<'a> {
         if self.actor.beta {
             return Err(forbidden("Calendar is unavailable in this workspace."));
         }
-        let staff_persons = actor_staff_persons(
-            &mut *self.connection,
+        let staff_persons = self.write_port.clone().ok_or_else(command_unavailable)?.actor_staff_persons(&mut *self.connection,
             &self.actor.company_id,
             &self.actor.user_id,
             self.clock.now().get(),
@@ -700,7 +1364,7 @@ impl<'a> CalendarService<'a> {
             None
         };
         let nodes =
-            crate::adapters::calendar_write_pg::organization_nodes(&mut *self.connection, &self.actor.company_id)
+            self.write_port.clone().ok_or_else(command_unavailable)?.organization_nodes(&mut *self.connection, &self.actor.company_id)
                 .await
                 .map_err(write_err)?;
         if nodes.len() > 5000 {
@@ -751,8 +1415,7 @@ impl<'a> CalendarService<'a> {
         if !self.actor.has_permission(permission) {
             return Err(denied());
         }
-        let allowed = role_allows(
-            &mut *self.connection,
+        let allowed = self.write_port.clone().ok_or_else(command_unavailable)?.role_allows(&mut *self.connection,
             self.actor.role.as_deref(),
             &self.actor.company_id,
             permission,
@@ -865,8 +1528,7 @@ impl<'a> CalendarService<'a> {
                 } else {
                     None
                 };
-                announcement_upsert(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.announcement_upsert(&mut *self.connection,
                     &record_id,
                     &actor.company_id,
                     branch,
@@ -914,8 +1576,7 @@ impl<'a> CalendarService<'a> {
                         "Only active announcements can be rescheduled.",
                     ));
                 }
-                announcement_dates(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.announcement_dates(&mut *self.connection,
                     start_date,
                     end_date,
                     now,
@@ -956,8 +1617,7 @@ impl<'a> CalendarService<'a> {
                         "This announcement cannot make that transition.",
                     ));
                 }
-                announcement_status(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.announcement_status(&mut *self.connection,
                     wanted.as_str(),
                     now,
                     id,
@@ -986,7 +1646,7 @@ impl<'a> CalendarService<'a> {
         key: &str,
         fingerprint: &str,
     ) -> Result<Option<CalendarCommandReceipt>, BusinessError> {
-        let Some(stored) = replay_receipt(&mut *self.connection, key)
+        let Some(stored) = self.write_port.clone().ok_or_else(command_unavailable)?.replay_receipt(&mut *self.connection, key)
             .await
             .map_err(write_err)?
         else {
@@ -1024,8 +1684,7 @@ impl<'a> CalendarService<'a> {
     ) -> Result<CalendarCommandReceipt, BusinessError> {
         let actor = self.actor.clone();
         let source = kind.action().split('.').next().unwrap_or(kind.action());
-        history_insert(
-            &mut *self.connection,
+        self.write_port.clone().ok_or_else(command_unavailable)?.history_insert(&mut *self.connection,
             HistoryInsert {
                 key,
                 company_id: &actor.company_id,
@@ -1045,8 +1704,7 @@ impl<'a> CalendarService<'a> {
                 "The owner result could not be encoded.",
             )
         })?;
-        write_command_receipt(
-            &mut *self.connection,
+        self.write_port.clone().ok_or_else(command_unavailable)?.write_command_receipt(&mut *self.connection,
             key,
             operation,
             &actor.user_id,
@@ -1119,8 +1777,7 @@ impl<'a> CalendarService<'a> {
                         ));
                     };
                     self.assert_occurrence(&row, &series, occurrence).await?;
-                    occurrence_response_upsert(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.occurrence_response_upsert(&mut *self.connection,
                         &actor.company_id,
                         id,
                         occurrence,
@@ -1131,8 +1788,7 @@ impl<'a> CalendarService<'a> {
                     .await
                     .map_err(write_err)?;
                 } else {
-                    attendee_response_update(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.attendee_response_update(&mut *self.connection,
                         response.as_str(),
                         now,
                         &actor.company_id,
@@ -1142,8 +1798,7 @@ impl<'a> CalendarService<'a> {
                     .await
                     .map_err(write_err)?;
                 }
-                appointment_version_bump(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.appointment_version_bump(&mut *self.connection,
                     now,
                     id,
                     &actor.company_id,
@@ -1184,8 +1839,7 @@ impl<'a> CalendarService<'a> {
                 if row_status_text(&row)? != "scheduled" {
                     return Err(not_found("Meeting unavailable."));
                 }
-                let changed = attendee_reminder_update(
-                    &mut *self.connection,
+                let changed = self.write_port.clone().ok_or_else(command_unavailable)?.attendee_reminder_update(&mut *self.connection,
                     *minutes,
                     &actor.company_id,
                     id,
@@ -1196,16 +1850,14 @@ impl<'a> CalendarService<'a> {
                 if changed.is_none() {
                     return Err(invitation_unavailable());
                 }
-                reminder_delivery_delete(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.reminder_delivery_delete(&mut *self.connection,
                     &actor.company_id,
                     id,
                     &actor.user_id,
                 )
                 .await
                 .map_err(write_err)?;
-                appointment_version_bump(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.appointment_version_bump(&mut *self.connection,
                     now,
                     id,
                     &actor.company_id,
@@ -1268,8 +1920,7 @@ impl<'a> CalendarService<'a> {
         person_id: &str,
         scope_required: bool,
     ) -> Result<EligiblePerson, BusinessError> {
-        let found = eligible_persons(
-            &mut *self.connection,
+        let found = self.write_port.clone().ok_or_else(command_unavailable)?.eligible_persons(&mut *self.connection,
             &self.actor.company_id,
             self.clock.now().get(),
             person_id,
@@ -1379,8 +2030,7 @@ impl<'a> CalendarService<'a> {
                 "Use at most 64 bounded recipients.",
             ));
         }
-        let overlap = participant_conflict(
-            &mut *self.connection,
+        let overlap = self.write_port.clone().ok_or_else(command_unavailable)?.participant_conflict(&mut *self.connection,
             &self.actor.company_id,
             except_id,
             ends_at,
@@ -1392,8 +2042,7 @@ impl<'a> CalendarService<'a> {
         let account_overlap = if user_ids.is_empty() {
             false
         } else {
-            attendee_conflict(
-                &mut *self.connection,
+            self.write_port.clone().ok_or_else(command_unavailable)?.attendee_conflict(&mut *self.connection,
                 &self.actor.company_id,
                 except_id,
                 ends_at,
@@ -1403,8 +2052,7 @@ impl<'a> CalendarService<'a> {
             .await
             .map_err(write_err)?
         };
-        let leave = absence_witness(
-            &mut *self.connection,
+        let leave = self.write_port.clone().ok_or_else(command_unavailable)?.absence_witness(&mut *self.connection,
             &self.actor.company_id,
             person_ids,
             ends_at,
@@ -1502,8 +2150,7 @@ impl<'a> CalendarService<'a> {
                     && *scope == Some(ChangeScope::Single)
                 {
                     let occurrence = occurrence_id.as_deref().unwrap_or_default();
-                    occurrence_exception_upsert(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.occurrence_exception_upsert(&mut *self.connection,
                         &actor.company_id,
                         id,
                         occurrence,
@@ -1512,8 +2159,7 @@ impl<'a> CalendarService<'a> {
                     )
                     .await
                     .map_err(write_err)?;
-                    appointment_version_bump(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.appointment_version_bump(&mut *self.connection,
                         now,
                         id,
                         &actor.company_id,
@@ -1561,19 +2207,17 @@ impl<'a> CalendarService<'a> {
                         .unwrap_or(0);
                         remaining = Some((remaining.unwrap_or(0) - ordinal + 1).max(1));
                     }
-                    series_until(&mut *self.connection, &before, id)
+                    self.write_port.clone().ok_or_else(command_unavailable)?.series_until(&mut *self.connection, &before, id)
                         .await
                         .map_err(write_err)?;
-                    appointment_version_bump(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.appointment_version_bump(&mut *self.connection,
                         now,
                         id,
                         &actor.company_id,
                     )
                     .await
                     .map_err(write_err)?;
-                    appointment_clone(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.appointment_clone(&mut *self.connection,
                         &new_id,
                         starts_at,
                         ends_at,
@@ -1587,8 +2231,7 @@ impl<'a> CalendarService<'a> {
                     )
                     .await
                     .map_err(write_err)?;
-                    series_insert(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.series_insert(&mut *self.connection,
                         &new_id,
                         &actor.company_id,
                         series_row
@@ -1618,16 +2261,14 @@ impl<'a> CalendarService<'a> {
                     )
                     .await
                     .map_err(write_err)?;
-                    attendee_clone(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.attendee_clone(&mut *self.connection,
                         &new_id,
                         id,
                         &actor.company_id,
                     )
                     .await
                     .map_err(write_err)?;
-                    participant_clone(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.participant_clone(&mut *self.connection,
                         &new_id,
                         id,
                         &actor.company_id,
@@ -1635,8 +2276,7 @@ impl<'a> CalendarService<'a> {
                     .await
                     .map_err(write_err)?;
                 } else {
-                    appointment_update(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.appointment_update(&mut *self.connection,
                         starts_at,
                         ends_at,
                         timezone,
@@ -1774,8 +2414,7 @@ impl<'a> CalendarService<'a> {
                     );
                 }
                 for attendee in attendees.as_deref().unwrap_or(&[]) {
-                    let linked = unlinked_user_person(
-                        &mut *self.connection,
+                    let linked = self.write_port.clone().ok_or_else(command_unavailable)?.unlinked_user_person(&mut *self.connection,
                         &actor.company_id,
                         &attendee.user_id,
                     )
@@ -1802,8 +2441,7 @@ impl<'a> CalendarService<'a> {
                 }
                 let user_ids: Vec<String> =
                     chosen.iter().map(|entry| entry.user_id.clone()).collect();
-                let active = active_recipient_ids(
-                    &mut *self.connection,
+                let active = self.write_port.clone().ok_or_else(command_unavailable)?.active_recipient_ids(&mut *self.connection,
                     &actor.company_id,
                     &user_ids,
                     now,
@@ -1859,8 +2497,7 @@ impl<'a> CalendarService<'a> {
                         "The owner result could not be encoded.",
                     )
                 })?;
-                appointment_upsert(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.appointment_upsert(&mut *self.connection,
                     &record_id,
                     &actor.company_id,
                     organizer
@@ -1900,8 +2537,7 @@ impl<'a> CalendarService<'a> {
                 .await
                 .map_err(write_err)?;
                 let old_attendees = self.attendee_state(&record_id).await?;
-                attendee_delete(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.attendee_delete(&mut *self.connection,
                     &record_id,
                     &actor.company_id,
                 )
@@ -1928,8 +2564,7 @@ impl<'a> CalendarService<'a> {
                     };
                     let response_at = previous
                         .and_then(|row| row.get("response_at").and_then(Value::as_i64));
-                    attendee_insert(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.attendee_insert(&mut *self.connection,
                         &actor.company_id,
                         &record_id,
                         &entry.user_id,
@@ -1942,16 +2577,14 @@ impl<'a> CalendarService<'a> {
                     .await
                     .map_err(write_err)?;
                 }
-                participant_delete(
-                    &mut *self.connection,
+                self.write_port.clone().ok_or_else(command_unavailable)?.participant_delete(&mut *self.connection,
                     &record_id,
                     &actor.company_id,
                 )
                 .await
                 .map_err(write_err)?;
                 for person_id in &person_ids {
-                    participant_insert(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.participant_insert(&mut *self.connection,
                         &actor.company_id,
                         &record_id,
                         person_id,
@@ -1962,8 +2595,7 @@ impl<'a> CalendarService<'a> {
                 match recurrence {
                     None => {}
                     Some(None) => {
-                        series_delete(
-                            &mut *self.connection,
+                        self.write_port.clone().ok_or_else(command_unavailable)?.series_delete(&mut *self.connection,
                             &record_id,
                             &actor.company_id,
                         )
@@ -1983,8 +2615,7 @@ impl<'a> CalendarService<'a> {
                                 "Recurrence must end on or after the first event.",
                             ));
                         }
-                        series_upsert(
-                            &mut *self.connection,
+                        self.write_port.clone().ok_or_else(command_unavailable)?.series_upsert(&mut *self.connection,
                             &record_id,
                             &actor.company_id,
                             rule.frequency.as_str(),
@@ -2102,16 +2733,14 @@ impl<'a> CalendarService<'a> {
                     && occurrence_id.is_some()
                     && *scope == Some(ChangeScope::Single)
                 {
-                    occurrence_exception_cancel(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.occurrence_exception_cancel(&mut *self.connection,
                         &actor.company_id,
                         id,
                         occurrence_id.as_deref().unwrap_or_default(),
                     )
                     .await
                     .map_err(write_err)?;
-                    appointment_version_bump(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.appointment_version_bump(&mut *self.connection,
                         now,
                         id,
                         &actor.company_id,
@@ -2125,15 +2754,13 @@ impl<'a> CalendarService<'a> {
                     && *scope == Some(ChangeScope::Future)
                 {
                     let occurrence = occurrence_id.as_deref().unwrap_or_default();
-                    series_until(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.series_until(&mut *self.connection,
                         &add_days(&occurrence[0..10], -1),
                         id,
                     )
                     .await
                     .map_err(write_err)?;
-                    appointment_version_bump(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.appointment_version_bump(&mut *self.connection,
                         now,
                         id,
                         &actor.company_id,
@@ -2141,8 +2768,7 @@ impl<'a> CalendarService<'a> {
                     .await
                     .map_err(write_err)?;
                 } else {
-                    appointment_status_write(
-                        &mut *self.connection,
+                    self.write_port.clone().ok_or_else(command_unavailable)?.appointment_status_write(&mut *self.connection,
                         status.as_str(),
                         now,
                         id,
@@ -2209,8 +2835,7 @@ impl<'a> CalendarService<'a> {
             .filter(|user| **user != self.actor.user_id)
             .cloned()
             .collect();
-        publish_calendar_notice(
-            &mut *self.connection,
+        self.write_port.clone().ok_or_else(command_unavailable)?.publish_calendar_notice(&mut *self.connection,
             &self.actor.company_id,
             &format!("calendar:{appointment_id}:{version}:{kind}"),
             appointment_id,
@@ -2308,8 +2933,7 @@ impl<'a> CalendarService<'a> {
                 expected_version,
                 due_date,
             } => {
-                let Some((assignee_id, responsibility)) = task_assignee(
-                    &mut *self.connection,
+                let Some((assignee_id, responsibility)) = self.write_port.clone().ok_or_else(command_unavailable)?.task_assignee(&mut *self.connection,
                     id,
                     &actor.company_id,
                 )
@@ -2378,7 +3002,7 @@ impl<'a> CalendarService<'a> {
         now: i64,
     ) -> Result<CalendarCommandReceipt, BusinessError> {
         let actor = self.actor.clone();
-        let Some(task) = task_row(&mut *self.connection, id, &actor.company_id)
+        let Some(task) = self.write_port.clone().ok_or_else(command_unavailable)?.task_row(&mut *self.connection, id, &actor.company_id)
             .await
             .map_err(write_err)?
         else {
@@ -2423,8 +3047,7 @@ impl<'a> CalendarService<'a> {
             && task.clearance_type.is_none()
         {
             if task.privileged {
-                let authority = command_authority_exists(
-                    &mut *self.connection,
+                let authority = self.write_port.clone().ok_or_else(command_unavailable)?.command_authority_exists(&mut *self.connection,
                     &actor.company_id,
                     assignee,
                     now,
@@ -2439,7 +3062,7 @@ impl<'a> CalendarService<'a> {
                 }
             } else {
                 let Some(person_id) =
-                    person_id_by_user(&mut *self.connection, &actor.company_id, assignee)
+                    self.write_port.clone().ok_or_else(command_unavailable)?.person_id_by_user(&mut *self.connection, &actor.company_id, assignee)
                         .await
                         .map_err(write_err)?
                 else {
@@ -2451,8 +3074,7 @@ impl<'a> CalendarService<'a> {
                 self.eligible_person(access, &person_id, false).await?;
             }
         }
-        prep_task_reschedule(
-            &mut *self.connection,
+        self.write_port.clone().ok_or_else(command_unavailable)?.prep_task_reschedule(&mut *self.connection,
             due_date,
             assignee_id,
             responsibility,
@@ -2506,7 +3128,7 @@ impl<'a> CalendarService<'a> {
         now: i64,
     ) -> Result<CalendarCommandReceipt, BusinessError> {
         let actor = self.actor.clone();
-        let Some(task) = task_row(&mut *self.connection, id, &actor.company_id)
+        let Some(task) = self.write_port.clone().ok_or_else(command_unavailable)?.task_row(&mut *self.connection, id, &actor.company_id)
             .await
             .map_err(write_err)?
         else {
@@ -2556,8 +3178,7 @@ impl<'a> CalendarService<'a> {
             let needs_it_gate = if needs_it_gate {
                 true
             } else {
-                !same_person(
-                    &mut *self.connection,
+                !self.write_port.clone().ok_or_else(command_unavailable)?.same_person(&mut *self.connection,
                     task.assignee_id.as_deref(),
                     &actor.user_id,
                     &actor.company_id,
@@ -2593,8 +3214,7 @@ impl<'a> CalendarService<'a> {
                 .collect::<Vec<_>>(),
         )
         .unwrap_or_default();
-        prep_task_complete(
-            &mut *self.connection,
+        self.write_port.clone().ok_or_else(command_unavailable)?.prep_task_complete(&mut *self.connection,
             status.as_str(),
             reason,
             &references_json,
