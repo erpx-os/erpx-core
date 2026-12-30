@@ -101,7 +101,7 @@ fn valid_identifier(value: &str) -> bool {
 
 /// transport permits; the native read fails closed there instead.
 fn valid_text(value: &str, limit: usize) -> bool {
-    let length = value.chars().count();
+    let length = value.encode_utf16().count();
     length > 0 && length <= limit && !value.chars().any(char::is_control)
 }
 
@@ -136,7 +136,9 @@ fn valid_code(value: &str) -> bool {
 
 fn valid_name(value: &str) -> bool {
     let trimmed = trim_edge_whitespace(value);
-    !value.contains('\0') && value.chars().count() <= NAME_LIMIT && trimmed.chars().count() >= 2
+    !value.contains('\0')
+        && value.encode_utf16().count() <= NAME_LIMIT
+        && trimmed.encode_utf16().count() >= 2
 }
 
 fn valid_attribution_key(value: &str) -> bool {
@@ -300,13 +302,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_bounds_count_unicode_scalars() {
-        assert!(valid_text(&"😀".repeat(300), 300));
-        assert!(!valid_text(&"😀".repeat(301), 300));
-        assert!(valid_name(&"😀".repeat(160)));
-        assert!(!valid_name(&"😀".repeat(161)));
+    fn text_bounds_count_utf16_units() {
+        assert!(valid_text(&"😀".repeat(150), 300));
+        assert!(!valid_text(&"😀".repeat(151), 300));
+        assert!(valid_name(&"😀".repeat(80)));
+        assert!(!valid_name(&"😀".repeat(81)));
         assert!(valid_name("😀😀"));
-        assert!(!valid_name("😀"));
+        assert!(valid_name("😀"));
+        assert!(!valid_name("A"));
+        assert!(!valid_name("\u{feff}A\u{feff}"));
         assert!(valid_code(&"A".repeat(60)));
         assert!(!valid_code(&"A".repeat(61)));
     }

@@ -148,6 +148,15 @@ fn valid_text(value: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&count) && !value.contains('\0')
 }
 
+fn utf16_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+fn valid_utf16_text(value: &str, min: usize, max: usize) -> bool {
+    let count = utf16_len(js_trim(value));
+    (min..=max).contains(&count) && !value.contains('\0')
+}
+
 fn valid_optional_text(value: &Option<String>, min: usize, max: usize) -> bool {
     value
         .as_deref()
@@ -200,6 +209,17 @@ fn valid_attribution(attribution: &BTreeMap<String, String>) -> bool {
             !key.is_empty()
                 && key.chars().count() <= 200
                 && value.chars().count() <= ATTRIBUTION_VALUE
+                && !key.chars().any(char::is_control)
+                && !value.chars().any(char::is_control)
+        })
+}
+
+fn valid_attribution_write(attribution: &BTreeMap<String, String>) -> bool {
+    attribution.len() <= ATTRIBUTION_KEYS
+        && attribution.iter().all(|(key, value)| {
+            !key.is_empty()
+                && utf16_len(key) <= 200
+                && utf16_len(value) <= ATTRIBUTION_VALUE
                 && !key.chars().any(char::is_control)
                 && !value.chars().any(char::is_control)
         })
@@ -328,7 +348,7 @@ impl MarketingCampaignCreateInput {
                 "Use a 2–60 character campaign code with letters, digits, dashes or underscores.",
             ));
         }
-        if !valid_text(&self.name, 2, NAME_LIMIT) {
+        if !valid_utf16_text(&self.name, 2, NAME_LIMIT) {
             return Err(invalid(
                 "MARKETING_CAMPAIGN_INPUT_INVALID",
                 "Use a bounded campaign name.",
@@ -576,7 +596,7 @@ impl MarketingLeadCandidateInput {
             || !valid_text(&self.contact_detail, 3, DETAIL_LIMIT)
             || !valid_text(&self.consent_evidence, 3, TEXT_LIMIT)
             || !valid_text(&self.brief, 3, TEXT_LIMIT)
-            || !valid_attribution(&self.attribution)
+            || !valid_attribution_write(&self.attribution)
         {
             return Err(invalid(
                 "MARKETING_CANDIDATE_INPUT_INVALID",
@@ -1209,17 +1229,65 @@ mod tests {
         assert!(!valid_id(&"é".repeat(201)));
         let input = MarketingCampaignCreateInput {
             code: "SPRING-1".into(),
-            name: "😀".repeat(160),
+            name: "😀".repeat(80),
         };
         assert!(input.validate().is_ok());
         let over = MarketingCampaignCreateInput {
             code: "SPRING-1".into(),
-            name: "😀".repeat(161),
+            name: "😀".repeat(81),
         };
         assert_eq!(
             over.validate().unwrap_err().code,
             "MARKETING_CAMPAIGN_INPUT_INVALID"
         );
+    }
+
+    #[test]
+    fn campaign_name_write_bounds_count_utf16_units() {
+        let campaign = |name: String| MarketingCampaignCreateInput {
+            code: "SPRING-1".into(),
+            name,
+        };
+        assert!(campaign("😀".into()).validate().is_ok());
+        assert!(campaign("😀".repeat(80)).validate().is_ok());
+        assert!(campaign("ก".repeat(160)).validate().is_ok());
+        assert_eq!(
+            campaign("é".into()).validate().unwrap_err().code,
+            "MARKETING_CAMPAIGN_INPUT_INVALID"
+        );
+        assert_eq!(
+            campaign("😀".repeat(81)).validate().unwrap_err().code,
+            "MARKETING_CAMPAIGN_INPUT_INVALID"
+        );
+    }
+
+    #[test]
+    fn attribution_write_bounds_count_utf16_units_reader_unchanged() {
+        let attribution = |key: String, value: String| BTreeMap::from([(key, value)]);
+        assert!(valid_attribution_write(&attribution(
+            "source".into(),
+            "😀".repeat(150)
+        )));
+        assert!(valid_attribution_write(&attribution(
+            "😀".repeat(100),
+            "ก".repeat(300)
+        )));
+        assert!(!valid_attribution_write(&attribution(
+            "source".into(),
+            "😀".repeat(151)
+        )));
+        assert!(!valid_attribution_write(&attribution(
+            "😀".repeat(101),
+            "x".into()
+        )));
+        assert!(valid_attribution(&attribution(
+            "source".into(),
+            "😀".repeat(151)
+        )));
+        assert!(!valid_attribution(&attribution(
+            "source".into(),
+            "😀".repeat(301)
+        )));
     }
 
     fn asset_input(kind: &str, preview_json: &str) -> MarketingAssetCreateInput {
