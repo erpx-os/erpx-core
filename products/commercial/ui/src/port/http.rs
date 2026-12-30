@@ -3,9 +3,9 @@ use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport};
 use serde_json::Value;
 
-use super::model::{
-    malformed, parse_workspace, revise_body, CatalogError, CatalogWorkspace, ReviseInput,
-};
+use crate::plans::revise::{ReviseInput, revise_body};
+
+use super::model::{malformed, parse_workspace, CatalogError, CatalogWorkspace};
 use super::traits::{CatalogCommand, CatalogQuery, Fut};
 
 fn map_status(status: u16, body: &str) -> CatalogError {
@@ -153,8 +153,9 @@ impl<T: Transport + Send + Sync> CatalogCommand for HttpCatalogPort<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::model::{retryable, revise_key};
+    use super::super::model::retryable;
     use super::*;
+    use crate::plans::revise::revise_key;
     use erpx_client::TransportResponse;
     use std::sync::Mutex;
 

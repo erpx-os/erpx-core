@@ -3,10 +3,6 @@ use std::fmt;
 
 use serde_json::Value;
 
-pub use crate::plans::revise::{
-    ReviseInput, latest_revision, revise_body, revise_error, revise_key,
-};
-
 pub const PLAN_IDS: [&str; 3] = ["infrastructure", "standard", "priority"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,6 +166,7 @@ pub fn parse_workspace(body: &str) -> Result<CatalogWorkspace, CatalogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plans::revise::{ReviseInput, latest_revision, revise_body, revise_key};
     use erpx_client::wire::valid_command_key;
 
     fn workspace_body() -> String {

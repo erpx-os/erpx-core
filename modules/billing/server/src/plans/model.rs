@@ -113,3 +113,101 @@ impl RevisePlan {
         result_json()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> RevisePlan {
+        RevisePlan {
+            key: CommandKey::new("billing:revise-plan:1").unwrap(),
+            expected_version: 0,
+            reason: "Revised support price".into(),
+            plan_id: Some("standard".into()),
+            support_satang: Some(1_000),
+            plan_revision: Some(1),
+        }
+    }
+
+    fn error(plan: &RevisePlan) -> BusinessError {
+        plan.validate().unwrap_err()
+    }
+
+    #[test]
+    fn standard_revision_passes_at_support_bounds() {
+        let validated = plan().validate().unwrap();
+        assert_eq!(validated.plan_id, "standard");
+        assert_eq!(validated.support_satang, 1_000);
+        assert_eq!(validated.plan_revision, 1);
+        for support_satang in [0, 100_000_000] {
+            let mut command = plan();
+            command.support_satang = Some(support_satang);
+            assert!(command.validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn negative_version_and_short_reason_are_request_invalid() {
+        let mut command = plan();
+        command.expected_version = -1;
+        let invalid = error(&command);
+        assert_eq!(invalid.code, "BILLING_REQUEST_INVALID");
+        assert_eq!(invalid.kind, FailureKind::InvalidInput);
+        for reason in ["ab", "  ab  "] {
+            let mut command = plan();
+            command.reason = reason.into();
+            assert_eq!(error(&command).code, "BILLING_REQUEST_INVALID");
+        }
+    }
+
+    #[test]
+    fn missing_or_unknown_plan_requires_plan() {
+        for plan_id in [
+            None,
+            Some(String::new()),
+            Some("enterprise".into()),
+            Some("Standard".into()),
+        ] {
+            let mut command = plan();
+            command.plan_id = plan_id;
+            let required = error(&command);
+            assert_eq!(required.code, "PLAN_REQUIRED");
+            assert_eq!(required.kind, FailureKind::Conflict);
+        }
+    }
+
+    #[test]
+    fn missing_support_requires_plan_and_out_of_range_is_invalid() {
+        let mut command = plan();
+        command.support_satang = None;
+        assert_eq!(error(&command).code, "PLAN_REQUIRED");
+        for support_satang in [-1, 100_000_001] {
+            let mut command = plan();
+            command.support_satang = Some(support_satang);
+            assert_eq!(error(&command).code, "BILLING_REQUEST_INVALID");
+        }
+    }
+
+    #[test]
+    fn infrastructure_support_must_be_zero() {
+        let mut command = plan();
+        command.plan_id = Some("infrastructure".into());
+        command.support_satang = Some(1);
+        let zero = error(&command);
+        assert_eq!(zero.code, "INFRASTRUCTURE_SUPPORT_ZERO");
+        assert_eq!(zero.kind, FailureKind::Conflict);
+        command.support_satang = Some(100_000_001);
+        assert_eq!(error(&command).code, "BILLING_REQUEST_INVALID");
+        command.support_satang = Some(0);
+        assert!(command.validate().is_ok());
+    }
+
+    #[test]
+    fn plan_revision_must_be_positive() {
+        for plan_revision in [None, Some(0), Some(-1)] {
+            let mut command = plan();
+            command.plan_revision = plan_revision;
+            assert_eq!(error(&command).code, "BILLING_REQUEST_INVALID");
+        }
+    }
+}

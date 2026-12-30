@@ -1,7 +1,9 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use super::model::{CatalogError, CatalogWorkspace, ReviseInput};
+use crate::plans::revise::ReviseInput;
+
+use super::model::{CatalogError, CatalogWorkspace};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, CatalogError>> + Send + 'a>>;
 

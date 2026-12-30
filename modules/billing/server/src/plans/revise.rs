@@ -78,3 +78,16 @@ pub async fn execute_revise_plan<R: BillingAdminCommandRepository>(
     )
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_shared_server::public::FailureKind;
+
+    #[test]
+    fn version_conflict_keeps_its_conflict_contract() {
+        let conflict = plan_version_conflict();
+        assert_eq!(conflict.code, "PLAN_VERSION_CONFLICT");
+        assert_eq!(conflict.kind, FailureKind::Conflict);
+    }
+}

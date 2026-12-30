@@ -4,7 +4,10 @@ mod traits;
 
 pub use http::HttpCatalogPort;
 pub use model::{
-    latest_plans, latest_revision, parse_workspace, retryable, revise_body, revise_error,
-    revise_key, CatalogError, CatalogPlan, CatalogWorkspace, ReviseInput, PLAN_IDS,
+    latest_plans, parse_workspace, retryable, CatalogError, CatalogPlan, CatalogWorkspace,
+    PLAN_IDS,
+};
+pub use crate::plans::revise::{
+    ReviseInput, latest_revision, revise_body, revise_error, revise_key,
 };
 pub use traits::{CatalogCommand, CatalogPort, CatalogQuery, Fut};
