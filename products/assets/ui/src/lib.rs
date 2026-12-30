@@ -1,5 +1,13 @@
 pub mod port;
 pub mod screens;
+pub mod shared;
+pub mod assets;
+pub mod custody;
+pub mod docs;
+pub mod downtime;
+pub mod financial;
+pub mod plans;
+pub mod work;
 
 pub use port::{
     ASSET_DOCS, AccountOption, Asset, AssetDetailView, AssetEvent, AssetPage, AssetQuery,

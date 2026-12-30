@@ -22,7 +22,7 @@ it("Work projection needs no database when Maintenance is outside the current ro
   expect(await maintenance(repository<MaintenanceRepository>({}), { canRead: () => false, repository: async () => { throw new Error("unexpected database"); } }).maintenanceWork()).toEqual([]);
 });
 it('Dioxus assets port validates original Asset, Work and preventive receipt identities and sends commands with the original key',async()=>{
- const {readFile}=await import('node:fs/promises'),port=await readFile(new URL('../../../products/assets/ui/src/port.rs',import.meta.url),'utf8'),screens=await readFile(new URL('../../../products/assets/ui/src/screens.rs',import.meta.url),'utf8');
+ const {readFile}=await import('node:fs/promises'),port=await readFile(new URL('../../../products/assets/ui/src/port.rs',import.meta.url),'utf8'),screens=(await Promise.all(['plans.rs','work.rs'].map(name=>readFile(new URL(`../../../products/assets/ui/src/${name}`,import.meta.url),'utf8')))).join('\n');
  for(const pin of ['format!("asset-{}", request.idempotency_key)','format!("maintenance-{}", request.idempotency_key)','format!("maintenance-plan-{}", request.idempotency_key)','format!("maintenance-{}:work", request.idempotency_key)','outcome.version != 1','"asset command receipt mismatch"','"work command receipt mismatch"','"plan command receipt mismatch"','"idempotency-key".to_owned()','"content-type".to_owned()','"{}/api/v1/holdings/{}{}"','self.post("/maintenance/plans"','self.post("/maintenance"','purchase_settle_existing(&data, "assets.register", "asset")','purchase_settle_existing(&data, "assets.maintenance", "work")'])expect(port,pin).toContain(pin);
  for(const pin of ['maintenance_settle_existing != Some(false)','held.idempotency_key'])expect(screens,pin).toContain(pin);
 });
