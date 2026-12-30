@@ -593,6 +593,10 @@
     },
     {
       "method": "GET",
+      "path": "procurement/requisitions/{id}/progress"
+    },
+    {
+      "method": "GET",
       "path": "pms/stripe-payments"
     },
     {
