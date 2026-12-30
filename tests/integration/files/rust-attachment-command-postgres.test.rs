@@ -1087,9 +1087,11 @@ async fn reserve_rejects_stale_target_version_without_minting() {
             })
         ));
         assert_eq!(authority.calls.load(Ordering::SeqCst), 1);
-        let seen = authority.seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0], "asset|asset-1|manual|record");
+        {
+            let seen = authority.seen.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert_eq!(seen[0], "asset|asset-1|manual|record");
+        }
         let intents: i64 =
             sqlx::query_scalar("SELECT count(*) FROM upload_intents WHERE company_id='company'")
                 .fetch_one(pool.raw())
