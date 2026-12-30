@@ -9,12 +9,13 @@ mod facts;
 mod fixture;
 use auth::*;
 use erpx_identity_access_server::public::effective_authority::{
-    HoldingWorkSourcePreparation, WorkAuthorizationRequest,
+    HoldingWorkSourcePreparation, WorkAuthorizationRequest, WorkPermissionRequirement,
 };
 use erpx_maintenance_server::public::read::{
-    MaintenanceDowntimeCursor, MaintenanceDowntimeQuery, read_maintenance_detail,
-    read_maintenance_downtime_evidence, read_maintenance_plan_detail, read_maintenance_plans,
-    read_maintenance_workspace,
+    MaintenanceDowntimeCursor, MaintenanceDowntimeEvidenceProof, MaintenanceDowntimeQuery,
+    read_maintenance_detail, read_maintenance_downtime_evidence,
+    read_maintenance_downtime_evidence_for_proof, read_maintenance_plan_detail,
+    read_maintenance_plans, read_maintenance_workspace,
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind, TimestampMillis};
@@ -158,6 +159,143 @@ async fn downtime_evidence_returns_bounded_company_scoped_terminal_windows() {
                             .await?;
                             assert_eq!(rows.len(), 1);
                             assert_eq!(rows[0].id, "downtime-complete");
+
+                            // Exact overlap boundaries are strict: a window
+                            // ending at `from` or starting at `to` is out.
+                            for (from, to, expected) in [
+                                (2000, 3000, vec![]),
+                                (2000, 10_000, vec!["downtime-cancelled"]),
+                                (0, 3000, vec!["downtime-complete"]),
+                                (
+                                    1999,
+                                    3001,
+                                    vec!["downtime-cancelled", "downtime-complete"],
+                                ),
+                            ] {
+                                let bounded = MaintenanceDowntimeQuery {
+                                    from,
+                                    to,
+                                    query: String::new(),
+                                    limit: 50,
+                                    ..evidence_query()
+                                };
+                                let rows = read_maintenance_downtime_evidence(
+                                    connection, current, &bounded, now,
+                                )
+                                .await?;
+                                assert_eq!(
+                                    rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                                    expected,
+                                    "exact overlap boundary from={from} to={to}"
+                                );
+                            }
+
+                            // An empty query is unfiltered and its cursor
+                            // walk terminates without repeating rows.
+                            for (cursor, expected) in [
+                                (None, vec!["downtime-cancelled", "downtime-complete"]),
+                                (
+                                    Some(MaintenanceDowntimeCursor {
+                                        ended_at: 4000,
+                                        id: "downtime-cancelled".into(),
+                                    }),
+                                    vec!["downtime-complete"],
+                                ),
+                                (
+                                    Some(MaintenanceDowntimeCursor {
+                                        ended_at: 2000,
+                                        id: "downtime-complete".into(),
+                                    }),
+                                    vec![],
+                                ),
+                            ] {
+                                let page = MaintenanceDowntimeQuery {
+                                    query: String::new(),
+                                    limit: 50,
+                                    cursor,
+                                    ..evidence_query()
+                                };
+                                let rows = read_maintenance_downtime_evidence(
+                                    connection, current, &page, now,
+                                )
+                                .await?;
+                                assert_eq!(
+                                    rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                                    expected,
+                                    "empty-query cursor page"
+                                );
+                            }
+                            Ok(())
+                        })
+                    },
+                )
+                .await
+                .unwrap();
+            // Same-company rows outside the selected branch/department must
+            // stay invisible, while in-scope terminal rows remain readable.
+            sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status)VALUES('branch-b','branch','south','South','company','company','branch-b','active'),('selected-dept','department','selected','Selected','branch','company','branch','active'),('other-dept','department','other','Other','branch','company','branch','active');INSERT INTO maintenance_work_orders(id,company_id,branch_id,department_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at,version,downtime_started_at,downtime_ended_at,completion_evidence,resulting_condition)VALUES('downtime-cross-branch','company','branch-b',NULL,'asset','Cross-branch downtime','normal','completed','user','user',0,0,1,1000,9000,'Synthetic cross-branch evidence','good'),('downtime-cross-department','company','branch','other-dept','asset','Cross-department downtime','normal','completed','user','user',0,0,1,1000,9500,'Synthetic cross-department evidence','good'),('downtime-selected-department','company','branch','selected-dept','asset','Selected department downtime','normal','completed','user','user',0,0,1,1500,2500,'Synthetic selected department evidence','good')").execute(holding.raw()).await.unwrap();
+            sqlx::query("UPDATE assignments SET scope_kind='branch',scope_node_id='branch' WHERE id='grant'").execute(holding.raw()).await.unwrap();
+            let window = MaintenanceDowntimeQuery {
+                query: String::new(),
+                limit: 50,
+                ..evidence_query()
+            };
+            authorizer
+                .execute_with_sources(
+                    "acme.example.test",
+                    proof(),
+                    scoped_input(),
+                    read_request(),
+                    ReadSources,
+                    move |connection, current| {
+                        let window = window.clone();
+                        Box::pin(async move {
+                            let rows = read_maintenance_downtime_evidence(
+                                connection, current, &window, now,
+                            )
+                            .await?;
+                            assert_eq!(
+                                rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                                vec![
+                                    "downtime-cross-department",
+                                    "downtime-cancelled",
+                                    "downtime-selected-department",
+                                    "downtime-complete"
+                                ],
+                                "branch scope must exclude the same-company cross-branch row"
+                            );
+                            Ok(())
+                        })
+                    },
+                )
+                .await
+                .unwrap();
+            let mut department_input = scoped_input();
+            department_input.department_slug = Some("selected".into());
+            let window = MaintenanceDowntimeQuery {
+                query: String::new(),
+                limit: 50,
+                ..evidence_query()
+            };
+            authorizer
+                .execute_with_sources(
+                    "acme.example.test",
+                    proof(),
+                    department_input,
+                    read_request(),
+                    ReadSources,
+                    move |connection, current| {
+                        let window = window.clone();
+                        Box::pin(async move {
+                            let rows = read_maintenance_downtime_evidence(
+                                connection, current, &window, now,
+                            )
+                            .await?;
+                            assert_eq!(
+                                rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                                vec!["downtime-selected-department"],
+                                "department scope must exclude cross-branch and cross-department rows"
+                            );
                             Ok(())
                         })
                     },
@@ -233,6 +371,119 @@ async fn downtime_evidence_fails_closed_without_read_permission_or_before_contex
                 )
                 .await;
             assert!(expired.is_err(), "an expired context must fail closed");
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn downtime_evidence_for_proof_fails_closed_without_records_read_and_when_expired() {
+    fixture::with_database(2, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let (authorizer, clock) = setup(&control, &holding).await;
+            seed(&holding).await;
+            seed_downtime(&holding).await;
+            let now = clock.now();
+            authorizer
+                .execute_with_sources(
+                    "acme.example.test",
+                    proof(),
+                    input(),
+                    read_request(),
+                    ReadSources,
+                    move |connection, current| {
+                        Box::pin(async move {
+                            let proof =
+                                MaintenanceDowntimeEvidenceProof::from_authorized_work_context(
+                                    current,
+                                );
+                            let rows = read_maintenance_downtime_evidence_for_proof(
+                                connection,
+                                &proof,
+                                &evidence_query(),
+                                now,
+                            )
+                            .await?;
+                            assert_eq!(
+                                rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+                                vec!["downtime-cancelled", "downtime-complete"]
+                            );
+                            let expired_now = TimestampMillis::new(NOW + 3_600_001);
+                            let error = read_maintenance_downtime_evidence_for_proof(
+                                connection,
+                                &proof,
+                                &evidence_query(),
+                                expired_now,
+                            )
+                            .await
+                            .unwrap_err();
+                            assert!(
+                                matches!(
+                                    error,
+                                    erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(ref e)
+                                        if e.kind == FailureKind::Conflict
+                                            && e.code == "WORK_CONTEXT_CHANGED"
+                                ),
+                                "expired downtime proof must fail closed"
+                            );
+                            Ok(())
+                        })
+                    },
+                )
+                .await
+                .unwrap();
+            sqlx::raw_sql("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_native_authority',4,'[\"module.maintenance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0);UPDATE iam_roles SET published_revision=4 WHERE id='custom_native_authority'").execute(holding.raw()).await.unwrap();
+            let maintenance_only = WorkAuthorizationRequest {
+                permission: WorkPermissionRequirement::SelectedAssignment,
+                module: Some("maintenance".into()),
+                destination: "assets/maintenance".into(),
+                api: false,
+            };
+            authorizer
+                .execute_with_sources(
+                    "acme.example.test",
+                    proof(),
+                    input(),
+                    maintenance_only,
+                    ReadSources,
+                    move |connection, current| {
+                        Box::pin(async move {
+                            assert!(
+                                !current
+                                    .command_iam_metadata()
+                                    .permissions
+                                    .iter()
+                                    .any(|permission| permission == "records.read"),
+                                "fixture proof must lack records.read"
+                            );
+                            let proof =
+                                MaintenanceDowntimeEvidenceProof::from_authorized_work_context(
+                                    current,
+                                );
+                            let error = read_maintenance_downtime_evidence_for_proof(
+                                connection,
+                                &proof,
+                                &evidence_query(),
+                                now,
+                            )
+                            .await
+                            .unwrap_err();
+                            assert!(
+                                matches!(
+                                    error,
+                                    erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(ref e)
+                                        if e.kind == FailureKind::Forbidden
+                                            && e.code == "PERMISSION_REQUIRED"
+                                ),
+                                "downtime proof without records.read must fail closed"
+                            );
+                            Ok(())
+                        })
+                    },
+                )
+                .await
+                .unwrap();
         })
         .await;
     })

@@ -1,6 +1,7 @@
 //! Native Maintenance read API. No writes, grants or independent transaction.
 pub use crate::adapters::read::{
-    PgMaintenanceRead, read_maintenance_detail, read_maintenance_downtime_evidence,
+    MaintenanceDowntimeEvidenceProof, PgMaintenanceRead, read_maintenance_detail,
+    read_maintenance_downtime_evidence, read_maintenance_downtime_evidence_for_proof,
     read_maintenance_plan_detail, read_maintenance_plans, read_maintenance_workspace,
     read_maintenance_workspace_page, require_read_scope,
 };

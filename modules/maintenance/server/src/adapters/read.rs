@@ -12,7 +12,7 @@ use crate::application::read::{
 use crate::domain::read::{
     MaintenanceAssetOption, MaintenanceDowntimeEvidenceRow, MaintenanceNodeOption,
     MaintenanceOccurrenceRow, MaintenancePersonOption, MaintenancePlanEventRow, MaintenancePlanRow,
-    MaintenanceWorkEventRow, MaintenanceWorkRow,
+    MaintenanceReadActor, MaintenanceWorkEventRow, MaintenanceWorkRow,
 };
 use erpx_assets_server::public::asset_register::{
     AssetActor, AssetRepository, PgAssetRegister,
@@ -677,20 +677,7 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
             .bind(limit)
             .fetch_all(&mut *self.connection)
             .await?;
-            rows.iter()
-                .map(|row| {
-                    Ok(MaintenanceDowntimeEvidenceRow {
-                        id: row.try_get("id")?,
-                        version: row.try_get("version")?,
-                        status: row.try_get("status")?,
-                        title: row.try_get("title")?,
-                        asset_code: row.try_get("asset_code")?,
-                        asset_name: row.try_get("asset_name")?,
-                        downtime_started_at: row.try_get("downtime_started_at")?,
-                        downtime_ended_at: row.try_get("downtime_ended_at")?,
-                    })
-                })
-                .collect()
+            rows.iter().map(downtime_row).collect()
         })
     }
 
@@ -897,6 +884,72 @@ pub fn require_read_scope(
         return Err(changed());
     }
     Ok(())
+}
+
+fn downtime_row(
+    row: &sqlx::postgres::PgRow,
+) -> Result<MaintenanceDowntimeEvidenceRow, Error> {
+    Ok(MaintenanceDowntimeEvidenceRow {
+        id: row.try_get("id")?,
+        version: row.try_get("version")?,
+        status: row.try_get("status")?,
+        title: row.try_get("title")?,
+        asset_code: row.try_get("asset_code")?,
+        asset_name: row.try_get("asset_name")?,
+        downtime_started_at: row.try_get("downtime_started_at")?,
+        downtime_ended_at: row.try_get("downtime_ended_at")?,
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct MaintenanceDowntimeEvidenceProof {
+    actor: MaintenanceReadActor,
+}
+
+impl MaintenanceDowntimeEvidenceProof {
+    pub fn from_authorized_work_context(current: &AuthorizedWorkContext) -> Self {
+        Self {
+            actor: MaintenanceReadActor {
+                user_id: current.user_id().clone(),
+                company_id: current.selection().workspace().company_id.clone(),
+                branch_id: current.selection().workspace().branch_id.clone(),
+                department_id: current.selection().workspace().department_id.clone(),
+                permissions: current.command_iam_metadata().permissions.clone(),
+                modules: current.modules().to_vec(),
+                expires_at: current.expires_at(),
+            },
+        }
+    }
+}
+
+pub async fn read_maintenance_downtime_evidence_for_proof(
+    c: &mut PgConnection,
+    proof: &MaintenanceDowntimeEvidenceProof,
+    query: &MaintenanceDowntimeQuery,
+    now: TimestampMillis,
+) -> Result<Vec<MaintenanceDowntimeEvidenceRow>, Error> {
+    serializable(c).await?;
+    let actor = &proof.actor;
+    actor.require_read(now).map_err(Error::from)?;
+    let limit = if query.record_id.is_some() {
+        1
+    } else {
+        i64::from(query.limit).saturating_add(1).clamp(1, 51)
+    };
+    let rows = sqlx::query(DOWNTIME_SQL)
+        .bind(actor.company_id.as_str())
+        .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+        .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+        .bind(query.to)
+        .bind(query.from)
+        .bind((!query.query.is_empty()).then_some(query.query.as_str()))
+        .bind(query.cursor.as_ref().map(|cursor| cursor.ended_at))
+        .bind(query.cursor.as_ref().map(|cursor| cursor.id.as_str()))
+        .bind(query.record_id.as_deref())
+        .bind(limit)
+        .fetch_all(&mut *c)
+        .await?;
+    rows.iter().map(downtime_row).collect()
 }
 
 /// Open the Executive/Work downtime evidence read on the caller's retained
