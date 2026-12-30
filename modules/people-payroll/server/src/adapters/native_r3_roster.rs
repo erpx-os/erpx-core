@@ -18,7 +18,7 @@
 //! (`command::apply_roster_command_on`) is owner-local and runs on the
 //! caller's serializable connection; production purchase, receipt
 //! replay/commit and guard ports live in
-//! `crate::application::native_r3_roster` (`PgRosterPurchasePort`,
+//! `crate::adapters::native_r3_roster::ports` (`PgRosterPurchasePort`,
 //! `PgRosterCommandPort`, `PgRosterReceiptPort`, `PgRosterGuardPort`)
 //! and are wired by [`pg_roster_ports`] so composition only calls
 //! that helper. No TypeScript SQL or fallback is added, and the
@@ -33,6 +33,7 @@ mod application;
 mod command;
 mod domain;
 mod http;
+mod ports;
 mod postgres;
 
 pub use application::{RosterCommandPort, RosterFuture, RosterPurchasePort, RosterRead};
@@ -60,6 +61,9 @@ pub use domain::{
     validate_roster_command,
 };
 pub use http::{RosterPorts, router, router_with_ports};
+pub use ports::{
+    PgRosterCommandPort, PgRosterGuardPort, PgRosterPurchasePort, PgRosterReceiptPort,
+};
 pub use postgres::{
     PgRosterRead, SQL_ROSTER_ACTIVE_STAFF, SQL_ROSTER_ASSIGNMENTS, SQL_ROSTER_DATA_ASSIGNMENT,
     SQL_ROSTER_DEPARTMENTS, SQL_ROSTER_GAPS, SQL_ROSTER_HISTORY, SQL_ROSTER_ISSUE_TIME,
@@ -80,20 +84,20 @@ pub fn pg_roster_ports(
     pool: erpx_platform_runtime_server::public::postgres::DatabasePool,
 ) -> std::sync::Arc<RosterPorts> {
     let guards: std::sync::Arc<dyn crate::application::native_r3_roster::RosterGuardPort> =
-        std::sync::Arc::new(crate::application::native_r3_roster::PgRosterGuardPort::new());
+        std::sync::Arc::new(crate::adapters::native_r3_roster::ports::PgRosterGuardPort::new());
     RosterPorts::with_pg_and_purchase(
         pool.clone(),
         std::sync::Arc::new(
-            crate::application::native_r3_roster::PgRosterCommandPort::new(
+            crate::adapters::native_r3_roster::ports::PgRosterCommandPort::new(
                 pool.clone(),
                 std::sync::Arc::new(
-                    crate::application::native_r3_roster::PgRosterReceiptPort::new(),
+                    crate::adapters::native_r3_roster::ports::PgRosterReceiptPort::new(),
                 ),
                 guards.clone(),
             ),
         ),
         std::sync::Arc::new(
-            crate::application::native_r3_roster::PgRosterPurchasePort::new(pool, guards),
+            crate::adapters::native_r3_roster::ports::PgRosterPurchasePort::new(pool, guards),
         ),
     )
 }
