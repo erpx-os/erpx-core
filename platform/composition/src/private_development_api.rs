@@ -15111,6 +15111,7 @@ async fn assemble_checked(
         router = router.merge(directory);
     }
     let mut generic_attachment_targets: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut generic_bind_dispatch: Option<Arc<BankStatementBindDispatch>> = None;
     let mut finance_targets = BTreeSet::new();
     let mut finance_service_invoice_targets = BTreeSet::new();
     #[cfg(feature = "finance-field-write")]
@@ -16958,6 +16959,7 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut customer_portal_registered = BTreeSet::new();
         let mut customer_directory_targets = Vec::new();
+        let mut customer_sales_summary_targets = Vec::new();
         let mut customer_metric_targets = Vec::new();
         let mut customer_notes_targets = Vec::new();
         let mut customer_activity_targets = Vec::new();
@@ -20160,13 +20162,18 @@ async fn assemble_checked(
                         )),
                     },
                 );
-                ecom_exec_metric_targets.push((
-                    erpx_ecommerce_server::public::native_exec_metric::ExecMetricTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                    },
-                    pools[i + 1].clone(),
-                ));
+                if !ecom_exec_metric_targets.iter().any(|existing| {
+                    existing.0.host == holding.host
+                        && existing.0.holding_slug == holding.registration.slug
+                }) {
+                    ecom_exec_metric_targets.push((
+                        erpx_ecommerce_server::public::native_exec_metric::ExecMetricTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                        },
+                        pools[i + 1].clone(),
+                    ));
+                }
                 #[cfg(feature = "existing-business")]
                 ecommerce_listing_targets.push(
                     erpx_ecommerce_server::public::ecommerce_http::EcommerceListingHttpTarget {
@@ -20826,32 +20833,41 @@ async fn assemble_checked(
                     )),
                 ));
                 customer_directory_targets.push(
-                    erpx_customer_360_server::public::customer_directory_http::CustomerDirectoryHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        company_id: company.as_str().to_owned(),
-                        backend: customer_360_backend.clone(),
-                    },
-                );
-                customer_metric_targets.push(
-                    erpx_customer_360_server::public::customer_activity_metric_http::CustomerActivityMetricHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        company_id: company.as_str().to_owned(),
-                        backend: customer_360_backend.clone(),
-                    },
-                );
-                customer_360_targets.push(
-                    erpx_customer_360_server::public::customer_timeline_http::CustomerTimelineHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        company_id: company.as_str().to_owned(),
-                        backend: customer_360_backend.clone(),
-                    },
-                );
+                        erpx_customer_360_server::public::customer_directory_http::CustomerDirectoryHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            company_id: company.as_str().to_owned(),
+                            backend: customer_360_backend.clone(),
+                        },
+                    );
+                    customer_metric_targets.push(
+                        erpx_customer_360_server::public::customer_activity_metric_http::CustomerActivityMetricHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            company_id: company.as_str().to_owned(),
+                            backend: customer_360_backend.clone(),
+                        },
+                    );
+                    customer_360_targets.push(
+                        erpx_customer_360_server::public::customer_timeline_http::CustomerTimelineHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            company_id: company.as_str().to_owned(),
+                            backend: customer_360_backend.clone(),
+                        },
+                    );
+                    customer_sales_summary_targets.push(
+                        erpx_customer_360_server::public::customer_sales_summary_http::CustomerSalesSummaryHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            company_id: company.as_str().to_owned(),
+                            backend: customer_360_backend.clone(),
+                        },
+                    );
                 #[cfg(feature = "existing-business")]
                 {
                     let portal_product = config.policy.products.iter().find(|product| {
@@ -20964,23 +20980,23 @@ async fn assemble_checked(
                     }
                 }
                 customer_timeline_activity_targets.push(
-                    erpx_customer_360_server::public::customer_timeline_activity_http::CustomerTimelineActivityHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        company_id: company.as_str().to_owned(),
-                        backend: customer_360_backend.clone(),
-                    },
-                );
-                customer_activity_targets.push(
-                    erpx_customer_360_server::public::customer_activity_http::CustomerActivityHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        company_id: company.as_str().to_owned(),
-                        backend: customer_360_backend,
-                    },
-                );
+                        erpx_customer_360_server::public::customer_timeline_activity_http::CustomerTimelineActivityHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            company_id: company.as_str().to_owned(),
+                            backend: customer_360_backend.clone(),
+                        },
+                    );
+                    customer_activity_targets.push(
+                        erpx_customer_360_server::public::customer_activity_http::CustomerActivityHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            company_id: company.as_str().to_owned(),
+                            backend: customer_360_backend,
+                        },
+                    );
                 quality_targets.push(
                     erpx_quality_server::public::quality_http::QualityHttpTarget {
                         host: holding.host.clone(),
@@ -21019,25 +21035,25 @@ async fn assemble_checked(
                     ),
                 });
                 customer_notes_targets.push(
-                    erpx_customer_360_server::public::customer_notes_http::CustomerNotesHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        company_id: company.as_str().to_owned(),
-                        backend: Arc::new(crate::customer_360_notes::CustomerNotesBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(crate::customer_360_notes::CustomerNotesService::new(
-                                authorizer.clone(),
-                                crate::customer_360::Customer360Configuration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
+                        erpx_customer_360_server::public::customer_notes_http::CustomerNotesHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            company_id: company.as_str().to_owned(),
+                            backend: Arc::new(crate::customer_360_notes::CustomerNotesBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                Arc::new(crate::customer_360_notes::CustomerNotesService::new(
+                                    authorizer.clone(),
+                                    crate::customer_360::Customer360Configuration::new(
+                                        holding.registration.holding_id.clone(),
+                                        company.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                )),
                             )),
-                        )),
-                    },
-                );
+                        },
+                    );
                 let planning_backend = Arc::new(crate::manufacturing::ManufacturingBackend::new(
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
@@ -27122,6 +27138,14 @@ if !finance_payment_export_targets.is_empty() {
                 .map_err(|_| "PRIVATE_API_CUSTOMER_360_CONFIGURATION_INVALID")?,
             );
         }
+        if !customer_sales_summary_targets.is_empty() {
+            router = router.merge(
+                erpx_customer_360_server::public::customer_sales_summary_http::customer_sales_summary_http_router(
+                    customer_sales_summary_targets,
+                )
+                .map_err(|_| "PRIVATE_API_CUSTOMER_360_CONFIGURATION_INVALID")?,
+            );
+        }
         #[cfg(feature = "existing-business")]
         if !customer_portal_targets.is_empty() {
             router = router.merge(
@@ -30519,6 +30543,24 @@ if !finance_payment_export_targets.is_empty() {
             })
             .cloned()
             .collect();
+        if !create_targets.is_empty() {
+            let dispatch = Arc::new(BankStatementBindDispatch {
+                generic: erpx_files_server::public::attachment_http::attachment_generic_bind_router(
+                    create_targets.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+                targets: Arc::new(
+                    create_targets
+                        .iter()
+                        .map(|target| (target.host.clone(), target.holding_slug.clone()))
+                        .collect(),
+                ),
+            });
+            if config.field_service_reads.is_empty() && config.finance_journal_reads.is_empty() {
+                router = router.merge(dispatch.generic.clone());
+            }
+            generic_bind_dispatch = Some(dispatch);
+        }
         if !files_targets.is_empty() && !field_files_router_owned {
             router = router.merge(
                 erpx_files_server::public::attachment_http::attachment_read_router_without_withdraw(files_targets)
@@ -31460,15 +31502,22 @@ if !finance_payment_export_targets.is_empty() {
             }
         }
         if !reads.is_empty() {
-            router = router.merge(
+            let reads_router =
                 crate::field_service_reservation_read_http::field_service_reservation_read_router_without_shared_withdraw(
                     config.policy.clone(),
                     config.holdings_registry.clone(),
                     Arc::new(FieldServiceReadScopeHeaders),
                     reads,
                 )
-                .map_err(|_| "PRIVATE_API_FIELD_SERVICE_CONFIGURATION_INVALID")?,
-            );
+                .map_err(|_| "PRIVATE_API_FIELD_SERVICE_CONFIGURATION_INVALID")?;
+            let reads_router = match generic_bind_dispatch.clone() {
+                Some(dispatch) => reads_router.layer(middleware::from_fn_with_state(
+                    dispatch,
+                    bank_statement_bind_dispatch,
+                )),
+                None => reads_router,
+            };
+            router = router.merge(reads_router);
         }
         if !config.inventory_availability_reads.is_empty() {
             let catalogue = Arc::new(
@@ -34271,8 +34320,107 @@ fn generic_attachment_write_admits(
                 && !id.is_empty()
                 && targets.contains(&(host.to_owned(), (*slug).to_owned()))
         }
+        (
+            "POST",
+            ["", "api", "v1", "holdings", slug, "attachment-sets", id, "bind"],
+        ) => {
+            !slug.is_empty()
+                && !id.is_empty()
+                && targets.contains(&(host.to_owned(), (*slug).to_owned()))
+        }
         _ => false,
     }
+}
+#[derive(Clone)]
+struct BankStatementBindDispatch {
+    generic: Router,
+    targets: Arc<BTreeSet<(String, String)>>,
+}
+fn bank_statement_bind_target(request: &Request) -> Option<(String, String)> {
+    if *request.method() != axum::http::Method::POST {
+        return None;
+    }
+    let (slug, id) = match request.uri().path().split('/').collect::<Vec<_>>().as_slice() {
+        ["", "api", "v1", "holdings", slug, "attachment-sets", id, "bind"] => (*slug, *id),
+        _ => return None,
+    };
+    if slug.is_empty() || id.is_empty() {
+        return None;
+    }
+    let host = request.headers().get(header::HOST)?.to_str().ok()?;
+    Some((host.to_owned(), slug.to_owned()))
+}
+fn bank_statement_fence_miss(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(|code| code.as_str())
+                .map(str::to_owned)
+        })
+        .is_some_and(|code| code == "NOT_FOUND")
+}
+async fn bank_statement_bind_dispatch(
+    State(state): State<Arc<BankStatementBindDispatch>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    use tower::ServiceExt;
+
+    let Some(target) = bank_statement_bind_target(&request) else {
+        return next.run(request).await;
+    };
+    if !state.targets.contains(&target) {
+        return next.run(request).await;
+    }
+    if request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|len| len > 2 * 1024 * 1024)
+    {
+        return next.run(request).await;
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await else {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"error": {"code": "VALIDATION_FAILED", "message": "Invalid record document bind."}})),
+        )
+            .into_response();
+    };
+    let first_request = Request::from_parts(parts.clone(), axum::body::Body::from(bytes.clone()));
+    let first = next.run(first_request).await;
+    if first.status().is_success() {
+        return first;
+    }
+    let (first_parts, first_body) = first.into_parts();
+    let Ok(first_bytes) = axum::body::to_bytes(first_body, 2 * 1024 * 1024).await else {
+        let mut first_parts = first_parts;
+        first_parts.headers.remove(header::CONTENT_LENGTH);
+        return Response::from_parts(first_parts, axum::body::Body::empty());
+    };
+    let mut generic_request = Request::new(axum::body::Body::from(bytes));
+    *generic_request.method_mut() = parts.method.clone();
+    *generic_request.uri_mut() = parts.uri.clone();
+    *generic_request.headers_mut() = parts.headers.clone();
+    let Ok(generic) = state.generic.clone().oneshot(generic_request).await else {
+        return Response::from_parts(first_parts, axum::body::Body::from(first_bytes));
+    };
+    if generic.status() != StatusCode::NOT_FOUND {
+        return generic;
+    }
+    let (generic_parts, generic_body) = generic.into_parts();
+    let Ok(generic_bytes) = axum::body::to_bytes(generic_body, 2 * 1024 * 1024).await else {
+        return Response::from_parts(first_parts, axum::body::Body::from(first_bytes));
+    };
+    if bank_statement_fence_miss(&generic_bytes) {
+        return Response::from_parts(first_parts, axum::body::Body::from(first_bytes));
+    }
+    Response::from_parts(generic_parts, axum::body::Body::from(generic_bytes))
 }
 fn supplementary_menu_admits(method: &str, path: &str, audience: bool) -> bool {
     if !audience {
@@ -45668,6 +45816,12 @@ mod generic_attachment_write_gate_tests {
             "acme.example.test",
             &targets,
         ));
+        assert!(generic_attachment_write_admits(
+            "POST",
+            "/api/v1/holdings/acme/attachment-sets/set-1/bind",
+            "acme.example.test",
+            &targets,
+        ));
     }
 
     #[test]
@@ -45711,6 +45865,25 @@ mod generic_attachment_write_gate_tests {
             "acme.example.test",
             &BTreeSet::new(),
         ));
+        let bind = "/api/v1/holdings/acme/attachment-sets/set-1/bind";
+        assert!(!generic_attachment_write_admits(
+            "POST",
+            bind,
+            "northstar.example.test",
+            &targets,
+        ));
+        assert!(!generic_attachment_write_admits(
+            "POST",
+            "/api/v1/holdings/northstar/attachment-sets/set-1/bind",
+            "acme.example.test",
+            &targets,
+        ));
+        assert!(!generic_attachment_write_admits(
+            "POST",
+            bind,
+            "acme.example.test",
+            &BTreeSet::new(),
+        ));
     }
 
     #[test]
@@ -45729,6 +45902,12 @@ mod generic_attachment_write_gate_tests {
             ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/files/"),
             ("PUT", "/api/v1/holdings/acme/uploads/up-1/content/extra"),
             ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/files/extra"),
+            ("GET", "/api/v1/holdings/acme/attachment-sets/set-1/bind"),
+            ("PUT", "/api/v1/holdings/acme/attachment-sets/set-1/bind"),
+            ("POST", "/api/v1/holdings/acme/attachment-sets//bind"),
+            ("POST", "/api/v1/holdings//attachment-sets/set-1/bind"),
+            ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/bind/"),
+            ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/bind/extra"),
         ] {
             assert!(
                 !generic_attachment_write_admits(method, path, host, &targets),
@@ -45744,7 +45923,6 @@ mod generic_attachment_write_gate_tests {
         for (method, path) in [
             ("POST", "/api/v1/holdings/acme/attachment-sets"),
             ("GET", "/api/v1/holdings/acme/attachment-sets"),
-            ("POST", "/api/v1/holdings/acme/attachment-sets/set-1/bind"),
             (
                 "PUT",
                 "/api/v1/holdings/acme/attachment-sets/set-1/uploads/up-1/content",
@@ -45951,6 +46129,30 @@ mod generic_attachment_composed_boundary_tests {
                 })
             })
         }
+        fn bind_generic_set<'a>(
+            &'a self,
+            request: erpx_files_server::public::attachment_http::AttachmentGenericBindHttpRequest<'a>,
+        ) -> erpx_files_server::public::attachment_http::AttachmentReadHttpFuture<
+            'a,
+            erpx_files_server::public::attachment_http::AttachmentReadHttpReply,
+        > {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                match request.set_id {
+                    "set-1" => Ok(
+                        erpx_files_server::public::attachment_http::AttachmentReadHttpReply {
+                            data: serde_json::json!({
+                                "setId": "set-1",
+                                "version": 4,
+                                "manifest": [{"linkId": "link-1"}],
+                            }),
+                            context: serde_json::json!({"holdingSlug": "acme"}),
+                        },
+                    ),
+                    _ => Err(probe_denied()),
+                }
+            })
+        }
     }
 
     fn acme_pair() -> BTreeSet<(String, String)> {
@@ -46133,6 +46335,238 @@ mod generic_attachment_composed_boundary_tests {
         let (status, body) = send(router, upload_request("acme.example.test", "northstar")).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
         assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    fn bind_router(
+        state: Arc<Boundary>,
+        targets: Vec<erpx_files_server::public::attachment_http::AttachmentReadHttpTarget>,
+    ) -> Router {
+        erpx_files_server::public::attachment_http::attachment_generic_bind_router(targets)
+            .unwrap()
+            .layer(middleware::from_fn_with_state(state, boundary))
+    }
+
+    fn bind_request(host: &str, origin: &str, slug: &str) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/holdings/{slug}/attachment-sets/set-1/bind"))
+            .header(axum::http::header::HOST, host)
+            .header(axum::http::header::ORIGIN, origin)
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header("Idempotency-Key", "command-key-1")
+            .header(axum::http::header::COOKIE, "erpx=session")
+            .body(axum::body::Body::from(r#"{"expectedTargetVersion":3}"#))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn correct_pair_bind_post_admits_through_boundary_to_owner_probe() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = bind_router(composed_boundary(acme_pair()), vec![owner_target(probe)]);
+        let (status, body) = send(
+            router,
+            bind_request("acme.example.test", "https://acme.example.test", "acme"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("setId"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn foreign_pair_bind_post_denied_by_owner_without_probe_call() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = bind_router(
+            composed_boundary(acme_pair()),
+            vec![owner_target(probe.clone())],
+        );
+        let (status, body) = send(
+            router.clone(),
+            bind_request(
+                "northstar.example.test",
+                "https://northstar.example.test",
+                "acme",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (status, body) = send(
+            router,
+            bind_request("acme.example.test", "https://acme.example.test", "northstar"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let empty_router = bind_router(composed_boundary(BTreeSet::new()), vec![]);
+        let (status, body) = send(
+            empty_router,
+            bind_request("acme.example.test", "https://acme.example.test", "acme"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(body.contains("NOT_FOUND"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn wrong_origin_bind_post_denied_without_probe_call() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = bind_router(composed_boundary(acme_pair()), vec![owner_target(probe)]);
+        let (status, body) = send(
+            router,
+            bind_request(
+                "acme.example.test",
+                "https://northstar.example.test",
+                "acme",
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("ORIGIN_FORBIDDEN"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn bind_get_method_denied_without_probe_call() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let router = bind_router(composed_boundary(acme_pair()), vec![owner_target(probe)]);
+        let request = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/v1/holdings/acme/attachment-sets/set-1/bind")
+            .header(axum::http::header::HOST, "acme.example.test")
+            .header(axum::http::header::ORIGIN, "https://acme.example.test")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (status, body) = send(router, request).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    async fn reservation_bind_probe(
+        axum::extract::Path((_, set_id)): axum::extract::Path<(String, String)>,
+    ) -> Response {
+        if set_id == "set-2" {
+            Json(serde_json::json!({"data": {"owner": "reservation"}})).into_response()
+        } else {
+            (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({"error": {"code": "ATTACHMENT_SET_CHANGED", "message": "The attachment set routing source changed."}})),
+            )
+                .into_response()
+        }
+    }
+
+    fn bank_dispatch_router(probe: Arc<ReserveProbe>) -> Router {
+        let generic = erpx_files_server::public::attachment_http::attachment_generic_bind_router(
+            vec![owner_target(probe)],
+        )
+        .unwrap();
+        Router::new()
+            .route(
+                "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/bind",
+                post(reservation_bind_probe),
+            )
+            .layer(middleware::from_fn_with_state(
+                Arc::new(BankStatementBindDispatch {
+                    generic,
+                    targets: Arc::new(acme_pair()),
+                }),
+                bank_statement_bind_dispatch,
+            ))
+    }
+
+    fn bind_dispatch_request(
+        host: &str,
+        slug: &str,
+        set_id: &str,
+    ) -> axum::http::Request<axum::body::Body> {
+        let body = r#"{"expectedTargetVersion":3}"#;
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/holdings/{slug}/attachment-sets/{set_id}/bind"))
+            .header(axum::http::header::HOST, host)
+            .header(axum::http::header::ORIGIN, "https://acme.example.test")
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::CONTENT_LENGTH, body.len().to_string())
+            .header("Idempotency-Key", "command-key-1")
+            .header(axum::http::header::COOKIE, "erpx=session")
+            .body(axum::body::Body::from(body))
+            .unwrap()
+    }
+
+    async fn send_dispatch(
+        router: Router,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> (StatusCode, String) {
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[tokio::test]
+    async fn bank_set_falls_back_to_generic_after_reservation_rejection() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let (status, body) = send_dispatch(
+            bank_dispatch_router(probe),
+            bind_dispatch_request("acme.example.test", "acme", "set-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("setId"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn reservation_success_skips_generic() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let (status, body) = send_dispatch(
+            bank_dispatch_router(probe),
+            bind_dispatch_request("acme.example.test", "acme", "set-2"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("reservation"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn generic_fence_miss_preserves_reservation_rejection() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let (status, body) = send_dispatch(
+            bank_dispatch_router(probe),
+            bind_dispatch_request("acme.example.test", "acme", "set-3"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("ATTACHMENT_SET_CHANGED"), "{body}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn foreign_target_skips_generic() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(ReserveProbe { calls: calls.clone() });
+        let (status, body) = send_dispatch(
+            bank_dispatch_router(probe),
+            bind_dispatch_request("northstar.example.test", "acme", "set-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("ATTACHMENT_SET_CHANGED"), "{body}");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }
@@ -52902,5 +53336,529 @@ mod holding_company_tests {
             .err(),
             Some("PRIVATE_API_CONFIGURATION_INVALID")
         );
+    }
+}
+
+#[cfg(all(test, feature = "existing-business"))]
+mod bank_statement_bind_dispatch_pg_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tower::ServiceExt;
+
+    fn bank_policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: true,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: "holding:development:h001:acme.example.test".into(),
+            }],
+            products: vec![],
+        }
+    }
+
+    fn bank_boundary() -> Arc<Boundary> {
+        Arc::new(Boundary {
+            service_package_provider_host: None,
+            account_mfa: false,
+            policy: Arc::new(bank_policy()),
+            sso_product_hosts: BTreeSet::new(),
+            test_profile: true,
+            oasis_demo_staging: false,
+            holding_browser_selection: false,
+            loopback: "127.0.0.1:3100".into(),
+            permits: Arc::new(Semaphore::new(8)),
+            timeout: Duration::from_secs(30),
+            finance_targets: BTreeSet::new(),
+            finance_service_invoice_targets: BTreeSet::new(),
+            finance_service_invoice_post_targets: BTreeSet::new(),
+            finance_service_receipt_targets: BTreeSet::new(),
+            finance_post_targets: BTreeSet::new(),
+            finance_create_targets: BTreeSet::new(),
+            finance_edit_targets: BTreeSet::new(),
+            finance_reversal_targets: BTreeSet::new(),
+            pos_targets: BTreeSet::new(),
+            operations_targets: BTreeSet::new(),
+            platform_targets: BTreeSet::new(),
+            holding_targets: BTreeSet::new(),
+            crm_targets: BTreeSet::new(),
+            crm_command_targets: BTreeSet::new(),
+            crm_identity_targets: BTreeSet::new(),
+            crm_intake_targets: BTreeSet::new(),
+            crm_activity_command_targets: BTreeSet::new(),
+            crm_activity_workspace_targets: BTreeSet::new(),
+            quality_work_context_targets: BTreeSet::new(),
+            marketing_command_targets: BTreeSet::new(),
+            brand_targets: BTreeSet::new(),
+            branding_targets: BTreeSet::new(),
+            bank_targets: BTreeSet::new(),
+            generic_payment_targets: BTreeSet::new(),
+            due_draft_targets: BTreeSet::new(),
+            bank_workspace_targets: BTreeSet::new(),
+            service_read_targets: BTreeSet::new(),
+            work_role_targets: BTreeSet::new(),
+            service_workspace_targets: BTreeSet::new(),
+            service_parts_posting_targets: BTreeSet::new(),
+            service_parts_prerequisite_targets: BTreeSet::new(),
+            service_stock_setup_targets: BTreeSet::new(),
+            service_parts_posting_read_targets: BTreeSet::new(),
+            service_parts_prerequisite_read_targets: BTreeSet::new(),
+            service_stock_read_targets: BTreeSet::new(),
+            service_initial_count_targets: BTreeSet::new(),
+            field_files_targets: BTreeSet::new(),
+            generic_attachment_targets: BTreeSet::from([(
+                "acme.example.test".to_owned(),
+                "acme".to_owned(),
+            )]),
+            withdrawal_targets: BTreeSet::new(),
+            field_attachment_targets: BTreeSet::new(),
+            field_attachment_bind_targets: BTreeSet::new(),
+            service_work_targets: BTreeSet::new(),
+            service_source_record_targets: BTreeSet::new(),
+            service_detail_targets: BTreeSet::new(),
+            service_reservation_targets: BTreeSet::new(),
+            service_issue_targets: BTreeSet::new(),
+            service_request_targets: BTreeSet::new(),
+            service_order_create_targets: BTreeSet::new(),
+            service_visit_targets: BTreeSet::new(),
+            service_billing_targets: BTreeSet::new(),
+            service_agreement_review_targets: BTreeSet::new(),
+            service_agreement_create_targets: BTreeSet::new(),
+            support_ticket_targets: BTreeSet::new(),
+            support_incident_targets: BTreeSet::new(),
+            support_session_targets: BTreeSet::new(),
+            support_sla_targets: BTreeSet::new(),
+            support_evidence_targets: BTreeSet::new(),
+            support_ticket_portal_targets: BTreeSet::new(),
+            workspace_submission_targets: BTreeSet::new(),
+            inventory_availability_targets: BTreeSet::new(),
+            inventory_stock_targets: BTreeSet::new(),
+            stock_count_targets: BTreeSet::new(),
+            organization_targets: BTreeSet::new(),
+            authority_flow_preview_targets: BTreeSet::new(),
+            authority_catch_all_targets: BTreeSet::new(),
+            account_bootstrap: true,
+            directory_sign_in: false,
+            directory_source: false,
+            directory_connection: false,
+        })
+    }
+
+    async fn bank_count(pool: &DatabasePool, query: &'static str) -> i64 {
+        sqlx::query_scalar(query).fetch_one(pool.raw()).await.unwrap()
+    }
+
+    async fn bank_text(pool: &DatabasePool, query: &'static str) -> String {
+        sqlx::query_scalar(query).fetch_one(pool.raw()).await.unwrap()
+    }
+
+    async fn bank_key_count(pool: &DatabasePool, table: &'static str, key: &str) -> i64 {
+        let query = match table {
+            "command_receipts" => "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+            "audit_events" => "SELECT count(*) FROM audit_events WHERE command_id=$1",
+            _ => "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+        };
+        sqlx::query_scalar(query)
+            .bind(key)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
+    }
+
+    async fn bank_fence_miss() -> (StatusCode, Json<serde_json::Value>) {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": {"code": "NOT_FOUND", "message": "Not found."}})),
+        )
+    }
+
+    fn bank_bind_request(
+        host: &str,
+        origin: &str,
+        slug: &str,
+        set_id: &str,
+        key: &str,
+        wire: &str,
+        assignment: &str,
+    ) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(format!("/api/v1/holdings/{slug}/attachment-sets/{set_id}/bind"))
+            .header(axum::http::header::HOST, host)
+            .header(axum::http::header::ORIGIN, origin)
+            .header(axum::http::header::COOKIE, format!("__Host-erpx-product={wire}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header("Idempotency-Key", key)
+            .header("x-erpx-context-company", "c001")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment", assignment)
+            .header("x-erpx-context-assignment-version", "3")
+            .body(axum::body::Body::from(r#"{"expectedTargetVersion":3}"#))
+            .unwrap()
+    }
+
+    async fn bank_send(
+        router: Router,
+        request: axum::http::Request<axum::body::Body>,
+    ) -> (StatusCode, String) {
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn bank_migrate(pool: &DatabasePool) {
+        use erpx_platform_runtime_server::public::postgres::{
+            MigrationTrack, load_migrations, migrate_database,
+        };
+        let migrations = load_migrations(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../migrations/postgres"),
+            MigrationTrack::HoldingWrite,
+        )
+        .await
+        .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &migrations)
+            .await
+            .unwrap();
+    }
+
+    async fn bank_seed_identity(pool: &DatabasePool, hnow: i64, hauth: i64, wire1: &str, wire2: &str) {
+        sqlx::raw_sql(
+            "CREATE TABLE holding_bindings (holding_id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, write_binding TEXT NOT NULL UNIQUE, read_binding TEXT NOT NULL UNIQUE, files_binding TEXT NOT NULL UNIQUE, status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended'))); \
+             CREATE TABLE \"user\" (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE, \"emailVerified\" BIGINT NOT NULL DEFAULT 0, image TEXT, \"createdAt\" BIGINT NOT NULL, \"updatedAt\" BIGINT NOT NULL); \
+             CREATE TABLE session (id TEXT PRIMARY KEY, \"expiresAt\" TEXT NOT NULL, token TEXT NOT NULL UNIQUE, \"createdAt\" TEXT NOT NULL, \"updatedAt\" TEXT NOT NULL, \"ipAddress\" TEXT, \"userAgent\" TEXT, \"userId\" TEXT NOT NULL); \
+             CREATE TABLE principals (id TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')), created_at BIGINT NOT NULL); \
+             CREATE TABLE account_device_browsers (id text PRIMARY KEY, active_session_id text, revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0), pending_nonce text, pending_until bigint, updated_at bigint NOT NULL); \
+             CREATE TABLE account_device_accounts (session_id text PRIMARY KEY, browser_id text NOT NULL REFERENCES account_device_browsers(id) ON DELETE CASCADE, handle text NOT NULL UNIQUE); \
+             CREATE TABLE native_account_device_group_keys (cookie_digest text PRIMARY KEY CHECK(cookie_digest ~ '^[0-9a-f]{64}$'), browser_id text NOT NULL REFERENCES account_device_browsers(id) ON DELETE CASCADE CHECK(browser_id ~ '^[0-9a-f]{64}$'), created_at bigint NOT NULL, revoked_at bigint); \
+             CREATE TABLE sso_session_bindings (session_id text PRIMARY KEY, audience text NOT NULL, environment text NOT NULL CHECK(environment='development'), parent_session_id text, authenticated_at bigint NOT NULL, absolute_expires_at bigint NOT NULL CHECK(absolute_expires_at>authenticated_at), CHECK(absolute_expires_at<=authenticated_at+43200000))",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h001','acme','Pilot Holding','HOLDING_H001_DB','HOLDING_H001_READ_DB','HOLDING_H001_FILES','active')")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO organization_nodes(id,kind,slug,display_name,company_id) VALUES('c001','company','c001','Pilot Co','c001')")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('br1','branch','north','North','c001','c001','br1','active'),('dep1','department','engineering','Engineering','br1','c001','br1','active')")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO \"user\"(id,name,email,\"emailVerified\",image,\"createdAt\",\"updatedAt\") VALUES('user','Pilot User','pilot-bankgate@example.test',1,NULL,$1,$1),('user-2','Reader User','reader-bankgate@example.test',1,NULL,$1,$1)")
+            .bind(hnow)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query(r#"INSERT INTO session(id,"expiresAt",token,"createdAt","updatedAt","userId") VALUES('parent-session',to_char(to_timestamp($1::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'parent-token-bank1',to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'user'),('parent-session-2',to_char(to_timestamp($1::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'parent-token-bank2',to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'user-2')"#)
+            .bind(hnow + 7_200_000)
+            .bind(hauth)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query(r#"INSERT INTO session(id,"expiresAt",token,"createdAt","updatedAt","userId") VALUES('child-session',to_char(to_timestamp($1::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),translate(rtrim(encode(sha256(convert_to($3,'UTF8')),'base64'),'='),'+/','-_'),to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'user')"#)
+            .bind(hnow + 3_600_000)
+            .bind(hauth)
+            .bind(wire1)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query(r#"INSERT INTO session(id,"expiresAt",token,"createdAt","updatedAt","userId") VALUES('child-session-2',to_char(to_timestamp($1::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),translate(rtrim(encode(sha256(convert_to($3,'UTF8')),'base64'),'='),'+/','-_'),to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),to_char(to_timestamp($2::double precision/1000) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'user-2')"#)
+            .bind(hnow + 3_600_000)
+            .bind(hauth)
+            .bind(wire2)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sso_session_bindings(session_id,audience,environment,parent_session_id,authenticated_at,absolute_expires_at) VALUES('parent-session','account','development',NULL,$1,$2),('child-session','holding:development:h001:acme.example.test','development','parent-session',$1,$3),('parent-session-2','account','development',NULL,$1,$2),('child-session-2','holding:development:h001:acme.example.test','development','parent-session-2',$1,$3)")
+            .bind(hauth)
+            .bind(hauth + 43_200_000)
+            .bind(hauth + 21_600_000)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('c001','pilot_role','Pilot Role',true,1,'active'),('c001','reader_role','Reader Role',true,1,'active')")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('c001','pilot_role',1,'[\"finance.write\",\"records.read\",\"records.write\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0),('c001','reader_role',1,'[\"records.read\"]','[]','[\"holding\",\"branch\",\"department\"]','fixture',0)")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id) VALUES('grant','user','pilot_role','[\"field_service\",\"finance\"]','c001','br1',$1,$2,NULL,3,'holding',NULL),('grant2','user-2','reader_role','[\"field_service\",\"finance\"]','c001','br1',$1,$2,NULL,3,'holding',NULL)")
+            .bind(hnow - 1_000)
+            .bind(hnow + 3_600_000)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) VALUES('child-session','user','c001','grant',3,7,$1,$2),('child-session-2','user-2','c001','grant2',3,7,$1,$2)")
+            .bind(hnow + 3_600_000)
+            .bind(hnow)
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_bank_statements(id,company_id,bank_account,statement_number,statement_date,opening_minor,closing_minor,closing_fx_rate_micros,base_closing_minor,source_hash,version,imported_by,created_at) \
+             VALUES('statement-1','c001','bank-1','ST-1','2026-11-23',0,10,1000000,10,repeat('a',64),3,'user',1000),\
+             ('statement-2','c001','bank-1','ST-2','2026-11-24',10,20,1000000,20,repeat('b',64),3,'user',1000);\
+             INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) \
+             VALUES('upload-1','finance_bank_statement','statement-1','bank_statement','proof.pdf','application/pdf',10,'stage-1','ready','user',4102444800000,1000,1000),\
+             ('upload-2','finance_bank_statement','statement-2','bank_statement','proof2.pdf','application/pdf',10,'stage-2','ready','user',4102444800000,1000,1000);\
+             INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) \
+             VALUES('source-1','upload-1','finance_bank_statement','statement-1','bank_statement','object-1',1,'proof.pdf','application/pdf',10,repeat('a',64),'user',1000,'c001','application/pdf','available',1000,1000),\
+             ('source-2','upload-2','finance_bank_statement','statement-2','bank_statement','object-2',1,'proof2.pdf','application/pdf',10,repeat('b',64),'user',1000,'c001','application/pdf','available',1000,1000);\
+             INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
+             VALUES('set-1','c001','finance_bank_statement','statement-1','record','bank_statement',3,1,'internal','{}',1,10,'draft','user',1000,1000),\
+             ('set-2','c001','finance_bank_statement','statement-2','record','bank_statement',3,1,'internal','{}',1,10,'draft','user',1000,1000);\
+             INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) \
+             VALUES('link-1','set-1','source-1','draft','user',1000,4102444800000),\
+             ('link-2','set-2','source-2','draft','user',1000,4102444800000);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn bank_statement_bind_dispatch_commits_through_boundary_over_postgres() {
+        super::prod_fixture::with_database(4, move |pool| async move {
+            let hnow: i64 = i64::try_from(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .expect("bankgate clock")
+                    .as_millis(),
+            )
+            .expect("bankgate millis");
+            let hauth = hnow - 60_000;
+            let wire1 = format!("{}abc", "bankgate32".repeat(4));
+            let wire2 = format!("{}xyz", "bankdenied".repeat(4));
+            assert_eq!(wire1.len(), 43, "bankgate session wire must be base64url43");
+            assert_eq!(wire2.len(), 43, "bankgate reader wire must be base64url43");
+            bank_migrate(&pool).await;
+            bank_seed_identity(&pool, hnow, hauth, &wire1, &wire2).await;
+            let policy = Arc::new(bank_policy());
+            let registry: Arc<ConfiguredHoldingRegistry> = Arc::new(
+                ConfiguredHoldingRegistry::new(
+                    &policy,
+                    vec![ConfiguredAccountHolding {
+                        holding_id: HoldingId::new("h001").unwrap(),
+                        slug: "acme".to_owned(),
+                        write_binding: "HOLDING_H001_DB".into(),
+                        read_binding: "HOLDING_H001_READ_DB".into(),
+                        files_binding: "HOLDING_H001_FILES".into(),
+                    }],
+                )
+                .unwrap(),
+            );
+            let clock_dyn: Arc<dyn erpx_platform_shared_server::public::Clock + Send + Sync> =
+                Arc::new(SystemAccountClock);
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pool.clone(),
+                    pool.clone(),
+                    HoldingId::new("h001").unwrap(),
+                    (*policy).clone(),
+                    clock_dyn.clone(),
+                    registry,
+                )
+                .expect("bankgate authorizer"),
+            );
+            let service = Arc::new(crate::files::FilesService::new(
+                authorizer,
+                crate::files::FilesConfiguration::new(
+                    HoldingId::new("h001").unwrap(),
+                    "acme".to_owned(),
+                    CompanyId::new("c001").unwrap(),
+                ),
+                Arc::new(SharedClock(clock_dyn)),
+            ));
+            let backend = crate::files::FilesBackend::new(
+                policy.clone(),
+                Arc::new(FieldServiceReadScopeHeaders),
+                service,
+            );
+            let generic =
+                erpx_files_server::public::attachment_http::attachment_generic_bind_router(vec![
+                    erpx_files_server::public::attachment_http::AttachmentReadHttpTarget {
+                        host: "acme.example.test".to_owned(),
+                        holding_slug: "acme".to_owned(),
+                        origin: "https://acme.example.test".to_owned(),
+                        backend: Arc::new(backend),
+                    },
+                ])
+                .expect("bankgate generic bind router");
+            let dispatch = Arc::new(BankStatementBindDispatch {
+                generic,
+                targets: Arc::new(BTreeSet::from([(
+                    "acme.example.test".to_owned(),
+                    "acme".to_owned(),
+                )])),
+            });
+            let first = Router::new().route(
+                "/api/v1/holdings/{holding_slug}/attachment-sets/{set_id}/bind",
+                post(bank_fence_miss),
+            );
+            let router = first
+                .layer(middleware::from_fn_with_state(
+                    dispatch,
+                    bank_statement_bind_dispatch,
+                ))
+                .layer(middleware::from_fn_with_state(bank_boundary(), boundary));
+            let key1 = "bank-dispatch-0001";
+            let key2 = "bank-dispatch-0002";
+            let key3 = "bank-dispatch-0003";
+            for (host, origin, slug) in [
+                ("northstar.example.test", "https://acme.example.test", "acme"),
+                ("acme.example.test", "https://acme.example.test", "northstar"),
+                ("acme.example.test", "https://evil.example.test", "acme"),
+            ] {
+                let (status, body) = bank_send(
+                    router.clone(),
+                    bank_bind_request(host, origin, slug, "set-1", key1, &wire1, "grant"),
+                )
+                .await;
+                assert!(!status.is_success(), "denied bind must fail: {body}");
+            }
+            assert_eq!(
+                bank_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await,
+                3,
+                "denials must leave statement version unchanged"
+            );
+            assert_eq!(
+                bank_text(&pool, "SELECT state FROM attachment_sets WHERE id='set-1'").await,
+                "draft",
+                "denials must leave set draft"
+            );
+            assert_eq!(
+                bank_key_count(&pool, "command_receipts", key1).await,
+                0,
+                "denials must write no receipt"
+            );
+            let (status, body) = bank_send(
+                router.clone(),
+                bank_bind_request(
+                    "acme.example.test",
+                    "https://acme.example.test",
+                    "acme",
+                    "set-1",
+                    key1,
+                    &wire1,
+                    "grant",
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "correct bind must commit: {body}");
+            assert_eq!(
+                bank_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await,
+                4
+            );
+            assert_eq!(
+                bank_text(&pool, "SELECT state FROM attachment_sets WHERE id='set-1'").await,
+                "bound"
+            );
+            assert_eq!(
+                bank_text(&pool, "SELECT bound_command_id FROM attachment_sets WHERE id='set-1'").await,
+                key1
+            );
+            assert_eq!(
+                bank_text(&pool, "SELECT binding_id FROM attachment_links WHERE id='link-1'").await,
+                "statement-1"
+            );
+            assert_eq!(bank_key_count(&pool, "command_receipts", key1).await, 1);
+            assert_eq!(bank_key_count(&pool, "audit_events", key1).await, 1);
+            assert_eq!(bank_key_count(&pool, "outbox_events", key1).await, 1);
+            assert_eq!(
+                bank_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-1' AND action='set.bound'").await,
+                1
+            );
+            let (status, body) = bank_send(
+                router.clone(),
+                bank_bind_request(
+                    "acme.example.test",
+                    "https://acme.example.test",
+                    "acme",
+                    "set-1",
+                    key1,
+                    &wire1,
+                    "grant",
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "same key must replay: {body}");
+            assert_eq!(
+                bank_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await,
+                4
+            );
+            assert_eq!(bank_key_count(&pool, "command_receipts", key1).await, 1);
+            let (status, body) = bank_send(
+                router.clone(),
+                bank_bind_request(
+                    "acme.example.test",
+                    "https://acme.example.test",
+                    "acme",
+                    "set-1",
+                    key2,
+                    &wire1,
+                    "grant",
+                ),
+            )
+            .await;
+            assert!(!status.is_success(), "wrong key must be denied: {body}");
+            assert!(
+                body.contains("ATTACHMENT_SET_LOCKED") || body.contains("ATTACHMENT_BINDING_CHANGED"),
+                "wrong key code: {body}"
+            );
+            assert_eq!(
+                bank_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await,
+                4
+            );
+            assert_eq!(bank_key_count(&pool, "command_receipts", key2).await, 0);
+            assert_eq!(
+                bank_text(&pool, "SELECT bound_command_id FROM attachment_sets WHERE id='set-1'").await,
+                key1
+            );
+            let (status, body) = bank_send(
+                router.clone(),
+                bank_bind_request(
+                    "acme.example.test",
+                    "https://acme.example.test",
+                    "acme",
+                    "set-2",
+                    key3,
+                    &wire2,
+                    "grant2",
+                ),
+            )
+            .await;
+            assert!(!status.is_success(), "reader bind must be denied: {body}");
+            assert!(body.contains("PERMISSION_REQUIRED"), "reader code: {body}");
+            assert_eq!(
+                bank_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-2'").await,
+                3
+            );
+            assert_eq!(
+                bank_text(&pool, "SELECT state FROM attachment_sets WHERE id='set-2'").await,
+                "draft"
+            );
+            assert_eq!(
+                bank_text(&pool, "SELECT state FROM attachment_links WHERE id='link-2'").await,
+                "draft"
+            );
+            assert_eq!(bank_key_count(&pool, "command_receipts", key3).await, 0);
+            assert_eq!(
+                bank_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-2'").await,
+                0
+            );
+        })
+        .await;
     }
 }
