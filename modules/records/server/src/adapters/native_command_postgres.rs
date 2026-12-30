@@ -100,13 +100,24 @@ impl<'a> PgNativeCommandRepository<'a> {
     pub fn new(connection: &'a mut PgConnection) -> Self {
         Self { connection }
     }
+
+    pub fn connection(&mut self) -> Option<&mut PgConnection> {
+        Some(&mut *self.connection)
+    }
+}
+
+impl crate::native_command::application::StatementRegistry
+    for PgNativeCommandRepository<'_>
+{
+    fn statement(
+        &self,
+        kind: &str,
+    ) -> Option<crate::domain::native_command::StatementFacts> {
+        crate::adapters::native_command_sql::facts(kind)
+    }
 }
 
 impl NativeCommandRepository for PgNativeCommandRepository<'_> {
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        Some(&mut *self.connection)
-    }
-
     fn execute<'a>(
         &'a mut self,
         sql: &'static str,

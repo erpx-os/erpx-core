@@ -6,7 +6,9 @@
 //! `crate::adapters::native_command_sql` (requests 1-11), expressed here in
 //! Postgres placeholders with typed row mapping so the drain can orchestrate
 //! claim, authority rechecks, result/usage writes and sweeps in one unit.
-use crate::domain::request_ai_drain::{self, DrainedActor};
+use crate::application::request_ai_drain::RequestAiDrainStore;
+use crate::domain::request_ai_drain::{self, ClaimedProposal, DrainedActor, RequestSnapshot};
+use std::future::Future;
 use erpx_platform_runtime_server::public::postgres::PersistenceError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::{Connection, PgConnection, Row};
@@ -39,32 +41,6 @@ fn require_transaction(connection: &PgConnection) -> Result<(), BusinessError> {
         return Err(request_ai_drain::transaction_required());
     }
     Ok(())
-}
-
-/// One claimed `request_ai_proposals` row with the retained columns needed
-/// by the drain (claim, stale checks, provider call, result write).
-#[derive(Clone, Debug)]
-pub struct ClaimedProposal {
-    pub id: String,
-    pub company_id: String,
-    pub request_id: String,
-    pub source_version: i64,
-    pub provider_json: String,
-    pub actor_json: String,
-    pub attempts: i64,
-    pub lease_token: String,
-}
-
-/// Minimal retained `employee_requests` facts for the Records-scope
-/// authority recheck (existence, company scope, version, requester/assignee).
-#[derive(Clone, Debug)]
-pub struct RequestSnapshot {
-    pub id: String,
-    pub company_id: String,
-    pub version: i64,
-    pub state: String,
-    pub requester_user_id: String,
-    pub assignee_user_id: Option<String>,
 }
 
 const DUE_ROWS: &str = "SELECT id FROM request_ai_proposals \
@@ -324,4 +300,213 @@ pub async fn sweep_expired(connection: &mut PgConnection, now: i64) -> Result<()
         .await
         .map_err(map_error)?;
     Ok(())
+}
+
+pub struct PgRequestAiDrainStore<'c> {
+    connection: &'c mut PgConnection,
+}
+
+impl<'c> PgRequestAiDrainStore<'c> {
+    pub fn new(connection: &'c mut PgConnection) -> Self {
+        Self { connection }
+    }
+}
+
+async fn clear_success(connection: &mut PgConnection, lease: &str) -> Result<(), BusinessError> {
+    erpx_workflow_server::public::request_ai_effects::clear_request_ai_assertions(
+        connection,
+        &request_ai_drain::run_auth_key(lease),
+    )
+    .await?;
+    erpx_workflow_server::public::request_ai_effects::clear_request_ai_assertions(
+        connection,
+        &request_ai_drain::result_command(lease),
+    )
+    .await
+}
+
+impl RequestAiDrainStore for PgRequestAiDrainStore<'_> {
+    fn in_transaction(&self) -> bool {
+        self.connection.is_in_transaction()
+    }
+
+    fn due_rows<'a>(
+        &'a mut self,
+        now: i64,
+        request_id: Option<&'a str>,
+    ) -> impl Future<Output = Result<Vec<String>, BusinessError>> + Send + 'a {
+        due_rows(self.connection, now, request_id)
+    }
+
+    fn claim<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<Option<ClaimedProposal>, BusinessError>> + Send + 'a {
+        claim(self.connection, proposal_id, lease, now)
+    }
+
+    fn live_grant<'a>(
+        &'a mut self,
+        actor: &'a DrainedActor,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a {
+        live_grant(self.connection, actor)
+    }
+
+    fn request_snapshot<'a>(
+        &'a mut self,
+        request_id: &'a str,
+        company_id: &'a str,
+    ) -> impl Future<Output = Result<Option<RequestSnapshot>, BusinessError>> + Send + 'a {
+        request_snapshot(self.connection, request_id, company_id)
+    }
+
+    fn write_ready<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        company_id: &'a str,
+        result_json: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a {
+        write_ready(self.connection, proposal_id, lease, company_id, result_json, now)
+    }
+
+    fn write_usage_succeeded<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        company_id: &'a str,
+        input_tokens: i64,
+        output_tokens: i64,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a {
+        write_usage_succeeded(self.connection, proposal_id, company_id, input_tokens, output_tokens)
+    }
+
+    fn write_changed<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        company_id: &'a str,
+        state: &'a str,
+        message: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a {
+        write_changed(self.connection, proposal_id, lease, company_id, state, message, now)
+    }
+
+    fn write_usage_failed<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        company_id: &'a str,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a {
+        write_usage_failed(self.connection, proposal_id, company_id)
+    }
+
+    fn sweep_expired<'a>(
+        &'a mut self,
+        now: i64,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a {
+        sweep_expired(self.connection, now)
+    }
+
+    fn clear_success_assertions<'a>(
+        &'a mut self,
+        lease: &'a str,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a {
+        clear_success(self.connection, lease)
+    }
+}
+
+impl RequestAiDrainStore for PgConnection {
+    fn in_transaction(&self) -> bool {
+        self.is_in_transaction()
+    }
+
+    fn due_rows<'a>(
+        &'a mut self,
+        now: i64,
+        request_id: Option<&'a str>,
+    ) -> impl Future<Output = Result<Vec<String>, BusinessError>> + Send + 'a {
+        due_rows(self, now, request_id)
+    }
+
+    fn claim<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<Option<ClaimedProposal>, BusinessError>> + Send + 'a {
+        claim(self, proposal_id, lease, now)
+    }
+
+    fn live_grant<'a>(
+        &'a mut self,
+        actor: &'a DrainedActor,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a {
+        live_grant(self, actor)
+    }
+
+    fn request_snapshot<'a>(
+        &'a mut self,
+        request_id: &'a str,
+        company_id: &'a str,
+    ) -> impl Future<Output = Result<Option<RequestSnapshot>, BusinessError>> + Send + 'a {
+        request_snapshot(self, request_id, company_id)
+    }
+
+    fn write_ready<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        company_id: &'a str,
+        result_json: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a {
+        write_ready(self, proposal_id, lease, company_id, result_json, now)
+    }
+
+    fn write_usage_succeeded<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        company_id: &'a str,
+        input_tokens: i64,
+        output_tokens: i64,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a {
+        write_usage_succeeded(self, proposal_id, company_id, input_tokens, output_tokens)
+    }
+
+    fn write_changed<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        company_id: &'a str,
+        state: &'a str,
+        message: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a {
+        write_changed(self, proposal_id, lease, company_id, state, message, now)
+    }
+
+    fn write_usage_failed<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        company_id: &'a str,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a {
+        write_usage_failed(self, proposal_id, company_id)
+    }
+
+    fn sweep_expired<'a>(
+        &'a mut self,
+        now: i64,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a {
+        sweep_expired(self, now)
+    }
+
+    fn clear_success_assertions<'a>(
+        &'a mut self,
+        lease: &'a str,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a {
+        clear_success(self, lease)
+    }
 }

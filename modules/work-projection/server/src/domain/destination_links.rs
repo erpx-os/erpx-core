@@ -39,14 +39,6 @@ fn build_destinations() -> Vec<Destination> {
     let sel = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, String)> {
         pairs.iter().map(|(k, v)| (*k, (*v).to_owned())).collect()
     };
-    macro_rules! views {
-        ($source:expr, $parent:expr, $key:expr, [$($id:expr => $label:expr),+ $(,)?]) => {
-            views(&rows, $source, $parent, $key, &[$(($id, $label)),+], &[]);
-        };
-        ($source:expr, $parent:expr, $key:expr, [$($id:expr => $label:expr),+ $(,)?], $defaults:expr) => {
-            views(&rows, $source, $parent, $key, &[$(($id, $label)),+], $defaults);
-        };
-    }
     fn views(
         rows: &std::cell::RefCell<Vec<Destination>>,
         source: &'static str,
@@ -69,7 +61,7 @@ fn build_destinations() -> Vec<Destination> {
         }
     }
 
-    views!("work", "work", "view", ["actions" => "My actions", "approvals" => "Approvals", "tracking" => "Tracking", "team" => "Team", "for-me" => "For me", "completed" => "Completed", "waiting" => "Waiting", "requests" => "My requests", "all" => "All work"]);
+    views(&rows, "work", "work", "view", &[("actions", "My actions"), ("approvals", "Approvals"), ("tracking", "Tracking"), ("team", "Team"), ("for-me", "For me"), ("completed", "Completed"), ("waiting", "Waiting"), ("requests", "My requests"), ("all", "All work")], &[]);
     add(
         "work/routing",
         "work/routing".into(),
@@ -82,7 +74,7 @@ fn build_destinations() -> Vec<Destination> {
         "Work reports",
         sel(&[]),
     );
-    views!("calendar", "calendar", "mode", ["mine" => "My calendar", "team" => "Team calendar"]);
+    views(&rows, "calendar", "calendar", "mode", &[("mine", "My calendar"), ("team", "Team calendar")], &[]);
     add(
         "calendar",
         "calendar/coverage".into(),
@@ -121,15 +113,15 @@ fn build_destinations() -> Vec<Destination> {
         "Roster",
         sel(&[]),
     );
-    views!("people", &format!("{people}/external"), "section", ["users" => "Collaborators", "organizations" => "External organizations", "teams" => "External teams"], &[("view", "external")]);
+    views(&rows, "people", &format!("{people}/external"), "section", &[("users", "Collaborators"), ("organizations", "External organizations"), ("teams", "External teams")], &[("view", "external")]);
     add(
         "people",
         format!("{people}/unclassified"),
         "Unclassified",
         sel(&[("view", "unclassified")]),
     );
-    views!("people/settings", &format!("{people}/hr-settings"), "section", ["levels" => "Staff levels", "leave" => "Leave & overtime", "calendars" => "Holiday calendars", "pay-groups" => "Pay groups", "templates" => "Organization templates", "lifecycle" => "Lifecycle handoff"]);
-    views!("people/evaluation", &format!("{people}/evaluation"), "view", ["table" => "Compare table", "graph" => "Quadrants", "individual" => "Individuals", "cycles" => "Annual cycles", "criteria" => "Criteria & pay bands"]);
+    views(&rows, "people/settings", &format!("{people}/hr-settings"), "section", &[("levels", "Staff levels"), ("leave", "Leave & overtime"), ("calendars", "Holiday calendars"), ("pay-groups", "Pay groups"), ("templates", "Organization templates"), ("lifecycle", "Lifecycle handoff")], &[]);
+    views(&rows, "people/evaluation", &format!("{people}/evaluation"), "view", &[("table", "Compare table"), ("graph", "Quadrants"), ("individual", "Individuals"), ("cycles", "Annual cycles"), ("criteria", "Criteria & pay bands")], &[]);
     add(
         "people/payroll",
         format!("{people}/payroll/dashboard"),
@@ -167,10 +159,10 @@ fn build_destinations() -> Vec<Destination> {
         "My payslips",
         sel(&[]),
     );
-    views!("benefits", "people-organization/benefits", "view", ["plans" => "Benefit plans", "enrollments" => "Enrollments", "mine" => "My benefits"]);
+    views(&rows, "benefits", "people-organization/benefits", "view", &[("plans", "Benefit plans"), ("enrollments", "Enrollments"), ("mine", "My benefits")], &[]);
     let sales = "customers-sales/sales";
     let customers = "customers-sales/customers";
-    views!("sales", sales, "view", ["today" => "Today", "pipeline" => "Pipeline", "reports" => "CRM reports"]);
+    views(&rows, "sales", sales, "view", &[("today", "Today"), ("pipeline", "Pipeline"), ("reports", "CRM reports")], &[]);
     add(
         "sales",
         format!("{sales}/documents/quote"),
@@ -201,7 +193,7 @@ fn build_destinations() -> Vec<Destination> {
         "Price lists",
         sel(&[("view", "pricing")]),
     );
-    views!("customers", customers, "view", ["directory" => "Customer directory", "contacts" => "Prospects & contacts"]);
+    views(&rows, "customers", customers, "view", &[("directory", "Customer directory"), ("contacts", "Prospects & contacts")], &[]);
     add(
         "customers",
         format!("{customers}/prospects"),
@@ -323,7 +315,7 @@ fn build_destinations() -> Vec<Destination> {
         "Service initial physical stock",
         sel(&[("view", "initial-stock")]),
     );
-    views!("assets", "services/assets", "view", ["register" => "Asset register", "accounting" => "Asset accounting", "maintenance" => "Maintenance work", "plans" => "Preventive plans"]);
+    views(&rows, "assets", "services/assets", "view", &[("register", "Asset register"), ("accounting", "Asset accounting"), ("maintenance", "Maintenance work"), ("plans", "Preventive plans")], &[]);
     let legal_kinds: [(&str, &'static str); 12] = [
         ("request", "Requests & advice"),
         ("matter", "Cases & disputes"),
@@ -339,8 +331,8 @@ fn build_destinations() -> Vec<Destination> {
         ("rule", "Jurisdiction rules"),
     ];
     views(&rows, "legal", "services/legal", "kind", &legal_kinds, &[]);
-    views!("legal", "services/legal", "workView", ["mine" => "My legal work", "deadlines" => "Deadlines"]);
-    views!("legal", "services/legal", "tool", ["reports" => "Reports", "knowledge" => "Knowledge search", "thailand" => "Thailand starter pack", "laws" => "Official law sources", "release" => "Company readiness"]);
+    views(&rows, "legal", "services/legal", "workView", &[("mine", "My legal work"), ("deadlines", "Deadlines")], &[]);
+    views(&rows, "legal", "services/legal", "tool", &[("reports", "Reports"), ("knowledge", "Knowledge search"), ("thailand", "Thailand starter pack"), ("laws", "Official law sources"), ("release", "Company readiness")], &[]);
     add("learn", "knowledge/guides".into(), "Guides", sel(&[]));
     add(
         "settings",
@@ -354,14 +346,14 @@ fn build_destinations() -> Vec<Destination> {
         "Product roadmap",
         sel(&[]),
     );
-    views!("knowledge", "knowledge/handbook", "section", ["published" => "Published handbook", "drafts" => "Article drafts", "editors" => "Editorial access"], &[("section", "handbook")]);
+    views(&rows, "knowledge", "knowledge/handbook", "section", &[("published", "Published handbook"), ("drafts", "Article drafts"), ("editors", "Editorial access")], &[("section", "handbook")]);
     add(
         "knowledge",
         "knowledge/learning/settings/learners".into(),
         "Learning worker preparation",
         sel(&[("view", "worker-preparation")]),
     );
-    views!("knowledge", "knowledge/learning", "section", ["courses" => "Courses", "assignments" => "Learning assignments", "mine" => "My learning"], &[("section", "learning")]);
+    views(&rows, "knowledge", "knowledge/learning", "section", &[("courses", "Courses"), ("assignments", "Learning assignments"), ("mine", "My learning")], &[("section", "learning")]);
     add(
         "executive",
         "insights/executive".into(),
@@ -415,8 +407,8 @@ fn build_destinations() -> Vec<Destination> {
             &[("view", view)],
         );
     }
-    views!("settings", "administration/approvals", "tab", ["templates" => "Routes", "issues" => "Routing issues", "history" => "Routing history"], &[("section", "approvals")]);
-    views!("settings", "administration/brand", "tab", ["identity" => "Brand identity", "media" => "Brand media", "history" => "Brand version history"], &[("section", "brand")]);
+    views(&rows, "settings", "administration/approvals", "tab", &[("templates", "Routes"), ("issues", "Routing issues"), ("history", "Routing history")], &[("section", "approvals")]);
+    views(&rows, "settings", "administration/brand", "tab", &[("identity", "Brand identity"), ("media", "Brand media"), ("history", "Brand version history")], &[("section", "brand")]);
     add(
         "settings",
         "administration/ai".into(),
@@ -450,7 +442,7 @@ fn build_destinations() -> Vec<Destination> {
     ] {
         add(source, path.into(), label, sel(&[]));
     }
-    views!("finance", "finance/today", "view", ["actions" => "My actions", "waiting" => "Waiting", "team" => "Team"]);
+    views(&rows, "finance", "finance/today", "view", &[("actions", "My actions"), ("waiting", "Waiting"), ("team", "Team")], &[]);
     for (id, label) in [
         ("quote", "Quotations"),
         ("sales", "Sales orders"),
@@ -588,7 +580,7 @@ fn build_destinations() -> Vec<Destination> {
         "Expense posting setup",
         sel(&[]),
     );
-    views!("finance/setup", "finance/setup", "step", ["checklist" => "Readiness", "chart" => "Charts & accounts", "profile" => "Company accounting policy", "opening" => "Opening balances", "books" => "Books & dimensions", "tools" => "Company tools", "policy" => "Go-live review", "ai" => "AI preparation"]);
+    views(&rows, "finance/setup", "finance/setup", "step", &[("checklist", "Readiness"), ("chart", "Charts & accounts"), ("profile", "Company accounting policy"), ("opening", "Opening balances"), ("books", "Books & dimensions"), ("tools", "Company tools"), ("policy", "Go-live review"), ("ai", "AI preparation")], &[]);
     add(
         "pos",
         "pos/approvals".into(),
@@ -619,7 +611,7 @@ fn build_destinations() -> Vec<Destination> {
         "POS initial physical stock",
         sel(&[("tab", "settings"), ("setup", "initial-stock")]),
     );
-    views!("pos", "pos", "tab", ["reports" => "Reports", "settings" => "Settings"]);
+    views(&rows, "pos", "pos", "tab", &[("reports", "Reports"), ("settings", "Settings")], &[]);
     add(
         "pms/guest-accounts",
         "pms/approvals".into(),
@@ -628,7 +620,7 @@ fn build_destinations() -> Vec<Destination> {
     );
     let root = "erpx-management";
     add("manage-erpx", root.into(), "Overview", sel(&[]));
-    views!("manage-erpx/billing", &format!("{root}/billing"), "tab", ["target" => "Measured usage & target", "overview" => "Legacy Support", "plans" => "Legacy plans", "invoices" => "Costs & billing periods", "payment" => "Payment", "history" => "History & changes"]);
+    views(&rows, "manage-erpx/billing", &format!("{root}/billing"), "tab", &[("target", "Measured usage & target"), ("overview", "Legacy Support"), ("plans", "Legacy plans"), ("invoices", "Costs & billing periods"), ("payment", "Payment"), ("history", "History & changes")], &[]);
     add(
         "manage-erpx/billing/usage",
         format!("{root}/usage"),

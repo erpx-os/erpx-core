@@ -9,9 +9,10 @@ use crate::domain::employee_request_attachment::{
     binding_id,
 };
 use crate::domain::employee_request_source::EmployeeRequestScope;
-use crate::public::business_evidence::{
-    BusinessEvidenceFilesPort, BusinessEvidenceRequest, EvidenceContext, prepare_business_evidence,
+use crate::application::business_evidence::{
+    BusinessEvidenceFilesPort, BusinessEvidenceRequest, prepare_business_evidence,
 };
+use crate::domain::business_evidence::EvidenceContext;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::{Map, Value};
 

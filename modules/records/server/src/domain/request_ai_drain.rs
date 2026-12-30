@@ -15,7 +15,7 @@
 //!   `records_stmt_8`/`records_stmt_9` on stale/failed),
 //! - the two Workflow-owned assertion clears (run authorization key and
 //!   result command key) via the sibling
-//!   `erpx_workflow_server::public::request_ai_effects` port,
+//!   adapter-owned clear port,
 //! - the unconditional sweeps (`records_stmt_10`/`records_stmt_11`).
 //!
 //! No SQL and no IO live here. Production module gates, service scope,
@@ -352,4 +352,26 @@ mod tests {
         )
         .is_err());
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct ClaimedProposal {
+    pub id: String,
+    pub company_id: String,
+    pub request_id: String,
+    pub source_version: i64,
+    pub provider_json: String,
+    pub actor_json: String,
+    pub attempts: i64,
+    pub lease_token: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct RequestSnapshot {
+    pub id: String,
+    pub company_id: String,
+    pub version: i64,
+    pub state: String,
+    pub requester_user_id: String,
+    pub assignee_user_id: Option<String>,
 }

@@ -11,17 +11,14 @@
 //! resolution and every cross-owner source stay composition ports; this
 //! layer issues no SQL and reads no HTTP beyond the actor port inputs.
 
-use crate::adapters::self_service_http::{SelfServiceHttpBackend, SelfServiceHttpFuture};
 use crate::domain::self_service::{
     LeaveFacts, LeaveOutcome, NextShift, OvertimeFacts, OvertimeOutcome, SelfServiceActor,
     SelfServiceSummary, ShiftOutcome, SourceFailure, WorkFacts, WorkOutcome, assemble,
 };
-use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::BusinessError;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type SelfServiceFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
@@ -36,12 +33,12 @@ pub struct Staff {
 /// Composition-owned session resolution: the current WorkContext actor for
 /// one registered Holding target. The retained handler resolved it with
 /// `requireWorkContext`; this layer never mints a session or permission.
-pub trait ActorPort: Send + Sync {
+pub trait ActorPort<H: ?Sized>: Send + Sync {
     fn resolve<'a>(
         &'a self,
         host: &'a str,
         holding_slug: &'a str,
-        headers: &'a HeaderMap,
+        headers: &'a H,
     ) -> SelfServiceFuture<'a, SelfServiceActor>;
 }
 
@@ -94,17 +91,10 @@ fn classify(error: BusinessError) -> SourceFailure {
     }
 }
 
-fn system_now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// The retained summary assembly over composition ports, ready to serve as
-/// the [`SelfServiceHttpBackend`] for [`crate::adapters::self_service_http`].
-pub struct SelfServiceApplication {
-    pub actor: Arc<dyn ActorPort>,
+/// the self-service summary use case for the HTTP adapter.
+pub struct SelfServiceApplication<H: ?Sized> {
+    pub actor: Arc<dyn ActorPort<H>>,
     pub staff: Arc<dyn StaffPort>,
     pub shift: Arc<dyn ShiftPort>,
     pub leave: Arc<dyn LeavePort>,
@@ -113,14 +103,15 @@ pub struct SelfServiceApplication {
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
-impl SelfServiceApplication {
-    pub fn new(
-        actor: Arc<dyn ActorPort>,
+impl<H: ?Sized> SelfServiceApplication<H> {
+    pub fn new_with_clock(
+        actor: Arc<dyn ActorPort<H>>,
         staff: Arc<dyn StaffPort>,
         shift: Arc<dyn ShiftPort>,
         leave: Arc<dyn LeavePort>,
         overtime: Arc<dyn OvertimePort>,
         work: Arc<dyn WorkPort>,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Self {
         Self {
             actor,
@@ -129,7 +120,7 @@ impl SelfServiceApplication {
             leave,
             overtime,
             work,
-            clock: Arc::new(system_now_ms),
+            clock,
         }
     }
 
@@ -187,20 +178,6 @@ impl SelfServiceApplication {
     }
 }
 
-impl SelfServiceHttpBackend for SelfServiceApplication {
-    fn summary<'a>(
-        &'a self,
-        host: &'a str,
-        holding_slug: &'a str,
-        headers: &'a HeaderMap,
-    ) -> SelfServiceHttpFuture<'a, SelfServiceSummary> {
-        Box::pin(async move {
-            let actor = self.actor.resolve(host, holding_slug, headers).await?;
-            self.summary_for(&actor).await
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,12 +206,14 @@ mod tests {
         seen: Arc<Mutex<Vec<String>>>,
     }
 
-    impl ActorPort for ActorFake {
+    struct Headers;
+
+    impl ActorPort<Headers> for ActorFake {
         fn resolve<'a>(
             &'a self,
             host: &'a str,
             holding_slug: &'a str,
-            _headers: &'a HeaderMap,
+            _headers: &'a Headers,
         ) -> SelfServiceFuture<'a, SelfServiceActor> {
             Box::pin(async move {
                 self.seen
@@ -399,8 +378,8 @@ mod tests {
         leave: LeaveFake,
         overtime: OvertimeFake,
         work: WorkFake,
-    ) -> SelfServiceApplication {
-        SelfServiceApplication::new(
+    ) -> SelfServiceApplication<Headers> {
+        SelfServiceApplication::new_with_clock(
             Arc::new(ActorFake {
                 seen: Arc::new(Mutex::new(Vec::new())),
             }),
@@ -412,8 +391,8 @@ mod tests {
             Arc::new(leave),
             Arc::new(overtime),
             Arc::new(work),
+            Arc::new(|| 100),
         )
-        .with_clock(Arc::new(|| 100))
     }
 
     fn roster_staff() -> StaffFake {

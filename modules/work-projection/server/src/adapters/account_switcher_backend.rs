@@ -25,14 +25,15 @@ use crate::adapters::account_switcher_http::{
 };
 use crate::application::account_switcher::{
     FrontRoleSelection, FrontSelection, front_role_selection, front_role_state, product_handoff,
-    provider_context, provider_selection, session_user,
+    provider_context, session_user,
 };
 use crate::domain::account_switcher::{
-    AdminLaunchChoice, FrontRoleOption, ProductLaunchChoice, SessionActor, WorkRoleOption,
+    AdminLaunchChoice, FrontRoleOption, ProductLaunchChoice, ProviderChoice, SessionActor,
+    WorkRoleOption,
     form_encode, switcher_workspaces, work_roles,
 };
 use erpx_identity_access_server::public::provider_context::{
-    ProviderContextSeed, ProviderContextSelection,
+    ProviderContextSeed, ProviderContextSelection, provider_context_selection,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use std::sync::Arc;
@@ -302,6 +303,21 @@ impl AccountSwitcherBackend for LocalAccountSwitcherBackend {
     ) -> AccountSwitcherFuture<'a, ProviderContext> {
         Box::pin(async move {
             let seed = self.provider.provider_seed(headers).await?;
+            let seed = ProviderContext {
+                account_key: seed.account_key.clone(),
+                context_key: seed.context_key.clone(),
+                selected_id: seed.selected_id.clone(),
+                revision: seed.revision,
+                choices: seed
+                    .choices
+                    .iter()
+                    .map(|choice| ProviderChoice {
+                        id: choice.id.clone(),
+                        label: choice.label.clone(),
+                        version: choice.version.clone(),
+                    })
+                    .collect(),
+            };
             Ok(provider_context(&seed))
         })
     }
@@ -314,7 +330,7 @@ impl AccountSwitcherBackend for LocalAccountSwitcherBackend {
     ) -> AccountSwitcherFuture<'a, ()> {
         Box::pin(async move {
             let seed = self.provider.provider_seed(headers).await?;
-            let selection = provider_selection(&seed, assignment_id)?;
+            let selection = provider_context_selection(&seed, assignment_id)?;
             self.provider
                 .select_provider(headers, &selection, idempotency_key)
                 .await

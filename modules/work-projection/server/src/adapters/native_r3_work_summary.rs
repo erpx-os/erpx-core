@@ -52,6 +52,7 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use erpx_workflow_server::public::commands::CommandActor;
+use erpx_workflow_server::public::flow_work::work_flow_kind;
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -154,7 +155,7 @@ pub async fn read_work_summary<P: WorkSummaryPorts + ?Sized>(
             .await
             .map_err(business)?;
     let mut items: Vec<Value> = snapshot.items.iter().map(work_item_json).collect();
-    let refs = flow_attach_refs(&snapshot.items);
+    let refs = flow_attach_refs(&snapshot.items, &work_flow_kind);
     if !refs.is_empty() {
         let views = ports.flow_views(connection, current, &refs, now).await.map_err(business)?;
         attach_flow_views(&mut items, &refs, &views);

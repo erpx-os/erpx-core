@@ -5,13 +5,9 @@
 //! for session-user shape, Front selection freshness, selection-command
 //! inputs and product handoff URLs.
 use crate::domain::account_switcher::{
-    FrontRoleOption, ProviderChoice, ProviderContext, SessionActor, SwitcherRoles, SwitcherUser,
+    FrontRoleOption, ProviderContext, SessionActor, SwitcherRoles, SwitcherUser,
     form_encode, front_roles, query_pairs, safe_product_return_path, split_path_query,
     unwrap_launch_next,
-};
-use erpx_identity_access_server::public::provider_context::{
-    ProviderContextChoice, ProviderContextSeed, ProviderContextSelection,
-    provider_context_selection,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
@@ -176,34 +172,8 @@ pub fn launch_handoff(origin: &str, key: &str, next: &str) -> String {
     format!("{origin}{entry}?{query}")
 }
 
-/// V13 provider seed to switcher wire context (identical seed fields).
-pub fn provider_context(
-    seed: &ProviderContextSeed,
-) -> ProviderContext {
-    ProviderContext {
-        account_key: seed.account_key.clone(),
-        context_key: seed.context_key.clone(),
-        selected_id: seed.selected_id.clone(),
-        revision: seed.revision,
-        choices: seed
-            .choices
-            .iter()
-            .map(|choice: &ProviderContextChoice| ProviderChoice {
-                id: choice.id.clone(),
-                label: choice.label.clone(),
-                version: choice.version.clone(),
-            })
-            .collect(),
-    }
-}
-
-/// V13 `provider_context_selection` delegation: composition builds its
-/// select input here instead of re-deriving seed fields.
-pub fn provider_selection(
-    seed: &ProviderContextSeed,
-    assignment_id: &str,
-) -> Result<ProviderContextSelection, BusinessError> {
-    provider_context_selection(seed, assignment_id)
+pub fn provider_context(seed: &ProviderContext) -> ProviderContext {
+    seed.clone()
 }
 
 #[cfg(test)]
@@ -332,19 +302,20 @@ mod tests {
     }
 
     #[test]
-    fn provider_mapping_and_selection() {
-        let seed = ProviderContextSeed {
+    fn provider_mapping() {
+        use crate::domain::account_switcher::ProviderChoice;
+        let seed = ProviderContext {
             account_key: "user-1".into(),
             context_key: "ctx".into(),
             selected_id: "p1".into(),
             revision: 3,
             choices: vec![
-                ProviderContextChoice {
+                ProviderChoice {
                     id: "p1".into(),
                     label: "One".into(),
                     version: "v1".into(),
                 },
-                ProviderContextChoice {
+                ProviderChoice {
                     id: "p2".into(),
                     label: "Two".into(),
                     version: "v2".into(),
@@ -355,14 +326,5 @@ mod tests {
         assert_eq!(context.selected_id, "p1");
         assert_eq!(context.choices.len(), 2);
         assert_eq!(context.choices[1].version, "v2");
-
-        let selection = provider_selection(&seed, "p2").unwrap();
-        assert_eq!(selection.expected_context, "ctx");
-        assert_eq!(selection.expected_revision, 3);
-        assert_eq!(selection.choice_version, "v2");
-        assert_eq!(
-            provider_selection(&seed, "missing").unwrap_err().code,
-            "PROVIDER_CONTEXT_CHANGED"
-        );
     }
 }

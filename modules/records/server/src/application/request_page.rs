@@ -1,8 +1,4 @@
-use crate::adapters::request_page_http::{
-    RequestPageHttpBackend, RequestPageHttpFuture, RequestPageHttpRequest,
-};
 use crate::domain::request_page::{RequestPageActor, RequestPageFacts};
-use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use std::future::Future;
@@ -12,12 +8,12 @@ use std::sync::Arc;
 pub type RequestPageFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
-pub trait ActorPort: Send + Sync {
+pub trait ActorPort<H: ?Sized>: Send + Sync {
     fn resolve<'a>(
         &'a self,
         host: &'a str,
         holding_slug: &'a str,
-        headers: &'a HeaderMap,
+        headers: &'a H,
     ) -> RequestPageFuture<'a, RequestPageActor>;
 }
 
@@ -42,15 +38,15 @@ pub trait RequestPageRepository: Send + Sync {
     ) -> RequestPageFuture<'a, Option<String>>;
 }
 
-pub struct RequestPageApplication {
-    pub actor: Arc<dyn ActorPort>,
+pub struct RequestPageApplication<H: ?Sized> {
+    pub actor: Arc<dyn ActorPort<H>>,
     pub staff: Arc<dyn StaffScopePort>,
     pub repository: Arc<dyn RequestPageRepository>,
 }
 
-impl RequestPageApplication {
+impl<H: ?Sized> RequestPageApplication<H> {
     pub fn new(
-        actor: Arc<dyn ActorPort>,
+        actor: Arc<dyn ActorPort<H>>,
         staff: Arc<dyn StaffScopePort>,
         repository: Arc<dyn RequestPageRepository>,
     ) -> Self {
@@ -89,21 +85,6 @@ impl RequestPageApplication {
     }
 }
 
-impl RequestPageHttpBackend for RequestPageApplication {
-    fn facts<'a>(
-        &'a self,
-        request: RequestPageHttpRequest<'a>,
-    ) -> RequestPageHttpFuture<'a, RequestPageFacts> {
-        Box::pin(async move {
-            let actor = self
-                .actor
-                .resolve(request.host, request.holding_slug, request.headers)
-                .await?;
-            self.facts_for(actor).await
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,14 +95,16 @@ mod tests {
 
     type Calls = Arc<Mutex<Vec<String>>>;
 
+    struct Headers;
+
     struct ActorFake(Result<RequestPageActor, BusinessError>);
 
-    impl ActorPort for ActorFake {
+    impl ActorPort<Headers> for ActorFake {
         fn resolve<'a>(
             &'a self,
             _host: &'a str,
             _holding_slug: &'a str,
-            _headers: &'a HeaderMap,
+            _headers: &'a Headers,
         ) -> RequestPageFuture<'a, RequestPageActor> {
             match &self.0 {
                 Ok(actor) => Box::pin(async move { Ok(actor.clone()) }),
@@ -197,7 +180,7 @@ mod tests {
         actor: ActorFake,
         staff: StaffFake,
         repository: RepoFake,
-    ) -> RequestPageApplication {
+    ) -> RequestPageApplication<Headers> {
         RequestPageApplication::new(
             Arc::new(actor),
             Arc::new(staff),
@@ -287,33 +270,6 @@ mod tests {
         );
         let error = application.facts_for(actor()).await.unwrap_err();
         assert_eq!(error.code, "NATIVE_RECORDS_REQUEST_PAGE_UNAVAILABLE");
-    }
-
-    #[tokio::test]
-    async fn actor_failure_propagates_without_reads() {
-        let calls: Calls = Arc::new(Mutex::new(Vec::new()));
-        let failure = BusinessError::new(
-            FailureKind::Unauthenticated,
-            "RECORDS_REQUEST_PAGE_REQUEST_INVALID",
-            "Choose a valid request scope.",
-        );
-        let application = app(
-            ActorFake(Err(failure)),
-            StaffFake(Ok(None)),
-            ready_repo(calls.clone()),
-        );
-        let headers = HeaderMap::new();
-        let error = application
-            .facts(RequestPageHttpRequest {
-                host: "acme.example.test",
-                holding_slug: "acme",
-                headers: &headers,
-                kind: "purchase_request",
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, "RECORDS_REQUEST_PAGE_REQUEST_INVALID");
-        assert!(calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

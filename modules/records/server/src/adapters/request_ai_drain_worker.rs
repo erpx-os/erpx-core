@@ -14,6 +14,7 @@
 //! and the AI provider, and decides retry from
 //! [`crate::application::request_ai_drain::should_retry`].
 
+use crate::adapters::request_ai_drain_postgres::PgRequestAiDrainStore;
 use crate::application::request_ai_drain::{DrainOutcome, RequestAiProvider, drain_request_ai};
 use crate::domain::request_ai_drain as domain;
 use erpx_platform_shared_server::public::BusinessError;
@@ -66,9 +67,12 @@ pub async fn run_drain_job(
         .execute(&mut *tx)
         .await
         .map_err(|_| domain::drain_unavailable())?;
-    let outcome = drain_request_ai(&mut tx, filter.as_deref(), now, provider)
-        .await
-        .map_err(normalize)?;
+    let outcome = {
+        let mut store = PgRequestAiDrainStore::new(&mut tx);
+        drain_request_ai(&mut store, filter.as_deref(), now, provider)
+            .await
+            .map_err(normalize)?
+    };
     tx.commit().await.map_err(|_| domain::drain_unavailable())?;
     Ok(outcome)
 }

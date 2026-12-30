@@ -112,9 +112,11 @@ impl PgFrontCataloguePorts {
 }
 
 impl FrontCataloguePorts for PgFrontCataloguePorts {
+    type Session = HeaderMap;
+
     async fn workspaces(
         &self,
-        headers: &HeaderMap,
+        headers: &Self::Session,
     ) -> Result<Vec<FrontWorkspaceChoice>, BusinessError> {
         let mut out = Vec::new();
         for choice in self.raw_workspaces(headers).await? {
@@ -143,7 +145,7 @@ impl FrontCataloguePorts for PgFrontCataloguePorts {
         holding: &str,
         slug: &str,
         app: FrontAppKind,
-        headers: &HeaderMap,
+        headers: &Self::Session,
     ) -> Result<Option<FrontCompanyAppFact>, BusinessError> {
         let Some(brand) = self.choices.front_company_brand(holding, slug).await? else {
             return Ok(None);

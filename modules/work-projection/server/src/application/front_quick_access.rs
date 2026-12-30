@@ -7,7 +7,6 @@
 
 use crate::domain::front_app::{local_path_from_destination, FrontAppKind};
 use crate::domain::front_quick_access::FrontCompanyChoice;
-use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 
@@ -57,9 +56,11 @@ pub struct FrontCompanyAppFact {
 /// session. `active_companies` is a per-Holding pool read with no
 /// session leg, so it stays header-free.
 pub trait FrontCataloguePorts: Send + Sync {
+    type Session;
+
     fn workspaces<'a>(
         &'a self,
-        headers: &'a HeaderMap,
+        session: &'a Self::Session,
     ) -> impl Future<Output = Result<Vec<FrontWorkspaceChoice>, BusinessError>> + Send + 'a;
 
     fn active_companies<'a>(
@@ -73,7 +74,7 @@ pub trait FrontCataloguePorts: Send + Sync {
         holding: &'a str,
         slug: &'a str,
         app: FrontAppKind,
-        headers: &'a HeaderMap,
+        session: &'a Self::Session,
     ) -> impl Future<Output = Result<Option<FrontCompanyAppFact>, BusinessError>> + Send + 'a;
 }
 
@@ -194,10 +195,10 @@ pub fn front_company_locations(company: &Value, holding_slug: &str) -> Vec<Front
 pub async fn front_company_choices<P: FrontCataloguePorts>(
     ports: &P,
     app: FrontAppKind,
-    headers: &HeaderMap,
+    session: &P::Session,
 ) -> Result<Vec<FrontCompanyChoice>, BusinessError> {
     let mut candidates = Vec::new();
-    for choice in ports.workspaces(headers).await? {
+    for choice in ports.workspaces(session).await? {
         let FrontWorkspaceChoice::Holding {
             holding_slug,
             companies,
@@ -221,7 +222,7 @@ pub async fn front_company_choices<P: FrontCataloguePorts>(
     let mut choices = Vec::new();
     for company in candidates {
         let entry = ports
-            .front_company_app(&company.holding, &company.slug, app, headers)
+            .front_company_app(&company.holding, &company.slug, app, session)
             .await
             .ok()
             .flatten();
@@ -264,9 +265,11 @@ mod tests {
     }
 
     impl FrontCataloguePorts for Fake {
+        type Session = ();
+
         async fn workspaces(
             &self,
-            _headers: &HeaderMap,
+            _session: &(),
         ) -> Result<Vec<FrontWorkspaceChoice>, BusinessError> {
             match &self.workspaces {
                 Ok(choices) => Ok(choices.clone()),
@@ -295,7 +298,7 @@ mod tests {
             holding: &str,
             slug: &str,
             app: FrontAppKind,
-            _headers: &HeaderMap,
+            _session: &(),
         ) -> Result<Option<FrontCompanyAppFact>, BusinessError> {
             self.app_calls
                 .lock()
@@ -373,7 +376,7 @@ mod tests {
     #[tokio::test]
     async fn keeps_only_active_companies_with_locations() {
         let fake = standard_fake();
-        let choices = front_company_choices(&fake, FrontAppKind::Pms, &HeaderMap::new())
+        let choices = front_company_choices(&fake, FrontAppKind::Pms, &())
             .await
             .expect("choices");
         assert_eq!(
@@ -415,7 +418,7 @@ mod tests {
         );
         fake.apps
             .insert(("acme".into(), "first".into()), Ok(entry_with_location()));
-        let choices = front_company_choices(&fake, FrontAppKind::Pos, &HeaderMap::new())
+        let choices = front_company_choices(&fake, FrontAppKind::Pos, &())
             .await
             .expect("choices");
         assert_eq!(choices.len(), 1);
@@ -449,7 +452,7 @@ mod tests {
         // gamma: no entry fact at all (None). delta: present with a location.
         fake.apps
             .insert(("acme".into(), "delta".into()), Ok(entry_with_location()));
-        let choices = front_company_choices(&fake, FrontAppKind::Pms, &HeaderMap::new())
+        let choices = front_company_choices(&fake, FrontAppKind::Pms, &())
             .await
             .expect("choices");
         assert_eq!(
@@ -467,7 +470,7 @@ mod tests {
             workspaces: Err("no workspaces"),
             ..Fake::default()
         };
-        let error = front_company_choices(&fake, FrontAppKind::Pms, &HeaderMap::new())
+        let error = front_company_choices(&fake, FrontAppKind::Pms, &())
             .await
             .expect_err("workspace error");
         assert_eq!(error.message, "no workspaces");
@@ -477,7 +480,7 @@ mod tests {
             ..Fake::default()
         };
         fake.active.insert("acme".into(), Err("no active"));
-        let error = front_company_choices(&fake, FrontAppKind::Pms, &HeaderMap::new())
+        let error = front_company_choices(&fake, FrontAppKind::Pms, &())
             .await
             .expect_err("active error");
         assert_eq!(error.message, "no active");
@@ -490,7 +493,7 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(
-            front_company_choices(&fake, FrontAppKind::Pos, &HeaderMap::new())
+            front_company_choices(&fake, FrontAppKind::Pos, &())
                 .await
                 .expect("choices"),
             Vec::<FrontCompanyChoice>::new()

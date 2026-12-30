@@ -6,7 +6,8 @@ pub use crate::adapters::work_navigation_http::{
     WorkNavigationReadHttpResponse, work_navigation_router,
 };
 pub use crate::application::work_navigation::{
-    MarkHomeReadCommand, NavigationFacts, NavigationQuery, WorkNavigationPort, mark_home_read,
+    MarkHomeReadCommand, NavigationFacts, NavigationInventory, NavigationQuery,
+    NavigationRequest, WorkNavigationPort, mark_home_read,
     navigation_workspace_base, read_navigation,
 };
 pub use crate::domain::navigation_wire::{canonical_destination_link, canonical_destination_links};

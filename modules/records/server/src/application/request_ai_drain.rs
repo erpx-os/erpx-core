@@ -7,10 +7,9 @@
 //! result/usage rows and clears the two Workflow-owned assertion keys in the
 //! same unit. A per-item stale/failed outcome is recorded on the proposal;
 //! only persistence failures abort the drain for a caller retry.
-use crate::adapters::request_ai_drain_postgres as postgres;
+use crate::domain::request_ai_drain::{ClaimedProposal, DrainedActor, RequestSnapshot};
 use crate::domain::request_ai_drain as domain;
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::{Connection, PgConnection};
 use std::{future::Future, pin::Pin};
 
 /// Provider output for one claimed proposal. `result_json` must satisfy the
@@ -41,9 +40,70 @@ pub type ProviderFuture<'a> =
 pub trait RequestAiProvider: Send + Sync {
     fn generate<'a>(
         &'a self,
-        proposal: &'a postgres::ClaimedProposal,
-        request: &'a postgres::RequestSnapshot,
+        proposal: &'a ClaimedProposal,
+        request: &'a RequestSnapshot,
     ) -> ProviderFuture<'a>;
+}
+
+pub trait RequestAiDrainStore: Send {
+    fn in_transaction(&self) -> bool;
+    fn due_rows<'a>(
+        &'a mut self,
+        now: i64,
+        request_id: Option<&'a str>,
+    ) -> impl Future<Output = Result<Vec<String>, BusinessError>> + Send + 'a;
+    fn claim<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<Option<ClaimedProposal>, BusinessError>> + Send + 'a;
+    fn live_grant<'a>(
+        &'a mut self,
+        actor: &'a DrainedActor,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a;
+    fn request_snapshot<'a>(
+        &'a mut self,
+        request_id: &'a str,
+        company_id: &'a str,
+    ) -> impl Future<Output = Result<Option<RequestSnapshot>, BusinessError>> + Send + 'a;
+    fn write_ready<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        company_id: &'a str,
+        result_json: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a;
+    fn write_usage_succeeded<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        company_id: &'a str,
+        input_tokens: i64,
+        output_tokens: i64,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a;
+    fn write_changed<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        lease: &'a str,
+        company_id: &'a str,
+        state: &'a str,
+        message: &'a str,
+        now: i64,
+    ) -> impl Future<Output = Result<bool, BusinessError>> + Send + 'a;
+    fn write_usage_failed<'a>(
+        &'a mut self,
+        proposal_id: &'a str,
+        company_id: &'a str,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a;
+    fn sweep_expired<'a>(
+        &'a mut self,
+        now: i64,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a;
+    fn clear_success_assertions<'a>(
+        &'a mut self,
+        lease: &'a str,
+    ) -> impl Future<Output = Result<(), BusinessError>> + Send + 'a;
 }
 
 /// Per-drain counts. A replay after a completed drain reports zeros.
@@ -115,22 +175,22 @@ fn failure_state(error: &BusinessError) -> &'static str {
     }
 }
 
-async fn run_one(
-    connection: &mut PgConnection,
+async fn run_one<S: RequestAiDrainStore>(
+    store: &mut S,
     proposal_id: &str,
     now: i64,
     provider: &impl RequestAiProvider,
 ) -> Result<Option<&'static str>, BusinessError> {
     let lease = domain::lease_token(now, proposal_id);
-    let Some(claimed) = postgres::claim(connection, proposal_id, &lease, now).await? else {
+    let Some(claimed) = store.claim(proposal_id, &lease, now).await? else {
         return Ok(None);
     };
-    run_claimed(connection, &claimed, &lease, now, provider).await
+    run_claimed(store, &claimed, &lease, now, provider).await
 }
 
-async fn run_claimed(
-    connection: &mut PgConnection,
-    claimed: &postgres::ClaimedProposal,
+async fn run_claimed<S: RequestAiDrainStore>(
+    store: &mut S,
+    claimed: &ClaimedProposal,
     lease: &str,
     now: i64,
     provider: &impl RequestAiProvider,
@@ -139,7 +199,7 @@ async fn run_claimed(
         Ok(actor) => actor,
         Err(error) => {
             return record_failure(
-                connection,
+                store,
                 &claimed.id,
                 lease,
                 &claimed.company_id,
@@ -152,10 +212,10 @@ async fn run_claimed(
         }
     };
     if actor.company_id != claimed.company_id
-        || !postgres::live_grant(connection, &actor).await?
+        || !store.live_grant(&actor).await?
     {
         return record_stale(
-            connection,
+            store,
             &claimed.id,
             lease,
             &claimed.company_id,
@@ -165,15 +225,14 @@ async fn run_claimed(
         .await
         .map(|()| Some("stale"));
     }
-    let Some(snapshot) = postgres::request_snapshot(
-        connection,
+    let Some(snapshot) = store.request_snapshot(
         &claimed.request_id,
         &claimed.company_id,
     )
     .await?
     else {
         return record_stale(
-            connection,
+            store,
             &claimed.id,
             lease,
             &claimed.company_id,
@@ -187,7 +246,7 @@ async fn run_claimed(
         || snapshot.assignee_user_id.as_deref() == Some(actor.user_id.as_str());
     if !allowed {
         return record_stale(
-            connection,
+            store,
             &claimed.id,
             lease,
             &claimed.company_id,
@@ -199,7 +258,7 @@ async fn run_claimed(
     }
     if snapshot.version != claimed.source_version {
         return record_stale(
-            connection,
+            store,
             &claimed.id,
             lease,
             &claimed.company_id,
@@ -215,7 +274,7 @@ async fn run_claimed(
             let state = failure_state(&error);
             let message = failed_message(&error);
             return record_failure(
-                connection,
+                store,
                 &claimed.id,
                 lease,
                 &claimed.company_id,
@@ -229,7 +288,7 @@ async fn run_claimed(
     };
     if output.input_tokens < 0 || output.output_tokens < 0 {
         return record_failure(
-            connection,
+            store,
             &claimed.id,
             lease,
             &claimed.company_id,
@@ -242,7 +301,7 @@ async fn run_claimed(
     }
     if domain::validate_result_json(&output.result_json).is_err() {
         return record_failure(
-            connection,
+            store,
             &claimed.id,
             lease,
             &claimed.company_id,
@@ -253,8 +312,7 @@ async fn run_claimed(
         .await
         .map(|()| Some("failed"));
     }
-    if !postgres::write_ready(
-        connection,
+    if !store.write_ready(
         &claimed.id,
         lease,
         &claimed.company_id,
@@ -265,40 +323,30 @@ async fn run_claimed(
     {
         return Ok(None);
     }
-    postgres::write_usage_succeeded(
-        connection,
+    store.write_usage_succeeded(
         &claimed.id,
         &claimed.company_id,
         output.input_tokens,
         output.output_tokens,
     )
     .await?;
-    erpx_workflow_server::public::request_ai_effects::clear_request_ai_assertions(
-        connection,
-        &domain::run_auth_key(lease),
-    )
-    .await?;
-    erpx_workflow_server::public::request_ai_effects::clear_request_ai_assertions(
-        connection,
-        &domain::result_command(lease),
-    )
-    .await?;
+    store.clear_success_assertions(lease).await?;
     Ok(Some("ready"))
 }
 
-async fn record_stale(
-    connection: &mut PgConnection,
+async fn record_stale<S: RequestAiDrainStore>(
+    store: &mut S,
     proposal_id: &str,
     lease: &str,
     company_id: &str,
     message: &'static str,
     now: i64,
 ) -> Result<(), BusinessError> {
-    record_failure(connection, proposal_id, lease, company_id, "stale", message, now).await
+    record_failure(store, proposal_id, lease, company_id, "stale", message, now).await
 }
 
-async fn record_failure(
-    connection: &mut PgConnection,
+async fn record_failure<S: RequestAiDrainStore>(
+    store: &mut S,
     proposal_id: &str,
     lease: &str,
     company_id: &str,
@@ -306,10 +354,10 @@ async fn record_failure(
     message: &str,
     now: i64,
 ) -> Result<(), BusinessError> {
-    if postgres::write_changed(connection, proposal_id, lease, company_id, state, message, now)
+    if store.write_changed(proposal_id, lease, company_id, state, message, now)
         .await?
     {
-        postgres::write_usage_failed(connection, proposal_id, company_id).await?;
+        store.write_usage_failed(proposal_id, company_id).await?;
     }
     Ok(())
 }
@@ -321,21 +369,21 @@ async fn record_failure(
 /// per claimed row while the lease is held. Sweeps for expired running
 /// proposals and orphaned reserved usage always run in the same unit,
 /// matching the retained `drainRequestAi` tail.
-pub async fn drain_request_ai(
-    connection: &mut PgConnection,
+pub async fn drain_request_ai<S: RequestAiDrainStore>(
+    store: &mut S,
     request_id: Option<&str>,
     now: i64,
     provider: &impl RequestAiProvider,
 ) -> Result<DrainOutcome, BusinessError> {
     let filter = domain::validate_request_filter(request_id)?;
     let now = domain::validate_now(now)?;
-    if !connection.is_in_transaction() {
+    if !store.in_transaction() {
         return Err(domain::transaction_required());
     }
-    let due = postgres::due_rows(connection, now, filter.as_deref()).await?;
+    let due = store.due_rows(now, filter.as_deref()).await?;
     let mut outcome = DrainOutcome::default();
     for proposal_id in due {
-        match run_one(connection, &proposal_id, now, provider).await? {
+        match run_one(store, &proposal_id, now, provider).await? {
             None => {}
             Some("ready") => {
                 outcome.processed += 1;
@@ -351,7 +399,7 @@ pub async fn drain_request_ai(
             }
         }
     }
-    postgres::sweep_expired(connection, now).await?;
+    store.sweep_expired(now).await?;
     Ok(outcome)
 }
 
@@ -366,8 +414,8 @@ mod tests {
     impl RequestAiProvider for StaticProvider {
         fn generate<'a>(
             &'a self,
-            _proposal: &'a postgres::ClaimedProposal,
-            _request: &'a postgres::RequestSnapshot,
+            _proposal: &'a ClaimedProposal,
+            _request: &'a RequestSnapshot,
         ) -> ProviderFuture<'a> {
             let output = self.output.clone();
             Box::pin(async move { output })

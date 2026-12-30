@@ -9,6 +9,7 @@ pub mod account_switcher_postgres;
 pub mod account_workspace_preferences;
 pub mod calendar_read;
 pub mod calendar_read_http;
+pub mod calendar_read_tail;
 pub mod daily_plan;
 pub mod daily_plan_ports;
 pub mod daily_plan_postgres;

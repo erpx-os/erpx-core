@@ -191,3 +191,24 @@ mod tests {
         assert_eq!(STATEMENTS.len(), 21);
     }
 }
+
+pub struct NativeStatements;
+
+pub fn facts(
+    kind: &str,
+) -> Option<crate::domain::native_command::StatementFacts> {
+    statement(kind).map(|s| crate::domain::native_command::StatementFacts {
+        kind: s.kind,
+        sql: s.sql,
+        bind_count: s.bind_count,
+    })
+}
+
+impl crate::native_command::application::StatementRegistry for NativeStatements {
+    fn statement(
+        &self,
+        kind: &str,
+    ) -> Option<crate::domain::native_command::StatementFacts> {
+        facts(kind)
+    }
+}

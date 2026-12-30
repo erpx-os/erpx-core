@@ -18,29 +18,22 @@ pub type CalendarReadError = PgTransactionError<BusinessError>;
 pub const READ_01: &str = "wp_cal_read_01"; // local interval time (F1)
 pub const READ_03: &str = "wp_cal_read_03"; // series (F2)
 pub const READ_04: &str = "wp_cal_read_04"; // attendee users (F3)
-pub const READ_12: &str = "wp_cal_read_12"; // appointment (F4)
 pub const READ_13: &str = "wp_cal_read_13"; // participants (F6)
 pub const READ_23: &str = "wp_cal_read_23"; // announcement (F5)
-pub const READ_26: &str = "wp_cal_read_26"; // appointment (F4)
 pub const READ_30: &str = "wp_cal_read_30"; // attendee state (F3)
-pub const READ_37: &str = "wp_cal_read_37"; // appointment (F4)
 pub const READ_38: &str = "wp_cal_read_38"; // attendance (F3)
 pub const READ_42: &str = "wp_cal_read_42"; // organizer (F3)
 pub const READ_53: &str = "wp_cal_read_53"; // announcement (F5)
 
 // Occurrence exception/response read tail (calendar-appointments-facts.ts
 // read4/read5 and calendar-availability-facts.ts readOccurrence* helpers).
-pub const READ_60: &str = "wp_cal_read_60"; // occurrence exception by key
-pub const READ_61: &str = "wp_cal_read_61"; // occurrence response by key/user
-pub const READ_62: &str = "wp_cal_read_62"; // moved occurrences
-pub const READ_63: &str = "wp_cal_read_63"; // exceptions by appointment list
-pub const READ_64: &str = "wp_cal_read_64"; // responses by appointment list
 
 // Reminder authority read tail (calendar/reminder-authority.ts,
 // calendar/reminder-purchases.ts and calendar-reminders-facts.ts).
-pub const READ_65: &str = "wp_cal_read_65"; // appointment version
-pub const READ_66: &str = "wp_cal_read_66"; // reminder configuration image
-pub const READ_67: &str = "wp_cal_read_67"; // latest execution authorization
+pub use crate::domain::calendar_read_tail::{
+    READ_12, READ_26, READ_37, READ_60, READ_61, READ_62, READ_63, READ_64, READ_65,
+    READ_66, READ_67,
+};
 
 // Work index read tail (calendar-index-facts.ts read2/read5): byte-identical
 // projections retired from TypeScript. The read5 people arm is the same fixed

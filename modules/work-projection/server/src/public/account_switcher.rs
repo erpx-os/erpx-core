@@ -43,8 +43,19 @@ pub use crate::adapters::account_switcher_postgres::{
 };
 pub use crate::application::account_switcher::{
     FrontRoleSelection, FrontSelection, front_role_selection, front_role_state, launch_handoff,
-    product_handoff, provider_context, provider_selection, session_user,
+    product_handoff, provider_context, session_user,
 };
+use erpx_identity_access_server::public::provider_context::{
+    ProviderContextSeed, ProviderContextSelection, provider_context_selection,
+};
+use erpx_platform_shared_server::public::BusinessError;
+
+pub fn provider_selection(
+    seed: &ProviderContextSeed,
+    assignment_id: &str,
+) -> Result<ProviderContextSelection, BusinessError> {
+    provider_context_selection(seed, assignment_id)
+}
 pub use crate::domain::account_switcher::{
     AdminLaunchChoice, AdminWorkspaceKind, AdminWorkspaceTarget, FrontRoleOption,
     HoldingWorkspaceScope, ProductLaunchChoice, ProductWorkspaceTarget, SessionActor,
