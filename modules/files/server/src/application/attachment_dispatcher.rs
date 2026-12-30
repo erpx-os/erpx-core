@@ -42,9 +42,7 @@ use crate::application::commerce_order_delivery_policy::{
 use crate::application::crm_policy::{
     CrmAccountFactsPort, CrmOpportunityFactsPort, authorize_crm_attachment_target,
 };
-use crate::application::current_attachment_actor::{
-    CurrentActor, CurrentAssignmentFactsPort, current_attachment_actor,
-};
+use crate::application::current_attachment_actor::{CurrentActor, current_attachment_actor};
 use crate::application::employee_request_policy::{
     EmployeeRequestFactsPort, authorize_employee_request_attachment_target,
 };
@@ -125,6 +123,7 @@ use crate::application::support_ticket_policy::{
 use crate::domain::current_attachment_actor::AttachmentActorView;
 use crate::domain::quality_hold_policy::Operation;
 use crate::domain::records_descriptor_policy::field_files_native_required;
+use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::PgConnection;
@@ -474,9 +473,9 @@ async fn authorize_attachment_target_inner<P: AttachmentDispatcherPorts>(
     if target_type == "field_service_visit" {
         return Err(field_files_native_required().into());
     }
+    let mut bound_current = ports.current_assignment().bind_current(c);
     let effective_view = current_attachment_actor(
-        c,
-        ports.current_assignment(),
+        &mut bound_current,
         &actor.view(),
         CurrentActor {
             target_type,

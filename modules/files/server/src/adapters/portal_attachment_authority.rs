@@ -58,7 +58,7 @@ use crate::application::attachment_dispatcher::{
     AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
     authorize_attachment_target,
 };
-use crate::application::current_attachment_actor::CurrentAssignmentFactsPort;
+use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
 use crate::application::portal_attachment_commands::{
     PORTAL_COMPONENT_KIND, PORTAL_PURPOSE_KEY, PORTAL_TARGET_TYPE, PortalAttachmentAuthority,
     PortalAttachmentTargetFacts, PortalAttachmentWorkActor, PortalWithdrawFacts, valid_work_actor,

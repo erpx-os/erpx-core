@@ -2,9 +2,10 @@
 //!
 //! Files owns the projection decision in
 //! `crate::domain::current_attachment_actor`; Identity owns the
-//! current-assignment row. The port is called on the caller's
-//! already-open connection inside its Holding unit — it opens no
-//! pool and commits nothing. Composition (platform/composition)
+//! current-assignment row. The port is bound to the caller's
+//! already-open connection inside its Holding unit by the
+//! public compatibility boundary — it opens no pool and
+//! commits nothing. Composition (platform/composition)
 //! supplies the implementation over the registered identity read
 //! (`readCurrentAssignment` binds assignment/company/user/role/
 //! now/branch/department and returns the permission/module JSON),
@@ -18,21 +19,24 @@ use crate::domain::current_attachment_actor::{
     AttachmentActorView, CurrentAssignmentFacts, effective_attachment_actor,
     is_synthetic_customer_actor,
 };
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::BusinessError;
-use sqlx::PgConnection;
+use std::{future::Future, pin::Pin};
 
-/// Current-assignment fact read (TypeScript `readCurrentAssignment`).
-/// The implementation binds `(assignment_id, company_id, user_id,
-/// role, now, branch_id, department_id)` in retained order and
-/// returns `None` when no current assignment matches.
-pub trait CurrentAssignmentFactsPort: Sync {
+pub type AttachmentActorFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
+
+/// Current-assignment fact read (TypeScript `readCurrentAssignment`),
+/// bound to the caller's transaction by the public compatibility
+/// boundary (`BoundCurrentAssignment`). The implementation binds
+/// `(assignment_id, company_id, user_id, role, now, now,
+/// branch_id, department_id)` in retained order and returns
+/// `None` when no current assignment matches.
+pub trait CurrentAssignmentReadPort: Send {
     fn read_current_assignment<'a>(
-        &'a self,
-        c: &'a mut PgConnection,
+        &'a mut self,
         actor: &'a AttachmentActorView,
         now: i64,
-    ) -> PgWorkFuture<'a, Option<CurrentAssignmentFacts>, BusinessError>;
+    ) -> AttachmentActorFuture<'a, Option<CurrentAssignmentFacts>>;
 }
 
 pub struct CurrentActor<'a> {
@@ -52,13 +56,12 @@ pub struct CurrentActor<'a> {
 /// `modulesForRole(role, assigned)` output for non-`custom_` roles
 /// (both identity-catalogueowned; see domain docs).
 pub async fn current_attachment_actor<F>(
-    c: &mut PgConnection,
-    facts: &F,
+    facts: &mut F,
     actor: &AttachmentActorView,
     call: CurrentActor<'_>,
-) -> Result<AttachmentActorView, PgTransactionError<BusinessError>>
+) -> Result<AttachmentActorView, BusinessError>
 where
-    F: CurrentAssignmentFactsPort,
+    F: CurrentAssignmentReadPort,
 {
     let CurrentActor {
         target_type,
@@ -70,7 +73,7 @@ where
     if is_synthetic_customer_actor(actor, target_type, target_id) {
         return Ok(actor.clone());
     }
-    let current = facts.read_current_assignment(c, actor, now).await?;
+    let current = facts.read_current_assignment(actor, now).await?;
     effective_attachment_actor(
         actor,
         target_type,
@@ -79,5 +82,4 @@ where
         catalogue,
         role_modules,
     )
-    .map_err(PgTransactionError::from)
 }

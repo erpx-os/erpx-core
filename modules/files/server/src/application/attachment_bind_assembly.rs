@@ -1106,7 +1106,7 @@ mod tests {
         }
     }
 
-    use crate::application::current_attachment_actor::CurrentAssignmentFactsPort;
+    use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
     use crate::application::portal_collaboration_policy::PortalBindingFactsPort;
     use crate::application::quality_hold_policy::QualityHoldFactsPort;
     use crate::domain::current_attachment_actor::CurrentAssignmentFacts;

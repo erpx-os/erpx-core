@@ -11,4 +11,5 @@
 mod adapters;
 mod application;
 mod domain;
+pub(crate) mod warehouses;
 pub mod public;

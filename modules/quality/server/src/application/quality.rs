@@ -610,9 +610,8 @@ pub struct QualityWork {
 }
 
 fn due_at(value: &str) -> Option<i64> {
-    const DATE: &[time::format_description::FormatItem<'static>] =
-        time::macros::format_description!("[year]-[month]-[day]");
-    let date = time::Date::parse(value, DATE).ok()?;
+    let format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]").ok()?;
+    let date = time::Date::parse(value, &format).ok()?;
     Some(date.midnight().assume_utc().unix_timestamp() * 1000)
 }
 

@@ -4,11 +4,9 @@
 //! branch headers, strict JSON envelope and business-error mapping. The pool-
 //! backed owner reader owns the SQL, projection and response row.
 
-use crate::application::quality_evidence::{
-    FailClosedQualityEvidenceActorPort, QualityEvidenceActorPort, QualityEvidenceReader,
-    read_inspection_evidence,
-};
-use crate::domain::quality_evidence::{decode_cursor, invalid};
+use crate::application::quality::QualityActor;
+use crate::evidence::domain::{decode_cursor, invalid};
+use crate::evidence::read::{QualityEvidenceReader, read_inspection_evidence};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, routing::post, serde_json,
@@ -16,7 +14,7 @@ use erpx_platform_runtime_server::public::http_support::{
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
 const CONTEXT_COMPANY: &str = "x-erpx-context-company";
 const WORKSPACE_BRANCH: &str = "x-erpx-workspace-branch";
@@ -26,6 +24,38 @@ pub struct QualityEvidenceTarget {
     pub host: String,
     pub holding_slug: String,
 }
+
+pub type QualityEvidenceActorFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<QualityActor, BusinessError>> + Send + 'a>>;
+
+pub trait QualityEvidenceActorPort: Send + Sync {
+    fn actor<'a>(
+        &'a self,
+        headers: &'a HeaderMap,
+        host: &'a str,
+        holding_slug: &'a str,
+    ) -> QualityEvidenceActorFuture<'a>;
+}
+
+pub struct FailClosedQualityEvidenceActorPort;
+
+impl QualityEvidenceActorPort for FailClosedQualityEvidenceActorPort {
+    fn actor<'a>(
+        &'a self,
+        _headers: &'a HeaderMap,
+        _host: &'a str,
+        _holding_slug: &'a str,
+    ) -> QualityEvidenceActorFuture<'a> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "QUALITY_EVIDENCE_ACTOR_UNAVAILABLE",
+                "The native Quality evidence actor is unavailable.",
+            ))
+        })
+    }
+}
+
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -229,10 +259,10 @@ impl LaneState {
             return Err(invalid());
         }
         let parsed: SearchBody = serde_json::from_slice(body).map_err(|_| invalid())?;
-        if parsed.metric != crate::domain::quality_evidence::METRIC_INSPECTION_PASS_RATE {
+        if parsed.metric != crate::evidence::domain::METRIC_INSPECTION_PASS_RATE {
             return Err(invalid());
         }
-        let query = crate::domain::quality_evidence::InspectionEvidenceQuery {
+        let query = crate::evidence::domain::InspectionEvidenceQuery {
             company: company.to_owned(),
             branch,
             from: parsed.filters.from,
@@ -242,7 +272,7 @@ impl LaneState {
             limit: parsed.limit,
             cursor: parsed.cursor.as_deref().map(decode_cursor).transpose()?,
         };
-        crate::domain::quality_evidence::validate(&query)?;
+        crate::evidence::domain::validate(&query)?;
         let rows = read_inspection_evidence(reader.as_ref(), &query)
             .await
             .map_err(|error| {
@@ -381,10 +411,8 @@ async fn search(
 mod tests {
     use super::*;
     use crate::application::quality::QualityActor;
-    use crate::application::quality_evidence::{
-        QualityEvidenceActorFuture, QualityEvidenceActorPort, QualityEvidenceFuture,
-    };
-    use crate::domain::quality_evidence::InspectionEvidenceRow;
+    use crate::evidence::domain::InspectionEvidenceRow;
+    use crate::evidence::read::QualityEvidenceFuture;
     use erpx_platform_shared_server::public::{CompanyId, RecordId, UserId};
     use std::{future::Future, task::{Context, Poll, Waker}};
 
@@ -403,7 +431,7 @@ mod tests {
     impl QualityEvidenceReader for Fake {
         fn inspection_evidence<'a>(
             &'a self,
-            _: &'a crate::domain::quality_evidence::InspectionEvidenceQuery,
+            _: &'a crate::evidence::domain::InspectionEvidenceQuery,
         ) -> QualityEvidenceFuture<'a, Vec<InspectionEvidenceRow>> {
             if self.0 {
                 return Box::pin(async { Err(unavailable()) });
@@ -653,7 +681,7 @@ mod tests {
     impl QualityEvidenceReader for BadRow {
         fn inspection_evidence<'a>(
             &'a self,
-            _: &'a crate::domain::quality_evidence::InspectionEvidenceQuery,
+            _: &'a crate::evidence::domain::InspectionEvidenceQuery,
         ) -> QualityEvidenceFuture<'a, Vec<InspectionEvidenceRow>> {
             Box::pin(async {
                 Ok(vec![InspectionEvidenceRow {

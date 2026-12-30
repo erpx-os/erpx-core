@@ -5,10 +5,10 @@
 //! command receipt or cross-owner write is introduced, and no SQL is prepared
 //! or executed by TypeScript.
 
-use crate::application::quality_evidence::{
+use crate::evidence::read::{
     QualityEvidenceFuture, QualityEvidenceReader,
 };
-use crate::domain::quality_evidence::{
+use crate::evidence::domain::{
     date_millis, InspectionEvidenceQuery, InspectionEvidenceRow, invalid,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
@@ -165,7 +165,7 @@ impl QualityEvidenceReader for PgQualityEvidenceReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::quality_evidence::EvidenceCursor;
+    use crate::evidence::domain::EvidenceCursor;
 
     fn query() -> InspectionEvidenceQuery {
         InspectionEvidenceQuery {

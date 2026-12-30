@@ -3,11 +3,11 @@
 //! The caller owns one serializable Holding transaction. Only Commerce-owned
 //! warehouse rows plus the shared command ledger are written here. All SQL
 //! lives here, inside the owner crate.
-use crate::application::wave2::{
+use crate::warehouses::save::{
     WarehouseLedgerEntry, WarehouseSaveFuture, WarehouseSaveInput, WarehouseSaveRepository,
     WarehouseWriteKind,
 };
-use crate::domain::wave2::WAREHOUSE_SAVE_OPERATION;
+use crate::warehouses::domain::WAREHOUSE_SAVE_OPERATION;
 use crate::public::wave2::StoredWarehouseReceipt;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -119,10 +119,6 @@ impl<'c> PgWarehouseSave<'c> {
 
 impl WarehouseSaveRepository for PgWarehouseSave<'_> {
     type Error = Error;
-
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        Some(&mut *self.connection)
-    }
 
     fn lock_command<'a>(&'a mut self, key: &'a str) -> WarehouseSaveFuture<'a, (), Self::Error> {
         Box::pin(async move {

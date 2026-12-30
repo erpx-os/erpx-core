@@ -3,47 +3,14 @@
 //! Validation and the `limit + 1` pagination contract live here; no SQL text
 //! or HTTP concern crosses this boundary.
 
-use crate::application::quality::QualityActor;
-use crate::domain::quality_evidence::{
+use crate::evidence::domain::{
     InspectionEvidenceQuery, InspectionEvidenceRow, invalid, validate, valid_row,
 };
-use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::BusinessError;
 use std::{future::Future, pin::Pin};
 
 pub type QualityEvidenceFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
-
-pub type QualityEvidenceActorFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<QualityActor, BusinessError>> + Send + 'a>>;
-
-pub trait QualityEvidenceActorPort: Send + Sync {
-    fn actor<'a>(
-        &'a self,
-        headers: &'a HeaderMap,
-        host: &'a str,
-        holding_slug: &'a str,
-    ) -> QualityEvidenceActorFuture<'a>;
-}
-
-pub struct FailClosedQualityEvidenceActorPort;
-
-impl QualityEvidenceActorPort for FailClosedQualityEvidenceActorPort {
-    fn actor<'a>(
-        &'a self,
-        _headers: &'a HeaderMap,
-        _host: &'a str,
-        _holding_slug: &'a str,
-    ) -> QualityEvidenceActorFuture<'a> {
-        Box::pin(async {
-            Err(BusinessError::new(
-                FailureKind::Unavailable,
-                "QUALITY_EVIDENCE_ACTOR_UNAVAILABLE",
-                "The native Quality evidence actor is unavailable.",
-            ))
-        })
-    }
-}
 
 /// Composition supplies the owner reader; the router never builds SQL and
 /// never derives a Company scope itself.

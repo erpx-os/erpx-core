@@ -494,7 +494,7 @@ mod fixture;
 mod tests {
     use super::*;
     use crate::adapters::portal_attachment_authority::UnavailableFacts;
-    use crate::application::current_attachment_actor::CurrentAssignmentFactsPort;
+    use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
     use crate::application::leave_request_policy::{LeaveRequestFactsPort, LeaveRequestQuery};
     use crate::application::portal_attachment_commands::{
         PORTAL_COMPONENT_KIND, PORTAL_PURPOSE_KEY, PORTAL_TARGET_TYPE,

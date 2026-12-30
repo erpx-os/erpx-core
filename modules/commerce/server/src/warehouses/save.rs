@@ -4,13 +4,12 @@
 //! the retained input, replays an exact idempotency receipt, and orders the
 //! owner write together with the command receipt, audit event and outbox event
 //! in the same unit. No other owner's rows are written by this use case.
-pub use crate::domain::wave2::WarehouseSaveInput;
-use crate::domain::wave2::{
+pub use crate::warehouses::domain::WarehouseSaveInput;
+use crate::warehouses::domain::{
     WAREHOUSE_RECORD_TYPE, WAREHOUSE_SAVE_OPERATION, WarehouseSavePlan,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, TimestampMillis};
 use serde_json::Value;
-use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -44,7 +43,6 @@ pub enum WarehouseWriteKind {
 pub trait WarehouseSaveRepository: Send {
     type Error: From<BusinessError> + Send;
 
-    fn connection(&mut self) -> Option<&mut PgConnection>;
     fn lock_command<'a>(&'a mut self, key: &'a str) -> WarehouseSaveFuture<'a, (), Self::Error>;
     fn request_hash<'a>(
         &'a mut self,

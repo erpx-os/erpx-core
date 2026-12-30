@@ -20,7 +20,7 @@ mod fixture;
 mod tests {
     use super::*;
     use crate::adapters::portal_attachment_authority::UnavailableFacts;
-    use crate::application::current_attachment_actor::CurrentAssignmentFactsPort;
+    use crate::public::current_attachment_actor::CurrentAssignmentFactsPort;
     use crate::application::portal_collaboration_policy::{
         PortalBindingFactsPort, PortalBindingQuery,
     };
