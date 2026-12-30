@@ -1,1800 +1,43 @@
-use std::sync::Arc;
-
-use dioxus::prelude::*;
-use erpx_client::Transport;
-use erpx_client::wire::{escape, valid_command_key};
-
-use crate::port::{
-    Config, Field, FormError, FormPort, HttpFormPort, Presentation, Receipt, Submission,
-    tracking_from_query, usable_campaign, usable_source, valid_id, valid_slug,
+pub use crate::attempt::{
+    Attempt, AttemptPlan, Draft, View, attempt_plan, blocked_text, can_send_another,
+    effective_view, fail_campaign, fail_hint, fail_reload, held_attempt, held_draft,
+    held_draft_for, same_form, stash_draft, stash_held, uncertain_text, unstash_draft,
+    unstash_held, version_altered, view_for,
 };
-
-const CSS: &str = ".frm-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
-.frm-card{max-width:680px;margin:3rem auto;padding:var(--ui-space-4,1rem)}\
-.frm-title{font-size:var(--ui-type-page,1.75rem);margin:0 0 .5rem}\
-.frm-muted{color:var(--ui-muted,#4b5b6b)}\
-.frm-input{width:100%;box-sizing:border-box;padding:.5rem;margin:.25rem 0 .75rem;border:1px solid var(--ui-line-strong,#9db0c3);border-radius:var(--ui-radius-md,.375rem);background:var(--ui-card,#fff);color:var(--ui-ink-strong,#17202b);font:inherit}\
-.frm-label{display:block;font-weight:600;margin-top:.5rem}\
-.frm-btn{background:var(--ui-brand,#1450a0);color:var(--ui-on-brand,#fff);border:0;border-radius:var(--ui-radius-md,.375rem);padding:.5rem 1rem;cursor:pointer;font:inherit}\
-.frm-btn-ghost{background:var(--ui-card,#fff);color:var(--ui-brand,#1450a0);border:1px solid var(--ui-brand,#1450a0);margin-left:.5rem}\
-.frm-btn:disabled{opacity:.55;cursor:not-allowed}\
-.frm-btn[aria-disabled=\"true\"]{opacity:.55;cursor:not-allowed}\
-.frm-root :focus-visible{outline:3px solid var(--ui-brand,#1450a0);outline-offset:2px}\
-.frm-error{color:var(--ui-red,#a11d21)}\
-.frm-load-error{border:1px solid var(--ui-line-strong,#e5b4b6);background:var(--ui-red-soft,#fdf1f1);border-radius:var(--ui-radius-md,.375rem);padding:.75rem;margin:1rem 0}\
-.frm-media{width:100%;height:auto;object-fit:contain}\
-.frm-note{color:var(--ui-muted,#4b5b6b);font-size:.875rem}\
-.frm-leave{border:1px solid var(--ui-line-strong,#9db0c3);border-radius:var(--ui-radius-md,.375rem);padding:.75rem;margin:1rem 0}\
-.frm-btn-danger{background:var(--ui-red,#a11d21);color:var(--ui-on-brand,#fff);margin-left:.5rem}\
-@media (prefers-reduced-motion:reduce){.frm-root,.frm-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Attempt {
-    pub config: Config,
-    pub form_version: i64,
-    pub submission: Submission,
-    pub key: String,
-    pub edits: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum View {
-    Ready,
-    Sending,
-    Uncertain(FormError),
-    Failed(FormError),
-    Recorded(Receipt, bool),
-}
-
-pub fn view_for(
-    attempt: Option<&Attempt>,
-    result: Option<&Result<Option<Receipt>, FormError>>,
-    edits: u64,
-) -> View {
-    let Some(attempt) = attempt else {
-        return View::Ready;
-    };
-    match result {
-        None | Some(Ok(None)) => View::Sending,
-        Some(Ok(Some(receipt))) => View::Recorded(receipt.clone(), edits == attempt.edits),
-        Some(Err(error)) if error.retryable() => View::Uncertain(error.clone()),
-        Some(Err(error)) => View::Failed(error.clone()),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AttemptPlan {
-    Replay,
-    Mint,
-    Blocked,
-}
-
-pub fn attempt_plan(view: &View, same: bool) -> AttemptPlan {
-    match view {
-        View::Uncertain(_) if same => AttemptPlan::Replay,
-        View::Uncertain(_) => AttemptPlan::Blocked,
-        View::Recorded(_, _) if same => AttemptPlan::Replay,
-        View::Sending => AttemptPlan::Blocked,
-        _ => AttemptPlan::Mint,
-    }
-}
-
-pub fn version_altered(attempt: Option<&Attempt>, version_now: i64) -> bool {
-    attempt.is_some_and(|current| current.form_version != version_now)
-}
-
-pub fn uncertain_text(view: &View, altered: bool) -> Option<&'static str> {
-    match view {
-        View::Uncertain(_) if altered => Some(
-            "The result is uncertain. Retry sends the exact submitted request. This form has changed since that request was sent, so a new request cannot be sent yet. Retry the submitted request to get a definite result first; your newer details are still here.",
-        ),
-        View::Uncertain(_) => {
-            Some("The result is uncertain. Retry sends the exact submitted request.")
-        }
-        _ => None,
-    }
-}
-
-pub fn blocked_text(view: &View, altered: bool) -> &'static str {
-    match view {
-        View::Uncertain(_) if altered => {
-            "Retry the submitted request first. This form has changed since it was sent, and its result is still unconfirmed. Your newer details are still here."
-        }
-        _ => "Retry the submitted request first. Your newer details are still here.",
-    }
-}
-
-pub fn same_form(left: &Config, right: &Config) -> bool {
-    left.base_url == right.base_url
-        && left.holding_slug == right.holding_slug
-        && left.form_id == right.form_id
-}
-
-pub fn held_attempt(view: &View, attempt: Option<&Attempt>) -> Option<Attempt> {
-    match view {
-        View::Sending | View::Uncertain(_) => attempt.cloned(),
-        _ => None,
-    }
-}
-
-pub fn stash_held(list: &mut Vec<Attempt>, attempt: Attempt) {
-    list.retain(|other| !same_form(&other.config, &attempt.config));
-    list.push(attempt);
-}
-
-pub fn unstash_held(list: &mut Vec<Attempt>, config: &Config) -> Option<Attempt> {
-    let found = list.iter().position(|other| same_form(&other.config, config))?;
-    Some(list.remove(found))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Draft {
-    pub config: Config,
-    pub contact_name: String,
-    pub contact_detail: String,
-    pub brief: String,
-    pub consent: bool,
-    pub edits: u64,
-}
-
-pub fn held_draft(view: &View, draft: &Draft) -> Option<Draft> {
-    match view {
-        View::Sending | View::Uncertain(_) => None,
-        View::Recorded(_, true) => None,
-        _ if draft.edits > 0 => Some(draft.clone()),
-        _ => None,
-    }
-}
-
-pub fn held_draft_for(view: &View, draft: &Draft, held: Option<&Attempt>) -> Option<Draft> {
-    match held {
-        Some(attempt) if draft.edits > attempt.edits => Some(draft.clone()),
-        Some(_) => None,
-        None => held_draft(view, draft),
-    }
-}
-
-pub fn stash_draft(list: &mut Vec<Draft>, draft: Draft) {
-    list.retain(|other| !same_form(&other.config, &draft.config));
-    list.push(draft);
-}
-
-pub fn unstash_draft(list: &mut Vec<Draft>, config: &Config) -> Option<Draft> {
-    let found = list.iter().position(|other| same_form(&other.config, config))?;
-    Some(list.remove(found))
-}
-
-pub fn effective_view(
-    attempt: Option<&Attempt>,
-    result: Option<&Result<Option<Receipt>, FormError>>,
-    edits: u64,
-    held: Option<&FormError>,
-) -> View {
-    let view = view_for(attempt, result, edits);
-    let Some(error) = held else {
-        return view;
-    };
-    if attempt.is_none() {
-        return view;
-    }
-    match view {
-        View::Sending => View::Uncertain(error.clone()),
-        View::Failed(latest)
-            if matches!(
-                latest,
-                FormError::Gone(_) | FormError::NotReady(_) | FormError::PresentationInvalid(_)
-            ) =>
-        {
-            View::Uncertain(latest)
-        }
-        other => other,
-    }
-}
-
-pub fn fail_reload(error: &FormError) -> bool {
-    matches!(
-        error,
-        FormError::Conflict(_)
-            | FormError::Gone(_)
-            | FormError::NotReady(_)
-            | FormError::PresentationInvalid(_)
-    )
-}
-
-pub fn fail_hint(error: &FormError) -> Option<&'static str> {
-    match error {
-        FormError::RateLimited(_) => Some(
-            "Too many submissions. Wait a moment, then try again. Your details are still here.",
-        ),
-        FormError::Campaign(_) => Some(
-            "This link's campaign is no longer available. Your details are still here.",
-        ),
-        FormError::NoBranch(_) => Some(
-            "This form is not accepting requests right now. Your details are still here.",
-        ),
-        FormError::Gone(_) => Some(
-            "This form is no longer available. Your details are still here.",
-        ),
-        FormError::NotReady(_) => Some(
-            "This form is not ready to receive requests right now. Your details are still here.",
-        ),
-        FormError::PresentationInvalid(_) => Some(
-            "This form is unavailable right now. Your details are still here.",
-        ),
-        _ => None,
-    }
-}
-
-pub fn fail_campaign(error: &FormError) -> bool {
-    matches!(error, FormError::Campaign(_))
-}
-
-pub fn can_send_another(view: &View) -> bool {
-    matches!(view, View::Recorded(_, true))
-}
-
-pub fn intro_text(presentation: &Presentation) -> String {
-    presentation
-        .headline
-        .clone()
-        .or_else(|| presentation.summary.clone())
-        .unwrap_or_else(|| "Contact our team.".to_owned())
-}
-
-pub fn show_approved(presentation: &Presentation) -> bool {
-    presentation.approved_text || presentation.media.is_some()
-}
-
-fn approved_lines(presentation: &Presentation) -> (Option<String>, Option<String>) {
-    if presentation.approved_text {
-        (presentation.headline.clone(), presentation.summary.clone())
-    } else {
-        (None, None)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Invalid {
-    pub name: bool,
-    pub detail: bool,
-    pub brief: bool,
-    pub consent: bool,
-}
-
-pub fn invalid_fields(field: Option<Field>) -> Invalid {
-    match field {
-        Some(Field::Name) => Invalid {
-            name: true,
-            ..Default::default()
-        },
-        Some(Field::Detail) => Invalid {
-            detail: true,
-            ..Default::default()
-        },
-        Some(Field::Brief) => Invalid {
-            brief: true,
-            ..Default::default()
-        },
-        Some(Field::Consent) => Invalid {
-            consent: true,
-            ..Default::default()
-        },
-        _ => Invalid::default(),
-    }
-}
-
-pub fn error_focus(
-    local: Option<&(Option<Field>, FormError)>,
-    view: &View,
-) -> Option<(&'static str, String)> {
-    if let Some((field, error)) = local {
-        let target = match field {
-            Some(Field::Name) => "frm-name",
-            Some(Field::Detail) => "frm-detail",
-            Some(Field::Brief) => "frm-brief",
-            Some(Field::Consent) => "frm-consent",
-            _ => "frm-form-error",
-        };
-        return Some((target, format!("local:{field:?}:{}", error.message())));
-    }
-    match view {
-        View::Failed(error) => Some((
-            "frm-submit-error",
-            format!("failed:{}", error.message()),
-        )),
-        View::Uncertain(error) => Some((
-            "frm-submit-error",
-            format!("uncertain:{}", error.message()),
-        )),
-        View::Recorded(receipt, true) => Some((
-            "frm-thanks",
-            format!("recorded:{}:{}", receipt.id, receipt.status),
-        )),
-        _ => None,
-    }
-}
-
-pub fn media_url(base_url: &str, holding_slug: &str, media_id: &str) -> String {
-    format!(
-        "{}/api/public/holdings/{}/media-publications/{}/content",
-        base_url.trim_end_matches('/'),
-        escape(holding_slug),
-        escape(media_id)
-    )
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EntryView {
-    Guidance,
-    NotFound,
-}
-
-pub fn entry_view(host_key: Option<&str>) -> EntryView {
-    match host_key {
-        Some("forms") => EntryView::Guidance,
-        _ => EntryView::NotFound,
-    }
-}
-
-pub fn entry_text(view: EntryView) -> Option<(&'static str, &'static str)> {
-    match view {
-        EntryView::Guidance => Some((
-            "Forms",
-            "Use the published form link supplied by the company.",
-        )),
-        EntryView::NotFound => None,
-    }
-}
-
-fn loopback_http(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix("http://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = if let Some(bracket) = authority.strip_prefix('[') {
-        bracket.split(']').next().unwrap_or_default()
-    } else {
-        authority.split(':').next().unwrap_or_default()
-    };
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
-}
-
-fn authority_of(origin: &str) -> Option<&str> {
-    let authority = origin.strip_prefix("https://").or_else(|| {
-        origin
-            .strip_prefix("http://")
-            .filter(|_| loopback_http(origin))
-    })?;
-    let authority = authority.split('/').next()?;
-    (!authority.is_empty()).then_some(authority)
-}
-
-fn origin_supported(origin: &str) -> bool {
-    let Some(authority) = authority_of(origin) else {
-        return false;
-    };
-    if origin.contains(['?', '#', '@'])
-        || origin
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-        || authority.len() > 253
-        || authority.starts_with(['-', '.', ':', ']'])
-        || (!authority.starts_with('[') && authority.ends_with(['-', '.', ':', ']']))
-        || (authority.starts_with('[') && !authority.ends_with(']') && !authority.contains("]:"))
-    {
-        return false;
-    }
-    authority.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b':' | b'[' | b']')
-    })
-}
-
-pub fn route_config(
-    base_url: &str,
-    host_key: Option<&str>,
-    holding_slug: &str,
-    form_id: &str,
-    origin: Option<&str>,
-    utm_source: Option<&str>,
-    campaign_id: Option<&str>,
-) -> Option<Config> {
-    if entry_view(host_key) != EntryView::Guidance {
-        return None;
-    }
-    if !valid_slug(holding_slug) || !valid_id(form_id) {
-        return None;
-    }
-    if origin.is_some_and(|value| !origin_supported(value)) {
-        return None;
-    }
-    let mut config =
-        Config::new(base_url.to_owned(), holding_slug.to_owned(), form_id.to_owned())
-            .with_tracking(utm_source, campaign_id);
-    if let Some(origin) = origin {
-        config = config.with_origin(origin.to_owned());
-    }
-    Some(config)
-}
-
-fn decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'+' => {
-                out.push(b' ');
-                index += 1;
-            }
-            b'%' if index + 2 < bytes.len() => {
-                let hex = |byte: u8| -> Option<u8> {
-                    match byte {
-                        b'0'..=b'9' => Some(byte - b'0'),
-                        b'a'..=b'f' => Some(byte - b'a' + 10),
-                        b'A'..=b'F' => Some(byte - b'A' + 10),
-                        _ => None,
-                    }
-                };
-                match (hex(bytes[index + 1]), hex(bytes[index + 2])) {
-                    (Some(high), Some(low)) => {
-                        out.push((high << 4) | low);
-                        index += 3;
-                    }
-                    _ => {
-                        out.push(b'%');
-                        index += 1;
-                    }
-                }
-            }
-            byte => {
-                out.push(byte);
-                index += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn tracking_conflict(query: &str) -> bool {
-    let query = query
-        .trim_start_matches('?')
-        .split('#')
-        .next()
-        .unwrap_or_default();
-    for name in ["utm_source", "campaignId", "campaign_id"] {
-        let mut seen: Vec<String> = Vec::new();
-        for pair in query.split('&') {
-            let Some((key, raw)) = pair.split_once('=') else {
-                continue;
-            };
-            if decode(key) != name {
-                continue;
-            }
-            let (source, campaign) = tracking_from_query(&format!("{name}={raw}"));
-            let usable = if name == "utm_source" {
-                source
-            } else {
-                campaign
-            };
-            if let Some(value) = usable
-                && !seen.contains(&value)
-            {
-                seen.push(value);
-            }
-        }
-        if seen.len() > 1 {
-            return true;
-        }
-    }
-    false
-}
-
-pub fn route_config_from_query(
-    base_url: &str,
-    host_key: Option<&str>,
-    holding_slug: &str,
-    form_id: &str,
-    origin: Option<&str>,
-    query: Option<&str>,
-) -> Option<Config> {
-    if query.is_some_and(tracking_conflict) {
-        return None;
-    }
-    let (source, campaign) = query.map(tracking_from_query).unwrap_or_default();
-    route_config(
-        base_url,
-        host_key,
-        holding_slug,
-        form_id,
-        origin,
-        source.as_deref(),
-        campaign.as_deref(),
-    )
-}
-
-pub fn loaded_for<'a>(
-    config: &Config,
-    loaded: Option<&'a (Config, Result<Presentation, FormError>)>,
-) -> Option<&'a Result<Presentation, FormError>> {
-    match loaded {
-        Some((loaded_config, result)) if loaded_config == config => Some(result),
-        _ => None,
-    }
-}
-
-pub fn port_changed(current: &Arc<dyn FormPort>, next: &Arc<dyn FormPort>) -> bool {
-    !Arc::ptr_eq(current, next)
-}
-
-pub type LoadedFlight = (
-    u64,
-    Arc<dyn FormPort>,
-    Config,
-    Result<Presentation, FormError>,
-);
-
-pub fn loaded_for_port<'a>(
-    generation: u64,
-    port: &Arc<dyn FormPort>,
-    config: &Config,
-    loaded: Option<&'a LoadedFlight>,
-) -> Option<&'a Result<Presentation, FormError>> {
-    match loaded {
-        Some((flight_generation, flight_port, flight_config, result))
-            if *flight_generation == generation
-                && Arc::ptr_eq(flight_port, port)
-                && flight_config == config =>
-        {
-            Some(result)
-        }
-        _ => None,
-    }
-}
-
-pub type SubmitFlight = (
-    u64,
-    Arc<dyn FormPort>,
-    Option<Attempt>,
-    Result<Option<Receipt>, FormError>,
-);
-
-pub fn submit_for<'a>(
-    generation: u64,
-    port: &Arc<dyn FormPort>,
-    attempt: Option<&Attempt>,
-    tagged: Option<&'a SubmitFlight>,
-) -> Option<&'a Result<Option<Receipt>, FormError>> {
-    match tagged {
-        Some((flight_generation, flight_port, Some(flight_attempt), result))
-            if *flight_generation == generation
-                && Arc::ptr_eq(flight_port, port)
-                && attempt == Some(flight_attempt) =>
-        {
-            Some(result)
-        }
-        _ => None,
-    }
-}
-
-pub fn route_live(
-    live_config: &Config,
-    route_config: &Config,
-    live_port: &Arc<dyn FormPort>,
-    route_port: &Arc<dyn FormPort>,
-) -> bool {
-    live_config == route_config && Arc::ptr_eq(live_port, route_port)
-}
-
-fn not_found_element() -> Element {
-    rsx! {
-        div { class: "frm-root",
-            style { "{CSS}" }
-            main { class: "frm-card", aria_label: "Forms", role: "alert",
-                h1 { class: "frm-title", "Not found" }
-                p { class: "frm-muted", "This page is not available." }
-            }
-        }
-    }
-}
-
-#[allow(non_snake_case)]
-pub fn FormsEntry(host_key: Option<String>) -> Element {
-    match entry_text(entry_view(host_key.as_deref())) {
-        Some((title, message)) => rsx! {
-            div { class: "frm-root",
-                style { "{CSS}" }
-                main { class: "frm-card", aria_label: "Forms",
-                    h1 { class: "frm-title", "{title}" }
-                    p { class: "frm-muted", "{message}" }
-                }
-            }
-        },
-        None => not_found_element(),
-    }
-}
-
-pub fn mint_key() -> Option<String> {
-    let nonce = erpx_client::new_intent_nonce()?;
-    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let key = format!("pubform-{nonce}");
-    valid_command_key(&key).then_some(key)
-}
-
-pub fn leave_guard(edits: u64, view: &View) -> bool {
-    match view {
-        View::Recorded(_, true) => false,
-        View::Uncertain(_) | View::Sending => true,
-        _ => edits > 0,
-    }
-}
-
-pub fn guard_install_script() -> &'static str {
-    "if(!window.__erpxFormsLeaveGuard){window.__erpxFormsDirty=false;window.__erpxFormsSource=location.href;window.__erpxFormsLeaveGuard=function(e){if(window.__erpxFormsDirty){e.preventDefault();e.returnValue='';}};window.addEventListener('beforeunload',window.__erpxFormsLeaveGuard);window.__erpxFormsPopGuard=function(e){if(window.__erpxFormsDirty&&location.href!==window.__erpxFormsSource){e.stopImmediatePropagation();window.__erpxFormsLeaveDestination=location.href;history.pushState(history.state,'',window.__erpxFormsSource);}};window.addEventListener('popstate',window.__erpxFormsPopGuard,true);window.__erpxFormsClickGuard=function(e){if(!window.__erpxFormsDirty||e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||!(e.target instanceof Element))return;const a=e.target.closest('a');if(!a||a.target==='_blank'||a.hasAttribute('download')||(a.getAttribute('href')||'').startsWith('#')||a.href===location.href)return;e.preventDefault();e.stopPropagation();window.__erpxFormsLeaveDestination=a.href;};document.addEventListener('click',window.__erpxFormsClickGuard,true);window.__erpxFormsNavGuard=function(e){if(window.__erpxFormsDirty&&e.cancelable&&e.navigationType==='traverse'&&e.destination&&e.destination.url!==window.__erpxFormsSource){e.preventDefault();window.__erpxFormsLeaveDestination=e.destination.url;}};window.navigation?.addEventListener('navigate',window.__erpxFormsNavGuard);}"
-}
-
-pub fn guard_script(active: bool) -> &'static str {
-    if active {
-        "window.__erpxFormsDirty=true;window.__erpxFormsSource=location.href;"
-    } else {
-        "window.__erpxFormsDirty=false;"
-    }
-}
-
-pub fn guard_remove_script() -> &'static str {
-    "if(window.__erpxFormsLeaveGuard){window.removeEventListener('beforeunload',window.__erpxFormsLeaveGuard);window.removeEventListener('popstate',window.__erpxFormsPopGuard,true);document.removeEventListener('click',window.__erpxFormsClickGuard,true);window.navigation?.removeEventListener('navigate',window.__erpxFormsNavGuard);delete window.__erpxFormsLeaveGuard;delete window.__erpxFormsPopGuard;delete window.__erpxFormsClickGuard;delete window.__erpxFormsNavGuard;delete window.__erpxFormsDirty;delete window.__erpxFormsSource;delete window.__erpxFormsLeaveDestination;}"
-}
-
-pub fn guard_keep_script() -> &'static str {
-    "delete window.__erpxFormsLeaveDestination;"
-}
-
-pub fn guard_go_script(destination: &str) -> String {
-    format!(
-        "window.__erpxFormsDirty=false;delete window.__erpxFormsLeaveDestination;location.assign({destination:?});"
-    )
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Click {
-    pub prevented: bool,
-    pub button: i32,
-    pub modified: bool,
-    pub anchor: bool,
-    pub blank: bool,
-    pub download: bool,
-    pub hash: bool,
-    pub same: bool,
-}
-
-pub fn leave_click(dirty: bool, click: &Click) -> bool {
-    dirty
-        && !click.prevented
-        && click.button == 0
-        && !click.modified
-        && click.anchor
-        && !click.blank
-        && !click.download
-        && !click.hash
-        && !click.same
-}
-
-pub fn leave_pop(source: &str, now: &str) -> bool {
-    !source.is_empty() && now != source
-}
-
-pub fn leave_trav(cancelable: bool, traverse: bool, destination: &str, source: &str) -> bool {
-    cancelable && traverse && destination != source
-}
-
-pub fn leave_trap(current: usize, count: usize, reverse: bool) -> usize {
-    if count == 0 {
-        return 0;
-    }
-    if reverse {
-        if current == 0 || current >= count {
-            count - 1
-        } else {
-            current - 1
-        }
-    } else if current + 1 >= count {
-        0
-    } else {
-        current + 1
-    }
-}
-
-pub fn guard_focus_script(id: &str) -> String {
-    format!("document.getElementById({id:?})?.focus();")
-}
-
-pub fn guard_keep_focus_script(id: &str) -> String {
-    format!(
-        "(document.getElementById({id:?})||document.getElementById(\"frm-load-error\")||document.getElementById(\"frm-loading\"))?.focus();"
-    )
-}
-
-pub fn leave_text() -> &'static str {
-    "Your newer details have not been submitted. A request with an uncertain result keeps its original body and key while this form stays open."
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn poll_leave(mut destination: Signal<Option<String>>) {
-    let mut seen: Option<String> = None;
-    loop {
-        if let Ok(next) = document::eval("window.__erpxFormsLeaveDestination ?? null")
-            .join::<Option<String>>()
-            .await
-            && next != seen
-        {
-            seen = next.clone();
-            destination.set(next);
-        }
-        let _ = document::eval("await new Promise(r => setTimeout(r, 200))")
-            .join::<serde_json::Value>()
-            .await;
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn guard_js(script: &str) {
-    document::eval(script);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn guard_js(_script: &str) {}
-
-#[allow(non_snake_case)]
-pub fn PublicForm(port: Arc<dyn FormPort>, config: Config) -> Element {
-    let mut live_config = use_signal(|| config.clone());
-    let mut live_port = use_signal(|| port.clone());
-    let mut load_gen = use_signal(|| 0u64);
-    let mut submit_gen = use_signal(|| 0u64);
-    let loaded = use_resource(move || async move {
-        let p = live_port.read().clone();
-        let c = live_config.read().clone();
-        let generation = *load_gen.read();
-        let got = p.load(&c);
-        (generation, p, c, got)
-    });
-    let mut attempt = use_signal(|| None::<Attempt>);
-    let mut local_error = use_signal(|| None::<(Option<Field>, FormError)>);
-    let mut contact_name = use_signal(String::new);
-    let mut contact_detail = use_signal(String::new);
-    let mut brief = use_signal(String::new);
-    let mut consent = use_signal(|| false);
-    let mut edits = use_signal(|| 0u64);
-    let mut pending = use_signal(|| false);
-    let mut guard_sent = use_signal(|| None::<bool>);
-    let mut held = use_signal(Vec::<Attempt>::new);
-    let mut drafts = use_signal(Vec::<Draft>::new);
-    let mut held_error = use_signal(|| None::<FormError>);
-    let mut drop_campaign = use_signal(|| false);
-    let mut leave_dest = use_signal(|| None::<String>);
-    let leave_focus = use_signal(|| 0usize);
-    let last_focus = use_signal(|| "frm-name");
-    use_resource(move || {
-        let destination = leave_dest;
-        async move {
-            #[cfg(target_arch = "wasm32")]
-            poll_leave(destination).await;
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let _ = destination;
-                std::future::pending::<()>().await;
-            }
-        }
-    });
-    let submit = use_resource(move || {
-        let p = live_port.peek().clone();
-        async move {
-            let generation = *submit_gen.read();
-            let want = attempt.read().clone();
-            let hold = held_error.read().is_some() && !*pending.peek();
-            if hold {
-                return (generation, p, want, Ok(None));
-            }
-            match want {
-                Some(sent) => {
-                    let outcome = p
-                        .submit(&sent.config, sent.form_version, &sent.submission, &sent.key)
-                        .map(Some);
-                    (generation, p, Some(sent), outcome)
-                }
-                None => (generation, p, None, Ok(None)),
-            }
-        }
-    });
-    use_effect(move || {
-        let settled = matches!(
-            submit_for(
-                *submit_gen.read(),
-                &live_port.read(),
-                attempt.read().as_ref(),
-                (*submit.read()).as_ref(),
-            ),
-            Some(Ok(Some(_))) | Some(Err(_))
-        );
-        if settled && *pending.read() {
-            pending.set(false);
-        }
-        if settled
-            && matches!(
-                effective_view(
-                    attempt.read().as_ref(),
-                    submit_for(
-                        *submit_gen.read(),
-                        &live_port.read(),
-                        attempt.read().as_ref(),
-                        (*submit.read()).as_ref(),
-                    ),
-                    *edits.read(),
-                    held_error.read().as_ref(),
-                ),
-                View::Recorded(_, true)
-            )
-            && leave_dest.read().is_some()
-        {
-            leave_dest.set(None);
-            guard_js(guard_keep_script());
-        }
-    });
-    let mut focus_seen = use_signal(|| None::<String>);
-    use_effect(move || {
-        let view_now = effective_view(
-            attempt.read().as_ref(),
-            submit_for(
-                *submit_gen.read(),
-                &live_port.read(),
-                attempt.read().as_ref(),
-                (*submit.read()).as_ref(),
-            ),
-            *edits.read(),
-            held_error.read().as_ref(),
-        );
-        let target = error_focus(local_error.read().as_ref(), &view_now);
-        let seen = focus_seen.read().clone();
-        match target {
-            Some((id, signature)) if seen.as_deref() != Some(signature.as_str()) => {
-                focus_seen.set(Some(signature));
-                guard_js(&guard_focus_script(id));
-            }
-            None if seen.is_some() => focus_seen.set(None),
-            _ => {}
-        }
-    });
-    use_effect(move || {
-        let active = leave_guard(
-            *edits.read(),
-            &effective_view(
-                attempt.read().as_ref(),
-                submit_for(
-                    *submit_gen.read(),
-                    &live_port.read(),
-                    attempt.read().as_ref(),
-                    (*submit.read()).as_ref(),
-                ),
-                *edits.read(),
-                held_error.read().as_ref(),
-            ),
-        );
-        if *guard_sent.read() != Some(active) {
-            if guard_sent.read().is_none() {
-                guard_js(guard_install_script());
-            }
-            guard_js(guard_script(active));
-            guard_sent.set(Some(active));
-        }
-    });
-    use_drop(|| guard_js(guard_remove_script()));
-    let config_changed = *live_config.read() != config;
-    if config_changed {
-        let now_view = effective_view(
-            attempt.read().as_ref(),
-            submit_for(
-                *submit_gen.read(),
-                &live_port.read(),
-                attempt.read().as_ref(),
-                (*submit.read()).as_ref(),
-            ),
-            *edits.read(),
-            held_error.read().as_ref(),
-        );
-        let hold = held_attempt(&now_view, attempt.read().as_ref());
-        if let Some(hold) = &hold {
-            let mut list = held.read().clone();
-            stash_held(&mut list, hold.clone());
-            held.set(list);
-        }
-        if let Some(draft) = held_draft_for(
-            &now_view,
-            &Draft {
-                config: live_config.read().clone(),
-                contact_name: contact_name.read().clone(),
-                contact_detail: contact_detail.read().clone(),
-                brief: brief.read().clone(),
-                consent: *consent.read(),
-                edits: *edits.read(),
-            },
-            hold.as_ref(),
-        ) {
-            let mut list = drafts.read().clone();
-            stash_draft(&mut list, draft);
-            drafts.set(list);
-        }
-        live_config.set(config.clone());
-        attempt.set(None);
-        local_error.set(None);
-        contact_name.set(String::new());
-        contact_detail.set(String::new());
-        brief.set(String::new());
-        consent.set(false);
-        edits.set(0);
-        pending.set(false);
-        held_error.set(None);
-        drop_campaign.set(false);
-        leave_dest.set(None);
-        let back = {
-            let mut list = held.read().clone();
-            let found = unstash_held(&mut list, &config);
-            held.set(list);
-            found
-        };
-        if let Some(back) = back {
-            contact_name.set(back.submission.contact_name.clone());
-            contact_detail.set(back.submission.contact_detail.clone());
-            brief.set(back.submission.brief.clone());
-            consent.set(back.submission.consent);
-            edits.set(back.edits);
-            attempt.set(Some(back));
-            held_error.set(Some(FormError::Unavailable(
-                "You returned to this form before its result was confirmed.".into(),
-            )));
-        }
-        let draft = {
-            let mut list = drafts.read().clone();
-            let found = unstash_draft(&mut list, &config);
-            drafts.set(list);
-            found
-        };
-        if let Some(draft) = draft {
-            contact_name.set(draft.contact_name);
-            contact_detail.set(draft.contact_detail);
-            brief.set(draft.brief);
-            consent.set(draft.consent);
-            edits.set(draft.edits);
-        }
-        let n = *load_gen.read() + 1;
-        load_gen.set(n);
-        let n = *submit_gen.read() + 1;
-        submit_gen.set(n);
-        let mut r = loaded;
-        r.restart();
-        let mut s = submit;
-        s.restart();
-        s.clear();
-    }
-    let current_port = live_port.peek().clone();
-    if port_changed(&current_port, &port) {
-        live_port.set(port.clone());
-        let now_view = effective_view(
-            attempt.read().as_ref(),
-            submit_for(
-                *submit_gen.read(),
-                &current_port,
-                attempt.read().as_ref(),
-                (*submit.read()).as_ref(),
-            ),
-            *edits.read(),
-            held_error.read().as_ref(),
-        );
-        let hold = held_attempt(&now_view, attempt.read().as_ref());
-        if let Some(saved) = &hold {
-            let mut list = held.read().clone();
-            stash_held(&mut list, saved.clone());
-            held.set(list);
-        }
-        attempt.set(None);
-        local_error.set(None);
-        pending.set(false);
-        held_error.set(None);
-        drop_campaign.set(false);
-        leave_dest.set(None);
-        if hold.is_some() {
-            let back = {
-                let mut list = held.read().clone();
-                let found = unstash_held(&mut list, &config);
-                held.set(list);
-                found
-            };
-            if let Some(back) = back {
-                attempt.set(Some(back));
-                held_error.set(Some(FormError::Unavailable(
-                    "The connection changed before this request's result was confirmed.".into(),
-                )));
-            }
-        }
-        let n = *load_gen.read() + 1;
-        load_gen.set(n);
-        let n = *submit_gen.read() + 1;
-        submit_gen.set(n);
-        let mut r = loaded;
-        r.restart();
-        let mut s = submit;
-        s.restart();
-        s.clear();
-    }
-    let reload = Callback::new(move |_: ()| {
-        let now_view = effective_view(
-            attempt.read().as_ref(),
-            submit_for(
-                *submit_gen.read(),
-                &live_port.read(),
-                attempt.read().as_ref(),
-                (*submit.read()).as_ref(),
-            ),
-            *edits.read(),
-            held_error.read().as_ref(),
-        );
-        let hold = held_attempt(&now_view, attempt.read().as_ref());
-        attempt.set(None);
-        held_error.set(None);
-        local_error.set(None);
-        pending.set(false);
-        leave_dest.set(None);
-        if let Some(back) = hold {
-            attempt.set(Some(back));
-            held_error.set(Some(FormError::Unavailable(
-                "You returned to this form before its result was confirmed.".into(),
-            )));
-        }
-        let n = *load_gen.read() + 1;
-        load_gen.set(n);
-        let mut r = loaded;
-        r.restart();
-    });
-    let on_keep = Callback::new(move |_: ()| {
-        leave_dest.set(None);
-        guard_js(guard_keep_script());
-        guard_js(&guard_keep_focus_script(*last_focus.read()));
-    });
-    let on_leave = Callback::new(move |_: ()| {
-        let destination = leave_dest.read().clone().unwrap_or_default();
-        leave_dest.set(None);
-        guard_js(&guard_go_script(&destination));
-    });
-    let got = loaded.read();
-    let got = loaded_for_port(*load_gen.read(), &port, &config, (*got).as_ref());
-    match got {
-        None => {
-            let dest = leave_dest.read().clone();
-            rsx! {
-                div { class: "frm-root",
-                    style { "{CSS}" }
-                    main { class: "frm-card", aria_label: "Public form",
-                        p { class: "frm-muted", id: "frm-loading", tabindex: "-1", role: "status", "Loading form…" }
-                        {leave_dialog(dest, on_keep, on_leave, leave_focus)}
-                    }
-                }
-            }
-        }
-        Some(Err(error)) => {
-            let text = error.message().to_owned();
-            let can_retry = error.load_retryable();
-            let dest = leave_dest.read().clone();
-            rsx! {
-                div { class: "frm-root",
-                    style { "{CSS}" }
-                    main { class: "frm-card", aria_label: "Public form",
-                        div { class: "frm-load-error", id: "frm-load-error", tabindex: "-1", role: "alert",
-                            p { class: "frm-error", "{text}" }
-                            if can_retry {
-                                button {
-                                    class: "frm-btn frm-btn-ghost",
-                                    type: "button",
-                                    onclick: move |_| reload.call(()),
-                                    "Try again"
-                                }
-                            }
-                        }
-                        {leave_dialog(dest, on_keep, on_leave, leave_focus)}
-                    }
-                }
-            }
-        }
-        Some(Ok(presentation)) => {
-            let presentation = presentation.clone();
-            let got_submit = submit.read();
-            let attempt_now = attempt.read().clone();
-            let edits_now = *edits.read();
-            let view_now = effective_view(
-                attempt_now.as_ref(),
-                submit_for(
-                    *submit_gen.read(),
-                    &live_port.read(),
-                    attempt_now.as_ref(),
-                    (*got_submit).as_ref(),
-                ),
-                edits_now,
-                held_error.read().as_ref(),
-            );
-            let retry_config = config.clone();
-            let retry_port = port.clone();
-            let retry_attempt = Callback::new(move |_: ()| {
-                if *pending.read()
-                    || !route_live(
-                        &live_config.read(),
-                        &retry_config,
-                        &live_port.read(),
-                        &retry_port,
-                    )
-                {
-                    return;
-                }
-                if attempt.read().is_some() {
-                    let current = {
-                        let got = submit.read();
-                        effective_view(
-                            attempt.read().as_ref(),
-                            submit_for(
-                                *submit_gen.read(),
-                                &live_port.read(),
-                                attempt.read().as_ref(),
-                                (*got).as_ref(),
-                            ),
-                            *edits.read(),
-                            held_error.read().as_ref(),
-                        )
-                    };
-                    if let View::Uncertain(error) = current {
-                        held_error.set(Some(error));
-                    }
-                    pending.set(true);
-                    let n = *submit_gen.read() + 1;
-                    submit_gen.set(n);
-                    let mut s = submit;
-                    s.restart();
-                    s.clear();
-                }
-            });
-            let form_config = config.clone();
-            let version_now = presentation.version;
-            let submit_port = port.clone();
-            let on_submit = Callback::new(move |_: ()| {
-                if *pending.read()
-                    || !route_live(
-                        &live_config.read(),
-                        &form_config,
-                        &live_port.read(),
-                        &submit_port,
-                    )
-                {
-                    return;
-                }
-                let live_view = {
-                    let got = submit.read();
-                    effective_view(
-                        attempt.read().as_ref(),
-                        submit_for(
-                            *submit_gen.read(),
-                            &live_port.read(),
-                            attempt.read().as_ref(),
-                            (*got).as_ref(),
-                        ),
-                        *edits.read(),
-                        held_error.read().as_ref(),
-                    )
-                };
-                if matches!(live_view, View::Sending) {
-                    return;
-                }
-                pending.set(true);
-                let draft = Submission {
-                    contact_name: contact_name.read().clone(),
-                    contact_detail: contact_detail.read().clone(),
-                    brief: brief.read().clone(),
-                    consent: *consent.read(),
-                    source: form_config
-                        .source
-                        .as_deref()
-                        .and_then(usable_source)
-                        .unwrap_or_else(|| "Direct web form".to_owned()),
-                    campaign_id: if *drop_campaign.read() {
-                        None
-                    } else {
-                        form_config
-                            .campaign_id
-                            .as_deref()
-                            .and_then(usable_campaign)
-                    },
-                };
-                let normalized = match draft.normalized() {
-                    Ok(value) => value,
-                    Err(error) => {
-                        pending.set(false);
-                        local_error.set(Some((draft.invalid_field(), error)));
-                        return;
-                    }
-                };
-                let same = attempt.read().clone().is_some_and(|current| {
-                    current.submission == normalized
-                        && current.config.holding_slug == form_config.holding_slug
-                        && current.config.form_id == form_config.form_id
-                        && current.form_version == version_now
-                });
-                match attempt_plan(&live_view, same) {
-                    AttemptPlan::Replay => {
-                        local_error.set(None);
-                        match &live_view {
-                            View::Uncertain(error) => held_error.set(Some(error.clone())),
-                            _ => held_error.set(None),
-                        }
-                        let n = *submit_gen.read() + 1;
-                        submit_gen.set(n);
-                        let mut s = submit;
-                        s.restart();
-                        s.clear();
-                        return;
-                    }
-                    AttemptPlan::Blocked => {
-                        pending.set(false);
-                        local_error.set(Some((
-                            None,
-                            FormError::Invalid(
-                                blocked_text(
-                                    &live_view,
-                                    version_altered(attempt.read().as_ref(), version_now),
-                                )
-                                .to_owned(),
-                            ),
-                        )));
-                        return;
-                    }
-                    AttemptPlan::Mint => {}
-                }
-                match mint_key() {
-                    Some(key) => {
-                        local_error.set(None);
-                        held_error.set(None);
-                        attempt.set(Some(Attempt {
-                            config: form_config.clone(),
-                            form_version: version_now,
-                            submission: normalized,
-                            key,
-                            edits: *edits.read(),
-                        }));
-                        let n = *submit_gen.read() + 1;
-                        submit_gen.set(n);
-                        let mut s = submit;
-                        s.restart();
-                        s.clear();
-                    }
-                    None => {
-                        pending.set(false);
-                        local_error.set(Some((None, unavailable_key())));
-                    }
-                }
-            });
-            let campaign_config = config.clone();
-            let campaign_port = port.clone();
-            let on_campaign_retry = Callback::new(move |_: ()| {
-                if *pending.read()
-                    || !route_live(
-                        &live_config.read(),
-                        &campaign_config,
-                        &live_port.read(),
-                        &campaign_port,
-                    )
-                {
-                    return;
-                }
-                drop_campaign.set(true);
-                on_submit.call(());
-            });
-            let again_config = config.clone();
-            let again_port = port.clone();
-            let on_again = Callback::new(move |_: ()| {
-                if *pending.read()
-                    || !route_live(
-                        &live_config.read(),
-                        &again_config,
-                        &live_port.read(),
-                        &again_port,
-                    )
-                {
-                    return;
-                }
-                let live_view = {
-                    let got = submit.read();
-                    effective_view(
-                        attempt.read().as_ref(),
-                        submit_for(
-                            *submit_gen.read(),
-                            &live_port.read(),
-                            attempt.read().as_ref(),
-                            (*got).as_ref(),
-                        ),
-                        *edits.read(),
-                        held_error.read().as_ref(),
-                    )
-                };
-                if !can_send_another(&live_view) {
-                    return;
-                }
-                attempt.set(None);
-                local_error.set(None);
-                contact_name.set(String::new());
-                contact_detail.set(String::new());
-                brief.set(String::new());
-                consent.set(false);
-                edits.set(0);
-                held_error.set(None);
-                drop_campaign.set(false);
-                leave_dest.set(None);
-                let n = *load_gen.read() + 1;
-                load_gen.set(n);
-                let n = *submit_gen.read() + 1;
-                submit_gen.set(n);
-                let mut r = loaded;
-                r.restart();
-                let mut s = submit;
-                s.restart();
-                s.clear();
-            });
-            form_element(
-                &presentation,
-                &config,
-                &view_now,
-                local_error.read().as_ref(),
-                version_altered(attempt_now.as_ref(), version_now),
-                contact_name.read().clone(),
-                contact_detail.read().clone(),
-                brief.read().clone(),
-                *consent.read(),
-                on_submit,
-                retry_attempt,
-                reload,
-                on_campaign_retry,
-                on_again,
-                contact_name,
-                contact_detail,
-                brief,
-                consent,
-                edits,
-                local_error,
-                leave_dest.read().clone(),
-                on_keep,
-                on_leave,
-                leave_focus,
-                last_focus,
-            )
-        }
-    }
-}
-
-pub struct PublicFormRouteProps {
-    pub host_key: Option<String>,
-    pub base_url: String,
-    pub holding_slug: String,
-    pub form_id: String,
-    pub origin: Option<String>,
-    pub utm_source: Option<String>,
-    pub campaign_id: Option<String>,
-}
-
-#[allow(non_snake_case)]
-pub fn PublicFormRoute<T: Transport + Send + Sync + 'static>(
-    transport: T,
-    props: PublicFormRouteProps,
-) -> Element {
-    let PublicFormRouteProps {
-        host_key,
-        base_url,
-        holding_slug,
-        form_id,
-        origin,
-        utm_source,
-        campaign_id,
-    } = props;
-    let mut memo = use_signal(|| None::<Arc<dyn FormPort>>);
-    match route_config(
-        &base_url,
-        host_key.as_deref(),
-        &holding_slug,
-        &form_id,
-        origin.as_deref(),
-        utm_source.as_deref(),
-        campaign_id.as_deref(),
-    ) {
-        Some(config) => {
-            if memo.peek().is_none() {
-                let made: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
-                memo.set(Some(made));
-            }
-            let port = memo.peek().clone().unwrap();
-            PublicForm(port, config)
-        }
-        None => not_found_element(),
-    }
-}
-
-#[allow(non_snake_case)]
-pub fn PublicFormRouteFromQuery<T: Transport + Send + Sync + 'static>(
-    transport: T,
-    host_key: Option<String>,
-    base_url: String,
-    holding_slug: String,
-    form_id: String,
-    origin: Option<String>,
-    query: Option<String>,
-) -> Element {
-    let mut memo = use_signal(|| None::<Arc<dyn FormPort>>);
-    match route_config_from_query(
-        &base_url,
-        host_key.as_deref(),
-        &holding_slug,
-        &form_id,
-        origin.as_deref(),
-        query.as_deref(),
-    ) {
-        Some(config) => {
-            if memo.peek().is_none() {
-                let made: Arc<dyn FormPort> = Arc::new(HttpFormPort::new(transport));
-                memo.set(Some(made));
-            }
-            let port = memo.peek().clone().unwrap();
-            PublicForm(port, config)
-        }
-        None => not_found_element(),
-    }
-}
-
-fn clear_stale(mut local: Signal<Option<(Option<Field>, FormError)>>) {
-    let stale = local
-        .read()
-        .as_ref()
-        .is_some_and(|(field, _)| field.is_some());
-    if stale {
-        local.set(None);
-    }
-}
-
-fn unavailable_key() -> FormError {
-    FormError::Unavailable(
-        "Secure request key is unavailable. Reload the page, then try again.".into(),
-    )
-}
-
-fn leave_dialog(
-    dest: Option<String>,
-    on_keep: Callback<()>,
-    on_leave: Callback<()>,
-    mut leave_focus_sig: Signal<usize>,
-) -> Element {
-    if dest.is_none() {
-        return rsx! {
-            span {}
-        };
-    }
-    let keep_escape = on_keep;
-    rsx! {
-        div { class: "frm-leave", id: "frm-leave", role: "dialog", aria_modal: "true", aria_label: "Leave this request?",
-            onkeydown: move |event| {
-                if event.key() == Key::Named(NamedKey::Escape) {
-                    keep_escape.call(());
-                } else if event.key() == Key::Named(NamedKey::Tab) {
-                    event.prevent_default();
-                    let targets = ["frm-leave-keep", "frm-leave-leave"];
-                    let next = leave_trap(
-                        *leave_focus_sig.read(),
-                        targets.len(),
-                        event.modifiers().contains(Modifiers::SHIFT),
-                    );
-                    leave_focus_sig.set(next);
-                    if let Some(id) = targets.get(next) {
-                        guard_js(&guard_focus_script(id));
-                    }
-                }
-            },
-            h2 { "Leave this request?" }
-            p { class: "frm-muted", "{leave_text()}" }
-            div {
-                button {
-                    class: "frm-btn",
-                    id: "frm-leave-keep",
-                    type: "button",
-                    autofocus: true,
-                    onfocus: move |_| leave_focus_sig.set(0),
-                    onclick: move |_| on_keep.call(()),
-                    "Keep editing"
-                }
-                button {
-                    class: "frm-btn frm-btn-danger",
-                    id: "frm-leave-leave",
-                    type: "button",
-                    onfocus: move |_| leave_focus_sig.set(1),
-                    onclick: move |_| on_leave.call(()),
-                    "Leave this form"
-                }
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn form_element(
-    presentation: &Presentation,
-    config: &Config,
-    view: &View,
-    local: Option<&(Option<Field>, FormError)>,
-    altered: bool,
-    name_now: String,
-    detail_now: String,
-    brief_now: String,
-    consent_now: bool,
-    on_submit: Callback<()>,
-    on_retry: Callback<()>,
-    on_reload: Callback<()>,
-    on_campaign_retry: Callback<()>,
-    on_again: Callback<()>,
-    mut name_sig: Signal<String>,
-    mut detail_sig: Signal<String>,
-    mut brief_sig: Signal<String>,
-    mut consent_sig: Signal<bool>,
-    mut edits_sig: Signal<u64>,
-    local_sig: Signal<Option<(Option<Field>, FormError)>>,
-    leave_dest: Option<String>,
-    on_keep: Callback<()>,
-    on_leave: Callback<()>,
-    leave_focus_sig: Signal<usize>,
-    mut last_focus_sig: Signal<&'static str>,
-) -> Element {
-    if let View::Recorded(receipt, true) = view {
-        return rsx! {
-            div { class: "frm-root",
-                style { "{CSS}" }
-                main { class: "frm-card", aria_label: "Public form", role: "status",
-                    h2 { id: "frm-thanks", tabindex: "-1", "Thank you" }
-                    p { class: "frm-muted", "Your message is awaiting review." }
-                    p { class: "frm-note", "Reference {receipt.id} ({receipt.status})." }
-                    button {
-                        class: "frm-btn",
-                        r#type: "button",
-                        onclick: move |_| on_again.call(()),
-                        "Send another request"
-                    }
-                }
-            }
-        };
-    }
-    let submitting = matches!(view, View::Sending);
-    let note = uncertain_text(view, altered);
-    let intro = intro_text(presentation);
-    let (approved_headline, approved_summary) = approved_lines(presentation);
-    let summary = if presentation.approved_text {
-        None
-    } else {
-        presentation
-            .headline
-            .as_ref()
-            .and_then(|_| presentation.summary.clone())
-    };
-    let media_src = presentation
-        .media
-        .as_ref()
-        .map(|media| media_url(&config.base_url, &config.holding_slug, &media.id));
-    let media_alt = presentation
-        .media
-        .as_ref()
-        .map(|media| media.alt_text.clone());
-    let button_label = if submitting {
-        "Submitting…"
-    } else {
-        "Send request"
-    };
-    let bad = local
-        .map(|(field, _)| invalid_fields(*field))
-        .unwrap_or_default();
-    let name_by = if bad.name { "frm-form-error" } else { "" };
-    let detail_by = if bad.detail { "frm-form-error" } else { "" };
-    let brief_by = if bad.brief { "frm-form-error" } else { "" };
-    let consent_by = if bad.consent { "frm-form-error" } else { "" };
-    rsx! {
-        div { class: "frm-root",
-            style { "{CSS}" }
-            main { class: "frm-card", aria_label: "Public form",
-                h1 { class: "frm-title", "{presentation.name}" }
-                if !presentation.approved_text {
-                    p { class: "frm-muted", "{intro}" }
-                }
-                if let Some(text) = summary {
-                    p { class: "frm-muted", "{text}" }
-                }
-                if show_approved(presentation) {
-                    section { aria_label: "Approved form content",
-                        if let Some(text) = approved_headline {
-                            h2 { "{text}" }
-                        }
-                        if let Some(text) = approved_summary {
-                            p { "{text}" }
-                        }
-                        if let (Some(src), Some(alt)) = (media_src, media_alt) {
-                            img {
-                                class: "frm-media",
-                                src: "{src}",
-                                alt: "{alt}",
-                                width: "640",
-                                height: "400",
-                            }
-                        }
-                    }
-                }
-                form {
-                    onsubmit: move |event| {
-                        event.prevent_default();
-                        on_submit.call(());
-                    },
-                    label { class: "frm-label", r#for: "frm-name", "Name" }
-                    input {
-                        id: "frm-name",
-                        name: "name",
-                        class: "frm-input",
-                        r#type: "text",
-                        autocomplete: "name",
-                        minlength: "2",
-                        maxlength: "160",
-                        aria_invalid: bad.name,
-                        aria_describedby: "{name_by}",
-                        value: "{name_now}",
-                        onfocus: move |_| last_focus_sig.set("frm-name"),
-                        oninput: move |event| {
-                            clear_stale(local_sig);
-                            name_sig.set(event.value());
-                            let n = *edits_sig.read();
-                            edits_sig.set(n + 1);
-                        },
-                    }
-                    label { class: "frm-label", r#for: "frm-detail", "How can we contact you?" }
-                    textarea {
-                        id: "frm-detail",
-                        name: "detail",
-                        class: "frm-input",
-                        rows: "3",
-                        minlength: "3",
-                        maxlength: "2000",
-                        aria_invalid: bad.detail,
-                        aria_describedby: "{detail_by}",
-                        value: "{detail_now}",
-                        onfocus: move |_| last_focus_sig.set("frm-detail"),
-                        oninput: move |event| {
-                            clear_stale(local_sig);
-                            detail_sig.set(event.value());
-                            let n = *edits_sig.read();
-                            edits_sig.set(n + 1);
-                        },
-                    }
-                    label { class: "frm-label", r#for: "frm-brief", "How can we help?" }
-                    textarea {
-                        id: "frm-brief",
-                        name: "brief",
-                        class: "frm-input",
-                        rows: "3",
-                        minlength: "3",
-                        maxlength: "3000",
-                        aria_invalid: bad.brief,
-                        aria_describedby: "{brief_by}",
-                        value: "{brief_now}",
-                        onfocus: move |_| last_focus_sig.set("frm-brief"),
-                        oninput: move |event| {
-                            clear_stale(local_sig);
-                            brief_sig.set(event.value());
-                            let n = *edits_sig.read();
-                            edits_sig.set(n + 1);
-                        },
-                    }
-                    label { class: "frm-note", r#for: "frm-consent",
-                        input {
-                            id: "frm-consent",
-                            name: "consent",
-                            r#type: "checkbox",
-                            checked: consent_now,
-                            aria_invalid: bad.consent,
-                            aria_describedby: "{consent_by}",
-                            onfocus: move |_| last_focus_sig.set("frm-consent"),
-                            onclick: move |_| {
-                                clear_stale(local_sig);
-                                let now = *consent_sig.read();
-                                consent_sig.set(!now);
-                                let n = *edits_sig.read();
-                                edits_sig.set(n + 1);
-                            },
-                        }
-                        span { "I agree to be contacted about this request." }
-                    }
-                    div {
-                        button {
-                            class: "frm-btn",
-                            type: "submit",
-                            aria_disabled: submitting,
-                            "{button_label}"
-                        }
-                        if matches!(view, View::Uncertain(_)) {
-                            button {
-                                class: "frm-btn frm-btn-ghost",
-                                type: "button",
-                                disabled: submitting,
-                                onclick: move |_| on_retry.call(()),
-                                "Retry submitted request"
-                            }
-                        }
-                    }
-                    match view {
-                        View::Uncertain(error) => rsx! {
-                            div { class: "frm-load-error", id: "frm-submit-error", tabindex: "-1", role: "alert",
-                                p { class: "frm-error", "{error.message()}" }
-                                if let Some(text) = note {
-                                    p { class: "frm-note", "{text}" }
-                                }
-                            }
-                        },
-                        View::Failed(error) => rsx! {
-                            div { class: "frm-load-error", id: "frm-submit-error", tabindex: "-1", role: "alert",
-                                p { class: "frm-error", "{error.message()}" }
-                                if let Some(hint) = fail_hint(error) {
-                                    p { class: "frm-note", "{hint}" }
-                                }
-                                if fail_campaign(error) {
-                                    button {
-                                        class: "frm-btn frm-btn-ghost",
-                                        type: "button",
-                                        disabled: submitting,
-                                        onclick: move |_| on_campaign_retry.call(()),
-                                        "Send without campaign"
-                                    }
-                                }
-                                if fail_reload(error) {
-                                    button {
-                                        class: "frm-btn frm-btn-ghost",
-                                        type: "button",
-                                        onclick: move |_| on_reload.call(()),
-                                        "Reload form"
-                                    }
-                                }
-                            }
-                        },
-                        View::Recorded(_, false) => rsx! {
-                            p { class: "frm-note", role: "status", "Your submitted request is awaiting review. Your newer details are still here." }
-                        },
-                        _ => rsx! { span {} },
-                    }
-                    if let Some((_, error)) = local {
-                        p { id: "frm-form-error", class: "frm-error", tabindex: "-1", role: "alert", "{error.message()}" }
-                    }
-                }
-                {leave_dialog(leave_dest, on_keep, on_leave, leave_focus_sig)}
-            }
-        }
-    }
-}
+pub use crate::entry::{EntryView, FormsEntry, entry_text, entry_view};
+pub use crate::guard::{
+    Click, guard_focus_script, guard_go_script, guard_install_script, guard_keep_focus_script,
+    guard_keep_script, guard_remove_script, guard_script, leave_click, leave_guard, leave_pop,
+    leave_text, leave_trap, leave_trav, mint_key,
+};
+pub use crate::presentation::{
+    Invalid, error_focus, intro_text, invalid_fields, media_url, show_approved,
+};
+pub use crate::public_form::{
+    LoadedFlight, PublicForm, SubmitFlight, loaded_for, loaded_for_port, port_changed, route_live,
+    submit_for,
+};
+pub use crate::public_form_route::{
+    PublicFormRoute, PublicFormRouteFromQuery, PublicFormRouteProps,
+};
+pub use crate::route::{route_config, route_config_from_query};
+
+#[cfg(test)]
+pub(crate) use crate::presentation::approved_lines;
+#[cfg(test)]
+pub(crate) use crate::public_form::{form_element, leave_dialog};
 
 #[cfg(test)]
 mod tests {
     use super::{
         AttemptPlan, Click, Draft, View, approved_lines, attempt_plan, blocked_text,
-        can_send_another,
-        effective_view,
-        error_focus, fail_campaign, fail_hint, fail_reload,
+        can_send_another, effective_view, error_focus, fail_campaign, fail_hint, fail_reload,
         guard_focus_script, guard_go_script, guard_install_script, guard_keep_focus_script,
-        guard_keep_script,
-        guard_remove_script, guard_script, held_attempt, held_draft, held_draft_for, intro_text,
-        leave_click,
-        leave_guard, leave_pop, leave_text, leave_trap, leave_trav, loaded_for, loaded_for_port,
-        port_changed,
-        route_config, route_config_from_query, route_live,
-        same_form, show_approved, stash_draft,
-        stash_held, submit_for, uncertain_text, unstash_draft, unstash_held, version_altered,
-        view_for,
+        guard_keep_script, guard_remove_script, guard_script, held_attempt, held_draft,
+        held_draft_for, intro_text, leave_click, leave_guard, leave_pop, leave_text, leave_trap,
+        leave_trav, loaded_for, loaded_for_port, port_changed, route_config,
+        route_config_from_query, route_live, same_form, show_approved, stash_draft, stash_held,
+        submit_for, uncertain_text, unstash_draft, unstash_held, version_altered, view_for,
     };
     use crate::port::{Config, Field, FormError, Media, Presentation, Receipt, Submission};
 
@@ -1805,11 +48,7 @@ mod tests {
         }
     }
 
-    fn presentation(
-        headline: Option<&str>,
-        summary: Option<&str>,
-        approved: bool,
-    ) -> Presentation {
+    fn presentation(headline: Option<&str>, summary: Option<&str>, approved: bool) -> Presentation {
         Presentation {
             id: "form-1".into(),
             name: "Contact".into(),
@@ -1868,7 +107,9 @@ mod tests {
             error_focus(None, &View::Failed(denied)).unwrap().1
         );
         assert_eq!(
-            error_focus(None, &View::Recorded(receipt(), true)).unwrap().0,
+            error_focus(None, &View::Recorded(receipt(), true))
+                .unwrap()
+                .0,
             "frm-thanks"
         );
         assert_eq!(error_focus(None, &View::Ready), None);
@@ -1901,18 +142,37 @@ mod tests {
             "Approved sum"
         );
         assert_eq!(
-            intro_text(&presentation(Some("Preview hi"), Some("Preview sum"), false)),
+            intro_text(&presentation(
+                Some("Preview hi"),
+                Some("Preview sum"),
+                false
+            )),
             "Preview hi"
         );
-        assert_eq!(intro_text(&presentation(None, None, false)), "Contact our team.");
-        assert!(show_approved(&presentation(None, Some("Approved sum"), true)));
-        assert!(!show_approved(&presentation(Some("Preview hi"), None, false)));
+        assert_eq!(
+            intro_text(&presentation(None, None, false)),
+            "Contact our team."
+        );
+        assert!(show_approved(&presentation(
+            None,
+            Some("Approved sum"),
+            true
+        )));
+        assert!(!show_approved(&presentation(
+            Some("Preview hi"),
+            None,
+            false
+        )));
     }
 
     #[test]
     fn approved_lines_carry_only_the_approved_pair() {
         assert_eq!(
-            approved_lines(&presentation(Some("Approved hi"), Some("Approved sum"), true)),
+            approved_lines(&presentation(
+                Some("Approved hi"),
+                Some("Approved sum"),
+                true
+            )),
             (
                 Some("Approved hi".to_owned()),
                 Some("Approved sum".to_owned())
@@ -1923,7 +183,11 @@ mod tests {
             (None, Some("Approved sum".to_owned()))
         );
         assert_eq!(
-            approved_lines(&presentation(Some("Preview hi"), Some("Preview sum"), false)),
+            approved_lines(&presentation(
+                Some("Preview hi"),
+                Some("Preview sum"),
+                false
+            )),
             (None, None)
         );
     }
@@ -1936,9 +200,18 @@ mod tests {
         assert!(!leave_guard(3, &View::Recorded(receipt(), true)));
         assert!(leave_guard(4, &View::Recorded(receipt(), false)));
         assert!(leave_guard(0, &View::Sending));
-        assert!(leave_guard(0, &View::Uncertain(FormError::Unavailable("Down.".into()))));
-        assert!(leave_guard(2, &View::Failed(FormError::Denied("No.".into()))));
-        assert!(!leave_guard(0, &View::Failed(FormError::Denied("No.".into()))));
+        assert!(leave_guard(
+            0,
+            &View::Uncertain(FormError::Unavailable("Down.".into()))
+        ));
+        assert!(leave_guard(
+            2,
+            &View::Failed(FormError::Denied("No.".into()))
+        ));
+        assert!(!leave_guard(
+            0,
+            &View::Failed(FormError::Denied("No.".into()))
+        ));
     }
 
     #[test]
@@ -1974,15 +247,30 @@ mod tests {
                 .with_origin("https://acme.example.test")
                 .with_tracking(Some("spring sale"), Some("camp-1"))
         );
-        let bare = route_config_from_query("", Some("forms"), "acme", "form-1", None, None).unwrap();
+        let bare =
+            route_config_from_query("", Some("forms"), "acme", "form-1", None, None).unwrap();
         assert_eq!(bare.source, None);
         assert_eq!(bare.campaign_id, None);
         assert_eq!(
-            route_config_from_query("", Some("portal"), "acme", "form-1", None, Some("campaignId=c1")),
+            route_config_from_query(
+                "",
+                Some("portal"),
+                "acme",
+                "form-1",
+                None,
+                Some("campaignId=c1")
+            ),
             None
         );
         assert_eq!(
-            route_config_from_query("", Some("forms"), "Acme", "form-1", None, Some("campaignId=c1")),
+            route_config_from_query(
+                "",
+                Some("forms"),
+                "Acme",
+                "form-1",
+                None,
+                Some("campaignId=c1")
+            ),
             None
         );
     }
@@ -2113,7 +401,10 @@ mod tests {
     #[test]
     fn held_attempt_keeps_only_unknown_outcomes() {
         let held = attempt(form_config(), "pubform-0123456789abcdef0123456789abcdef");
-        assert_eq!(held_attempt(&View::Sending, Some(&held)), Some(held.clone()));
+        assert_eq!(
+            held_attempt(&View::Sending, Some(&held)),
+            Some(held.clone())
+        );
         assert_eq!(
             held_attempt(
                 &View::Uncertain(FormError::Unavailable("Down.".into())),
@@ -2168,10 +459,7 @@ mod tests {
         assert_eq!(loaded_for(&other_config(), Some(&loaded)), None);
         let failed = (form_config(), Err(FormError::Denied("No.".into())));
         assert_eq!(loaded_for(&other_config(), Some(&failed)), None);
-        assert_eq!(
-            loaded_for(&form_config(), Some(&failed)),
-            Some(&failed.1)
-        );
+        assert_eq!(loaded_for(&form_config(), Some(&failed)), Some(&failed.1));
         let empty: Option<&(Config, Result<Presentation, FormError>)> = None;
         assert_eq!(loaded_for(&form_config(), empty), None);
     }
@@ -2308,7 +596,10 @@ mod tests {
             effective_view(Some(&held), None, held.edits, Some(&held_error)),
             View::Uncertain(held_error.clone())
         );
-        assert_eq!(effective_view(None, None, 0, Some(&held_error)), View::Ready);
+        assert_eq!(
+            effective_view(None, None, 0, Some(&held_error)),
+            View::Ready
+        );
         assert_eq!(
             effective_view(Some(&held), None, held.edits, None),
             View::Sending
@@ -2319,12 +610,7 @@ mod tests {
             View::Failed(denied)
         );
         assert_eq!(
-            effective_view(
-                Some(&held),
-                Some(&Ok(Some(receipt()))),
-                held.edits,
-                None
-            ),
+            effective_view(Some(&held), Some(&Ok(Some(receipt()))), held.edits, None),
             View::Recorded(receipt(), true)
         );
         assert_eq!(
@@ -2429,10 +715,7 @@ mod tests {
             attempt_plan(&View::Failed(FormError::Denied("No.".into())), true),
             AttemptPlan::Mint
         );
-        assert_eq!(
-            attempt_plan(&View::Sending, true),
-            AttemptPlan::Blocked
-        );
+        assert_eq!(attempt_plan(&View::Sending, true), AttemptPlan::Blocked);
     }
 
     #[test]
@@ -2522,22 +805,22 @@ mod tests {
         assert!(!gone.retryable());
         assert!(!gone.load_retryable());
         assert_eq!(attempt_plan(&View::Failed(gone), true), AttemptPlan::Mint);
-        let not_ready = FormError::NotReady(
-            "The approved form presentation is currently unavailable.".into(),
-        );
+        let not_ready =
+            FormError::NotReady("The approved form presentation is currently unavailable.".into());
         assert!(fail_reload(&not_ready));
         assert!(!fail_campaign(&not_ready));
         assert_eq!(
             fail_hint(&not_ready),
-            Some("This form is not ready to receive requests right now. Your details are still here.")
+            Some(
+                "This form is not ready to receive requests right now. Your details are still here."
+            )
         );
         assert!(!not_ready.retryable());
         assert_eq!(
             attempt_plan(&View::Failed(not_ready), true),
             AttemptPlan::Mint
         );
-        let broken =
-            FormError::PresentationInvalid("Review the saved form presentation.".into());
+        let broken = FormError::PresentationInvalid("Review the saved form presentation.".into());
         assert!(fail_reload(&broken));
         assert!(!fail_campaign(&broken));
         assert_eq!(
@@ -2546,10 +829,7 @@ mod tests {
         );
         assert!(!broken.retryable());
         assert!(broken.load_retryable());
-        assert_eq!(
-            attempt_plan(&View::Failed(broken), true),
-            AttemptPlan::Mint
-        );
+        assert_eq!(attempt_plan(&View::Failed(broken), true), AttemptPlan::Mint);
     }
 
     fn draft(config: Config, edits: u64) -> Draft {
@@ -2590,10 +870,7 @@ mod tests {
             ),
             None
         );
-        assert_eq!(
-            held_draft(&View::Recorded(receipt(), true), &kept),
-            None
-        );
+        assert_eq!(held_draft(&View::Recorded(receipt(), true), &kept), None);
         assert_eq!(
             held_draft(&View::Recorded(receipt(), false), &kept),
             Some(kept)
@@ -2611,11 +888,7 @@ mod tests {
             Some(newer.clone())
         );
         assert_eq!(
-            held_draft_for(
-                &uncertain,
-                &draft(form_config(), held.edits),
-                Some(&held)
-            ),
+            held_draft_for(&uncertain, &draft(form_config(), held.edits), Some(&held)),
             None
         );
         assert_eq!(
@@ -2690,13 +963,39 @@ mod tests {
 
     #[test]
     fn leave_pop_and_traverse_follow_the_captured_source() {
-        assert!(leave_pop("https://acme.example.test/forms/a/f1", "https://acme.example.test/"));
-        assert!(!leave_pop("https://acme.example.test/forms/a/f1", "https://acme.example.test/forms/a/f1"));
+        assert!(leave_pop(
+            "https://acme.example.test/forms/a/f1",
+            "https://acme.example.test/"
+        ));
+        assert!(!leave_pop(
+            "https://acme.example.test/forms/a/f1",
+            "https://acme.example.test/forms/a/f1"
+        ));
         assert!(!leave_pop("", "https://acme.example.test/"));
-        assert!(leave_trav(true, true, "https://acme.example.test/", "https://acme.example.test/forms/a/f1"));
-        assert!(!leave_trav(false, true, "https://acme.example.test/", "https://acme.example.test/forms/a/f1"));
-        assert!(!leave_trav(true, false, "https://acme.example.test/", "https://acme.example.test/forms/a/f1"));
-        assert!(!leave_trav(true, true, "https://acme.example.test/forms/a/f1", "https://acme.example.test/forms/a/f1"));
+        assert!(leave_trav(
+            true,
+            true,
+            "https://acme.example.test/",
+            "https://acme.example.test/forms/a/f1"
+        ));
+        assert!(!leave_trav(
+            false,
+            true,
+            "https://acme.example.test/",
+            "https://acme.example.test/forms/a/f1"
+        ));
+        assert!(!leave_trav(
+            true,
+            false,
+            "https://acme.example.test/",
+            "https://acme.example.test/forms/a/f1"
+        ));
+        assert!(!leave_trav(
+            true,
+            true,
+            "https://acme.example.test/forms/a/f1",
+            "https://acme.example.test/forms/a/f1"
+        ));
     }
 
     #[test]
@@ -2711,8 +1010,14 @@ mod tests {
         assert_eq!(leave_trap(0, 0, true), 0);
         assert_eq!(leave_trap(9, 2, false), 0);
         assert_eq!(leave_trap(9, 2, true), 1);
-        assert_eq!(guard_focus_script("frm-leave-keep"), "document.getElementById(\"frm-leave-keep\")?.focus();");
-        assert_eq!(guard_focus_script("frm-brief"), "document.getElementById(\"frm-brief\")?.focus();");
+        assert_eq!(
+            guard_focus_script("frm-leave-keep"),
+            "document.getElementById(\"frm-leave-keep\")?.focus();"
+        );
+        assert_eq!(
+            guard_focus_script("frm-brief"),
+            "document.getElementById(\"frm-brief\")?.focus();"
+        );
         assert_eq!(
             guard_keep_focus_script("frm-name"),
             "(document.getElementById(\"frm-name\")||document.getElementById(\"frm-load-error\")||document.getElementById(\"frm-loading\"))?.focus();"
@@ -2728,7 +1033,10 @@ mod tests {
         assert!(install.contains("__erpxFormsLeaveDestination"));
         assert!(install.contains("__erpxFormsSource"));
         assert!(install.contains("closest('a')"));
-        assert_eq!(guard_keep_script(), "delete window.__erpxFormsLeaveDestination;");
+        assert_eq!(
+            guard_keep_script(),
+            "delete window.__erpxFormsLeaveDestination;"
+        );
         assert_eq!(
             guard_go_script("https://acme.example.test/next"),
             "window.__erpxFormsDirty=false;delete window.__erpxFormsLeaveDestination;location.assign(\"https://acme.example.test/next\");"
@@ -2755,13 +1063,12 @@ mod tests {
     use dioxus::html::geometry::{ClientPoint, ElementPoint, PagePoint, ScreenPoint};
     use dioxus::html::input_data::{MouseButton, MouseButtonSet};
     use dioxus::html::{
-        AnimationData, BeforeInputData, CancelData, ClipboardData, CompositionData, DragData,
-        FileData, FocusData, FormData, FormValue, HasFileData, HasFormData, HasMouseData,
-        HtmlEventConverter, ImageData, InteractionElementOffset, InteractionLocation,
-        Code, HasKeyboardData, Key, KeyboardData, Location, MediaData, Modifiers,
-        ModifiersInteraction, MountedData, MouseData, NamedKey,
-        PlatformEventData, PointerData, PointerInteraction, ResizeData, ScrollData,
-        SelectionData, ToggleData, TouchData, TransitionData, VisibleData, WheelData,
+        AnimationData, BeforeInputData, CancelData, ClipboardData, Code, CompositionData, DragData,
+        FileData, FocusData, FormData, FormValue, HasFileData, HasFormData, HasKeyboardData,
+        HasMouseData, HtmlEventConverter, ImageData, InteractionElementOffset, InteractionLocation,
+        Key, KeyboardData, Location, MediaData, Modifiers, ModifiersInteraction, MountedData,
+        MouseData, NamedKey, PlatformEventData, PointerData, PointerInteraction, ResizeData,
+        ScrollData, SelectionData, ToggleData, TouchData, TransitionData, VisibleData, WheelData,
         set_event_converter,
     };
     use dioxus::prelude::*;
@@ -3035,13 +1342,20 @@ mod tests {
                 .lock()
                 .unwrap()
                 .pop_front()
-                .map(|(status, reply)| TransportResponse { status, body: reply })
+                .map(|(status, reply)| TransportResponse {
+                    status,
+                    body: reply,
+                })
                 .ok_or_else(|| "no scripted reply".to_owned())
         }
     }
 
     impl Transport for QRec {
-        fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
             self.next("GET", url, headers, "")
         }
 
@@ -3209,8 +1523,7 @@ mod tests {
                         let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
                         self.stack.pop();
                         if let Some(parent) = self.els[target].parent {
-                            let at = self
-                                .els[parent]
+                            let at = self.els[parent]
                                 .kids
                                 .iter()
                                 .position(|kid| *kid == target)
@@ -3224,8 +1537,7 @@ mod tests {
                         let anchor = self.stack[anchor_at];
                         let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
                         if let Some(parent) = self.els[anchor].parent {
-                            let at = self
-                                .els[parent]
+                            let at = self.els[parent]
                                 .kids
                                 .iter()
                                 .position(|kid| *kid == anchor)
@@ -3239,8 +1551,7 @@ mod tests {
                         let anchor = self.stack[anchor_at];
                         let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
                         if let Some(parent) = self.els[anchor].parent {
-                            let at = self
-                                .els[parent]
+                            let at = self.els[parent]
                                 .kids
                                 .iter()
                                 .position(|kid| *kid == anchor)
@@ -3255,7 +1566,9 @@ mod tests {
                             AttributeValue::Int(found) => Some(found.to_string()),
                             AttributeValue::Float(found) => Some(found.to_string()),
                             AttributeValue::Bool(found) => Some(found.to_string()),
-                            AttributeValue::None | AttributeValue::Any(_) | AttributeValue::Listener(_) => None,
+                            AttributeValue::None
+                            | AttributeValue::Any(_)
+                            | AttributeValue::Listener(_) => None,
                         };
                         self.els[node].attrs.retain(|(key, _)| *key != name);
                         if let Some(text) = text {
@@ -3325,9 +1638,7 @@ mod tests {
         fn button(&self, needle: &str) -> usize {
             self.live()
                 .into_iter()
-                .find(|idx| {
-                    self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle)
-                })
+                .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).contains(needle))
                 .expect("button not found")
         }
 
@@ -3485,7 +1796,9 @@ mod tests {
         }
 
         fn convert_form_data(&self, event: &PlatformEventData) -> FormData {
-            let data = event.downcast::<Text>().expect("test text events carry text");
+            let data = event
+                .downcast::<Text>()
+                .expect("test text events carry text");
             FormData::new(Text {
                 value: data.value.clone(),
             })
@@ -3651,10 +1964,7 @@ mod tests {
         fn start_dialog(hits: Arc<Mutex<Vec<String>>>, dest: Option<String>) -> Self {
             install_converter();
             let mut live = Self {
-                dom: VirtualDom::new_with_props(
-                    dialog_root,
-                    DialogProps { dest, hits },
-                ),
+                dom: VirtualDom::new_with_props(dialog_root, DialogProps { dest, hits }),
                 tree: Tree::new(),
                 texts: Vec::new(),
                 slot: None,
@@ -3803,10 +2113,7 @@ mod tests {
 
         fn send(&mut self, name: &str, data: Box<dyn Any>, idx: usize) {
             let id = self.tree.id_of(idx).expect("element id");
-            let event = Event::new(
-                Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>,
-                true,
-            );
+            let event = Event::new(Rc::new(PlatformEventData::new(data)) as Rc<dyn Any>, true);
             self.dom
                 .runtime()
                 .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
@@ -3840,11 +2147,7 @@ mod tests {
 
         fn key_on_button_shift(&mut self, needle: &str, key: Key, code: Code, shift: bool) {
             let idx = self.tree.button(needle);
-            self.send(
-                "keydown",
-                Box::new(KeyData { key, code, shift }),
-                idx,
-            );
+            self.send("keydown", Box::new(KeyData { key, code, shift }), idx);
         }
 
         fn dialog_attr(&self, name: &str) -> Option<String> {
@@ -3922,7 +2225,11 @@ mod tests {
         assert_eq!(sent[0].body.campaign_id, None);
         assert!(valid_command_key(&sent[0].key), "{}", sent[0].key);
         assert!(live.has("Thank you"), "{:?}", live.texts);
-        assert!(live.has("Your message is awaiting review."), "{:?}", live.texts);
+        assert!(
+            live.has("Your message is awaiting review."),
+            "{:?}",
+            live.texts
+        );
         assert!(live.has("lead-1"), "{:?}", live.texts);
     }
 
@@ -3942,11 +2249,7 @@ mod tests {
         live.submit();
         assert_eq!(fake.sent().len(), 1);
         assert!(live.has("Thank you"), "{:?}", live.texts);
-        assert!(
-            live.has("Send another request"),
-            "{:?}",
-            live.texts
-        );
+        assert!(live.has("Send another request"), "{:?}", live.texts);
         live.click_button("Send another request");
         assert_eq!(*fake.load_count.lock().unwrap(), 2);
         assert_eq!(live.attr("frm-name", "value").as_deref(), Some(""));
@@ -4000,7 +2303,10 @@ mod tests {
         assert!(!live.showing("Thank you"), "{:?}", live.texts);
         assert!(!live.showing("lead-1"), "{:?}", live.texts);
         assert!(live.has("Send request"), "{:?}", live.texts);
-        assert_eq!(live.attr("frm-name", "value").as_deref(), Some("  Ada Lovelace  "));
+        assert_eq!(
+            live.attr("frm-name", "value").as_deref(),
+            Some("  Ada Lovelace  ")
+        );
         assert_eq!(*second.load_count.lock().unwrap(), 1);
         assert_eq!(*first.load_count.lock().unwrap(), 1);
         assert!(second.sent().is_empty(), "{:?}", second.sent());
@@ -4091,7 +2397,9 @@ mod tests {
         live.submit();
         assert!(second.sent().is_empty(), "{:?}", second.sent());
         assert!(
-            live.has("This form has changed since it was sent, and its result is still unconfirmed."),
+            live.has(
+                "This form has changed since it was sent, and its result is still unconfirmed."
+            ),
             "{:?}",
             live.texts
         );
@@ -4120,7 +2428,10 @@ mod tests {
             live.attr("frm-consent", "aria-invalid").as_deref(),
             Some("true")
         );
-        assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("false"));
+        assert_eq!(
+            live.attr("frm-name", "aria-invalid").as_deref(),
+            Some("false")
+        );
     }
 
     #[test]
@@ -4130,10 +2441,7 @@ mod tests {
         assert_eq!(live.attr("frm-name", "name").as_deref(), Some("name"));
         assert_eq!(live.attr("frm-detail", "name").as_deref(), Some("detail"));
         assert_eq!(live.attr("frm-brief", "name").as_deref(), Some("brief"));
-        assert_eq!(
-            live.attr("frm-consent", "name").as_deref(),
-            Some("consent")
-        );
+        assert_eq!(live.attr("frm-consent", "name").as_deref(), Some("consent"));
         fill(&mut live);
         live.submit();
         assert!(fake.sent().is_empty());
@@ -4195,10 +2503,7 @@ mod tests {
         live.click_field("frm-consent");
         live.submit();
         assert!(live.has("Thank you"), "{:?}", live.texts);
-        assert_eq!(
-            live.attr("frm-thanks", "tabindex").as_deref(),
-            Some("-1")
-        );
+        assert_eq!(live.attr("frm-thanks", "tabindex").as_deref(), Some("-1"));
     }
 
     #[test]
@@ -4250,7 +2555,9 @@ mod tests {
         assert_eq!(sent[1].body, sent[0].body);
         assert_eq!(sent[1].body.brief, "Please help with delivery");
         assert!(
-            live.has("Your submitted request is awaiting review. Your newer details are still here."),
+            live.has(
+                "Your submitted request is awaiting review. Your newer details are still here."
+            ),
             "{:?}",
             live.texts
         );
@@ -4350,7 +2657,9 @@ mod tests {
             live.texts
         );
         assert!(
-            live.has("This form is not ready to receive requests right now. Your details are still here."),
+            live.has(
+                "This form is not ready to receive requests right now. Your details are still here."
+            ),
             "{:?}",
             live.texts
         );
@@ -4412,10 +2721,7 @@ mod tests {
     #[test]
     fn live_gone_load_shows_terminal_without_retry() {
         let fake = Fake::new(
-            vec![
-                Err(FormError::Gone("Form not found.".into())),
-                Ok(ready()),
-            ],
+            vec![Err(FormError::Gone("Form not found.".into())), Ok(ready())],
             vec![Ok(receipt())],
         );
         let live = live(fake.clone());
@@ -4620,7 +2926,10 @@ mod tests {
             live.attr("frm-consent", "aria-invalid").as_deref(),
             Some("true")
         );
-        assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("false"));
+        assert_eq!(
+            live.attr("frm-name", "aria-invalid").as_deref(),
+            Some("false")
+        );
         live.click_field("frm-consent");
         live.submit();
         assert!(fake.sent().is_empty());
@@ -4629,7 +2938,10 @@ mod tests {
             "{:?}",
             live.texts
         );
-        assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("true"));
+        assert_eq!(
+            live.attr("frm-name", "aria-invalid").as_deref(),
+            Some("true")
+        );
         assert_eq!(
             live.attr("frm-detail", "aria-invalid").as_deref(),
             Some("false")
@@ -4650,7 +2962,10 @@ mod tests {
             live.attr("frm-detail", "aria-invalid").as_deref(),
             Some("true")
         );
-        assert_eq!(live.attr("frm-name", "aria-invalid").as_deref(), Some("false"));
+        assert_eq!(
+            live.attr("frm-name", "aria-invalid").as_deref(),
+            Some("false")
+        );
         live.type_in("frm-detail", "ada@example.invalid");
         live.submit();
         assert!(fake.sent().is_empty());
@@ -4659,7 +2974,10 @@ mod tests {
             "{:?}",
             live.texts
         );
-        assert_eq!(live.attr("frm-brief", "aria-invalid").as_deref(), Some("true"));
+        assert_eq!(
+            live.attr("frm-brief", "aria-invalid").as_deref(),
+            Some("true")
+        );
         assert_eq!(
             live.attr("frm-detail", "aria-invalid").as_deref(),
             Some("false")
@@ -4697,7 +3015,9 @@ mod tests {
             live.texts
         );
         assert!(
-            live.has("Too many submissions. Wait a moment, then try again. Your details are still here."),
+            live.has(
+                "Too many submissions. Wait a moment, then try again. Your details are still here."
+            ),
             "{:?}",
             live.texts
         );
@@ -4716,9 +3036,7 @@ mod tests {
         let fake = Fake::new(
             vec![Ok(ready())],
             vec![
-                Err(FormError::Campaign(
-                    "Campaign ID is unavailable.".into(),
-                )),
+                Err(FormError::Campaign("Campaign ID is unavailable.".into())),
                 Ok(receipt()),
             ],
         );
@@ -4730,11 +3048,7 @@ mod tests {
         let sent = fake.sent();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].body.campaign_id.as_deref(), Some("camp-gone"));
-        assert!(
-            live.has("Campaign ID is unavailable."),
-            "{:?}",
-            live.texts
-        );
+        assert!(live.has("Campaign ID is unavailable."), "{:?}", live.texts);
         assert!(
             live.has("This link's campaign is no longer available."),
             "{:?}",
@@ -4910,7 +3224,12 @@ mod tests {
     #[test]
     fn live_switch_restores_each_forms_draft() {
         let fake = Fake::new(
-            vec![Ok(ready()), Ok(other_ready()), Ok(ready()), Ok(other_ready())],
+            vec![
+                Ok(ready()),
+                Ok(other_ready()),
+                Ok(ready()),
+                Ok(other_ready()),
+            ],
             vec![Ok(receipt())],
         );
         let mut live = Live::start_switch(fake.clone(), form_config());
@@ -5144,11 +3463,7 @@ mod tests {
             "{:?}",
             hits.lock().unwrap()
         );
-        live.key_on_button(
-            "Keep editing",
-            Key::Named(NamedKey::Escape),
-            Code::Escape,
-        );
+        live.key_on_button("Keep editing", Key::Named(NamedKey::Escape), Code::Escape);
         assert_eq!(*hits.lock().unwrap(), vec!["keep".to_owned()]);
     }
 
@@ -5300,7 +3615,10 @@ mod tests {
         assert_eq!(calls.len(), 2);
         let body: serde_json::Value = serde_json::from_str(&calls[1].body).unwrap();
         assert_eq!(body["source"], "Direct web form");
-        assert!(body.as_object().unwrap().get("campaignId").is_none(), "{body}");
+        assert!(
+            body.as_object().unwrap().get("campaignId").is_none(),
+            "{body}"
+        );
         assert!(live.has("Thank you"), "{:?}", live.texts);
     }
 
@@ -5314,14 +3632,13 @@ mod tests {
 
     #[test]
     fn live_approved_media_renders_and_the_form_submits() {
-        let fake = Fake::new(
-            vec![Ok(with_media(ready()))],
-            vec![Ok(receipt())],
-        );
+        let fake = Fake::new(vec![Ok(with_media(ready()))], vec![Ok(receipt())]);
         let mut live = live(fake.clone());
         assert_eq!(
             live.img_attr("src").as_deref(),
-            Some("https://acme.example.test/api/public/holdings/acme/media-publications/pub-1/content")
+            Some(
+                "https://acme.example.test/api/public/holdings/acme/media-publications/pub-1/content"
+            )
         );
         assert_eq!(live.img_attr("alt").as_deref(), Some("Team at work"));
         assert_eq!(live.img_attr("width").as_deref(), Some("640"));
@@ -5337,14 +3654,13 @@ mod tests {
     #[test]
     fn live_media_without_approved_text_still_renders() {
         let bare = presentation(None, None, false);
-        let fake = Fake::new(
-            vec![Ok(with_media(bare))],
-            vec![Ok(receipt())],
-        );
+        let fake = Fake::new(vec![Ok(with_media(bare))], vec![Ok(receipt())]);
         let mut live = live(fake.clone());
         assert_eq!(
             live.img_attr("src").as_deref(),
-            Some("https://acme.example.test/api/public/holdings/acme/media-publications/pub-1/content")
+            Some(
+                "https://acme.example.test/api/public/holdings/acme/media-publications/pub-1/content"
+            )
         );
         assert_eq!(live.img_attr("alt").as_deref(), Some("Team at work"));
         assert!(live.showing("Contact our team."), "{:?}", live.texts);
@@ -5380,13 +3696,7 @@ mod tests {
             ),
             (201, qreceipt()),
         ]);
-        let mut live = Live::start_query(
-            rec.clone(),
-            "forms",
-            "acme",
-            "form-1",
-            None,
-        );
+        let mut live = Live::start_query(rec.clone(), "forms", "acme", "form-1", None);
         fill(&mut live);
         live.click_field("frm-consent");
         live.submit();
@@ -5407,7 +3717,10 @@ mod tests {
         assert_eq!(calls[2].method, "POST");
         assert_eq!(calls[2].url, calls[1].url);
         assert_eq!(calls[2].body, calls[1].body);
-        assert_eq!(header_of(&calls[2], "idempotency-key").as_deref(), Some(key.as_str()));
+        assert_eq!(
+            header_of(&calls[2], "idempotency-key").as_deref(),
+            Some(key.as_str())
+        );
         assert!(live.has("Thank you"), "{:?}", live.texts);
     }
 }

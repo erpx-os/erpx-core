@@ -2,13 +2,26 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_client::wire::valid_command_key;
 use erpx_client::{Context, ContextIdentity, Transport};
 
-use crate::port::{
-    CancelInput, CancelReceipt, Config, Detail, Field, Hold, HttpQualityPort, InspectionInput,
-    InspectionReceipt, MeasurementInput, Metric, QualityError, QualityPort, ReleaseInput,
-    ReleaseReceipt, derived_result, is_loopback_http, valid_slug,
+use crate::cancellations::cancel_outcome;
+use crate::inspections::inspect_outcome;
+use crate::releases::release_outcome;
+use crate::port::{Config, Detail, Field, HttpQualityPort, QualityError, QualityPort, is_loopback_http, valid_slug};
+use crate::shared::{hold_name};
+
+pub use crate::cancellations::{
+    CancelAttempt, CancelView, build_cancel, cancel_plan, cancel_view_for, same_cancel,
+};
+pub use crate::inspections::{
+    Attempt, View, attempt_plan, build_inspection, derived_preview, same_inspection, view_for,
+};
+pub use crate::releases::{
+    ReleaseAttempt, ReleaseView, build_release, release_plan, release_view_for, same_release,
+};
+pub use crate::shared::{
+    AttemptPlan, LOCAL_ERROR_ID, bound_hint, failed_can_reload, field_error, is_uncertain,
+    mint_key, passed_label, quantity_text, result_label, retry_ready, status_label,
 };
 
 const CSS: &str = ".q-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
@@ -29,113 +42,6 @@ const CSS: &str = ".q-root{font-family:var(--ui-font-sans,system-ui,sans-serif);
 .q-choice[aria-pressed=\"true\"]{background:var(--ui-brand,#1450a0);color:var(--ui-on-brand,#fff)}\
 @media (prefers-reduced-motion:reduce){.q-root,.q-root *{transition:none!important;animation:none!important;scroll-behavior:auto!important}}";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Attempt {
-    pub config: Config,
-    pub hold_id: String,
-    pub input: InspectionInput,
-    pub key: String,
-    pub edits: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum View {
-    Ready,
-    Sending,
-    Uncertain(QualityError),
-    Failed(QualityError),
-    Recorded(InspectionReceipt, bool),
-}
-
-pub fn is_uncertain(error: &QualityError) -> bool {
-    error.retryable() || matches!(error, QualityError::Unknown(_))
-}
-
-pub fn view_for(
-    attempt: Option<&Attempt>,
-    result: Option<&Result<Option<InspectionReceipt>, QualityError>>,
-    edits: u64,
-) -> View {
-    let Some(attempt) = attempt else {
-        return View::Ready;
-    };
-    match result {
-        None | Some(Ok(None)) => View::Sending,
-        Some(Ok(Some(receipt))) => View::Recorded(receipt.clone(), edits == attempt.edits),
-        Some(Err(error)) if is_uncertain(error) => View::Uncertain(error.clone()),
-        Some(Err(error)) => View::Failed(error.clone()),
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AttemptPlan {
-    Replay,
-    Mint,
-    Blocked,
-}
-
-pub fn attempt_plan(view: &View, same: bool) -> AttemptPlan {
-    match view {
-        View::Uncertain(_) if same => AttemptPlan::Replay,
-        View::Uncertain(_) => AttemptPlan::Blocked,
-        View::Recorded(_, _) if same => AttemptPlan::Replay,
-        View::Sending => AttemptPlan::Blocked,
-        _ => AttemptPlan::Mint,
-    }
-}
-
-pub fn same_inspection(left: &Attempt, right: &Attempt) -> bool {
-    left.config == right.config && left.hold_id == right.hold_id && left.input == right.input
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReleaseAttempt {
-    pub config: Config,
-    pub hold_id: String,
-    pub input: ReleaseInput,
-    pub key: String,
-    pub edits: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReleaseView {
-    Ready,
-    Sending,
-    Uncertain(QualityError),
-    Failed(QualityError),
-    Recorded(ReleaseReceipt, bool),
-}
-
-pub fn release_view_for(
-    attempt: Option<&ReleaseAttempt>,
-    result: Option<&Result<Option<ReleaseReceipt>, QualityError>>,
-    edits: u64,
-) -> ReleaseView {
-    let Some(attempt) = attempt else {
-        return ReleaseView::Ready;
-    };
-    match result {
-        None | Some(Ok(None)) => ReleaseView::Sending,
-        Some(Ok(Some(receipt))) => ReleaseView::Recorded(receipt.clone(), edits == attempt.edits),
-        Some(Err(error)) if is_uncertain(error) => ReleaseView::Uncertain(error.clone()),
-        Some(Err(error)) => ReleaseView::Failed(error.clone()),
-    }
-}
-
-pub fn release_plan(view: &ReleaseView, same: bool) -> AttemptPlan {
-    match view {
-        ReleaseView::Uncertain(_) if same => AttemptPlan::Replay,
-        ReleaseView::Uncertain(_) => AttemptPlan::Blocked,
-        ReleaseView::Recorded(_, _) if same => AttemptPlan::Replay,
-        ReleaseView::Sending => AttemptPlan::Blocked,
-        _ => AttemptPlan::Mint,
-    }
-}
-
-pub fn retry_ready(pending: bool, uncertain: bool) -> bool {
-    !pending && uncertain
-}
-
 pub fn settle_ready(
     pending: bool,
     inspect: &View,
@@ -146,196 +52,6 @@ pub fn settle_ready(
         && !matches!(inspect, View::Sending)
         && !matches!(release, ReleaseView::Sending)
         && !matches!(cancel, CancelView::Sending)
-}
-
-pub fn failed_can_reload(error: &QualityError) -> bool {
-    matches!(
-        error,
-        QualityError::Denied(_) | QualityError::Conflict(_) | QualityError::NotFound(_)
-    )
-}
-
-pub fn same_release(left: &ReleaseAttempt, right: &ReleaseAttempt) -> bool {
-    left.config == right.config && left.hold_id == right.hold_id && left.input == right.input
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CancelAttempt {
-    pub config: Config,
-    pub hold_id: String,
-    pub input: CancelInput,
-    pub key: String,
-    pub edits: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CancelView {
-    Ready,
-    Sending,
-    Uncertain(QualityError),
-    Failed(QualityError),
-    Recorded(CancelReceipt, bool),
-}
-
-pub fn cancel_view_for(
-    attempt: Option<&CancelAttempt>,
-    result: Option<&Result<Option<CancelReceipt>, QualityError>>,
-    edits: u64,
-) -> CancelView {
-    let Some(attempt) = attempt else {
-        return CancelView::Ready;
-    };
-    match result {
-        None | Some(Ok(None)) => CancelView::Sending,
-        Some(Ok(Some(receipt))) => CancelView::Recorded(receipt.clone(), edits == attempt.edits),
-        Some(Err(error)) if is_uncertain(error) => CancelView::Uncertain(error.clone()),
-        Some(Err(error)) => CancelView::Failed(error.clone()),
-    }
-}
-
-pub fn cancel_plan(view: &CancelView, same: bool) -> AttemptPlan {
-    match view {
-        CancelView::Uncertain(_) if same => AttemptPlan::Replay,
-        CancelView::Uncertain(_) => AttemptPlan::Blocked,
-        CancelView::Recorded(_, _) if same => AttemptPlan::Replay,
-        CancelView::Sending => AttemptPlan::Blocked,
-        _ => AttemptPlan::Mint,
-    }
-}
-
-pub fn same_cancel(left: &CancelAttempt, right: &CancelAttempt) -> bool {
-    left.config == right.config && left.hold_id == right.hold_id && left.input == right.input
-}
-
-pub fn build_inspection(
-    hold: &Hold,
-    metrics: &[Metric],
-    evidence: &str,
-    choice: Option<&str>,
-    values: &BTreeMap<String, String>,
-) -> Result<InspectionInput, (Option<Field>, QualityError)> {
-    let (result, measurements) = if metrics.is_empty() {
-        match choice {
-            Some(value @ ("pass" | "fail")) => (Some(value.to_owned()), Vec::new()),
-            _ => {
-                return Err((
-                    Some(Field::Result),
-                    QualityError::Invalid(
-                        "Choose pass or fail for a hold without a structured specification."
-                            .into(),
-                    ),
-                ));
-            }
-        }
-    } else {
-        let measurements = metrics
-            .iter()
-            .map(|metric| MeasurementInput {
-                metric_id: metric.id.clone(),
-                value: values.get(&metric.id).cloned().unwrap_or_default(),
-            })
-            .collect();
-        (None, measurements)
-    };
-    let input = InspectionInput {
-        expected_version: hold.version,
-        evidence: evidence.to_owned(),
-        result,
-        measurements,
-    };
-    let field = input.invalid_field();
-    input.normalized().map_err(|error| (field, error))
-}
-
-pub fn build_release(
-    hold: &Hold,
-    reason: &str,
-) -> Result<ReleaseInput, (Option<Field>, QualityError)> {
-    let input = ReleaseInput {
-        expected_version: hold.version,
-        reason: reason.to_owned(),
-    };
-    let field = input.invalid_field();
-    input.normalized().map_err(|error| (field, error))
-}
-
-pub fn build_cancel(
-    hold: &Hold,
-    action: Option<&str>,
-    reason: &str,
-) -> Result<CancelInput, (Option<Field>, QualityError)> {
-    let input = CancelInput {
-        expected_version: hold.version,
-        action: action.unwrap_or_default().to_owned(),
-        reason: reason.to_owned(),
-    };
-    let field = input.invalid_field();
-    input.normalized().map_err(|error| (field, error))
-}
-
-pub fn derived_preview(
-    metrics: &[Metric],
-    values: &BTreeMap<String, String>,
-) -> Option<&'static str> {
-    if metrics
-        .iter()
-        .any(|metric| values.get(&metric.id).is_none_or(|value| value.trim().is_empty()))
-    {
-        return None;
-    }
-    let measurements: Vec<MeasurementInput> = metrics
-        .iter()
-        .map(|metric| MeasurementInput {
-            metric_id: metric.id.clone(),
-            value: values.get(&metric.id).cloned().unwrap_or_default(),
-        })
-        .collect();
-    derived_result(metrics, &measurements)
-}
-
-pub fn mint_key(kind: &str) -> Option<String> {
-    let nonce = erpx_client::new_intent_nonce()?;
-    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let key = format!("quality-{kind}-{nonce}");
-    valid_command_key(&key).then_some(key)
-}
-
-pub fn status_label(status: &str) -> &'static str {
-    match status {
-        "held" => "Held",
-        "awaiting_release" => "Awaiting release",
-        "released" => "Released",
-        "cancel_pending" => "Cancellation pending",
-        "cancelled" => "Cancelled",
-        "disposition_pending" => "Disposition pending",
-        "disposed" => "Disposed",
-        _ => "Unknown status",
-    }
-}
-
-pub fn result_label(result: &str) -> &'static str {
-    match result {
-        "pass" => "Pass",
-        "fail" => "Fail",
-        _ => "Unknown result",
-    }
-}
-
-pub fn quantity_text(milli: i64) -> String {
-    let sign = if milli < 0 { "-" } else { "" };
-    let magnitude = milli.unsigned_abs();
-    let whole = magnitude / 1000;
-    let fraction = magnitude % 1000;
-    if fraction == 0 {
-        return format!("{sign}{whole}");
-    }
-    let mut digits = format!("{fraction:03}");
-    while digits.ends_with('0') {
-        digits.pop();
-    }
-    format!("{sign}{whole}.{digits}")
 }
 
 pub fn route_config(base_url: &str, holding_slug: &str, origin: Option<&str>) -> Option<Config> {
@@ -443,38 +159,6 @@ fn unavailable_key() -> QualityError {
     )
 }
 
-fn hold_name(hold: &Hold) -> String {
-    if hold.product_name.trim().is_empty() {
-        hold.product_id.clone()
-    } else {
-        hold.product_name.clone()
-    }
-}
-
-pub fn passed_label(passed: bool) -> &'static str {
-    if passed {
-        "Within limits"
-    } else {
-        "Outside limits"
-    }
-}
-
-pub const LOCAL_ERROR_ID: &str = "q-local-error";
-
-pub fn field_error(field: Option<Field>, target: Field) -> Option<&'static str> {
-    (field == Some(target)).then_some(LOCAL_ERROR_ID)
-}
-
-pub fn bound_hint(metric: &Metric) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(minimum) = &metric.minimum {
-        parts.push(format!("Minimum {minimum}"));
-    }
-    if let Some(maximum) = &metric.maximum {
-        parts.push(format!("Maximum {maximum}"));
-    }
-    parts.join(" · ")
-}
 
 #[allow(non_snake_case)]
 pub fn QualityScreen(port: Arc<dyn QualityPort>, config: Config) -> Element {
@@ -1160,57 +844,6 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
     }
 }
 
-#[allow(non_snake_case)]
-fn cancel_outcome(
-    view: &CancelView,
-    pending_now: bool,
-    on_retry_cancel: Callback<()>,
-    on_reload: Callback<()>,
-) -> Element {
-    match view {
-        CancelView::Ready => rsx! {},
-        CancelView::Sending => rsx! {
-            p { class: "q-muted", role: "status", "Recording cancellation…" }
-        },
-        CancelView::Uncertain(error) => rsx! {
-            div { class: "q-load-error", role: "alert",
-                p { "{error.message()}" }
-                button {
-                    class: "q-btn",
-                    type: "button",
-                    disabled: pending_now,
-                    onclick: move |_| on_retry_cancel.call(()),
-                    "Retry cancellation"
-                }
-            }
-        },
-        CancelView::Failed(error) => rsx! {
-            p { class: "q-error", role: "alert", "{error.message()}" }
-            if failed_can_reload(error) {
-                button {
-                    class: "q-btn-ghost",
-                    type: "button",
-                    onclick: move |_| on_reload.call(()),
-                    "Reload hold"
-                }
-            }
-        },
-        CancelView::Recorded(receipt, settled) => rsx! {
-            div { role: "status",
-                p { "Cancellation recorded: hold is now {status_label(&receipt.status)} (version {receipt.version})." }
-                if *settled {
-                    button {
-                        class: "q-btn-ghost",
-                        type: "button",
-                        onclick: move |_| on_reload.call(()),
-                        "Reload hold"
-                    }
-                }
-            }
-        },
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 #[allow(non_snake_case)]
 fn detail_element(
@@ -1364,48 +997,7 @@ fn detail_element(
                             },
                         }
                     }
-                    match inspect_view {
-                        View::Ready => rsx! {},
-                        View::Sending => rsx! {
-                            p { class: "q-muted", role: "status", "Recording inspection…" }
-                        },
-                        View::Uncertain(error) => rsx! {
-                            div { class: "q-load-error", role: "alert",
-                                p { "{error.message()}" }
-                                button {
-                                    class: "q-btn",
-                                    type: "button",
-                                    disabled: pending_now,
-                                    onclick: move |_| on_retry_inspect.call(()),
-                                    "Retry inspection"
-                                }
-                            }
-                        },
-                        View::Failed(error) => rsx! {
-                            p { class: "q-error", role: "alert", "{error.message()}" }
-                            if failed_can_reload(error) {
-                                button {
-                                    class: "q-btn-ghost",
-                                    type: "button",
-                                    onclick: move |_| on_reload.call(()),
-                                    "Reload hold"
-                                }
-                            }
-                        },
-                        View::Recorded(receipt, settled) => rsx! {
-                            div { role: "status",
-                                p { "Inspection recorded: {result_label(&receipt.result)} — hold is now {status_label(&receipt.status)} (version {receipt.version})." }
-                                if *settled {
-                                    button {
-                                        class: "q-btn-ghost",
-                                        type: "button",
-                                        onclick: move |_| on_reload.call(()),
-                                        "Reload hold"
-                                    }
-                                }
-                            }
-                        },
-                    }
+                    { inspect_outcome(inspect_view, pending_now, on_retry_inspect, on_reload) }
                     button {
                         class: "q-btn",
                         type: "button",
@@ -1432,48 +1024,7 @@ fn detail_element(
                             },
                         }
                     }
-                    match release_view {
-                        ReleaseView::Ready => rsx! {},
-                        ReleaseView::Sending => rsx! {
-                            p { class: "q-muted", role: "status", "Releasing hold…" }
-                        },
-                        ReleaseView::Uncertain(error) => rsx! {
-                            div { class: "q-load-error", role: "alert",
-                                p { "{error.message()}" }
-                                button {
-                                    class: "q-btn",
-                                    type: "button",
-                                    disabled: pending_now,
-                                    onclick: move |_| on_retry_release.call(()),
-                                    "Retry release"
-                                }
-                            }
-                        },
-                        ReleaseView::Failed(error) => rsx! {
-                            p { class: "q-error", role: "alert", "{error.message()}" }
-                            if failed_can_reload(error) {
-                                button {
-                                    class: "q-btn-ghost",
-                                    type: "button",
-                                    onclick: move |_| on_reload.call(()),
-                                    "Reload hold"
-                                }
-                            }
-                        },
-                        ReleaseView::Recorded(receipt, settled) => rsx! {
-                            div { role: "status",
-                                p { "Hold released (version {receipt.version})." }
-                                if *settled {
-                                    button {
-                                        class: "q-btn-ghost",
-                                        type: "button",
-                                        onclick: move |_| on_reload.call(()),
-                                        "Reload hold"
-                                    }
-                                }
-                            }
-                        },
-                    }
+                    { release_outcome(release_view, pending_now, on_retry_release, on_reload) }
                     button {
                         class: "q-btn",
                         type: "button",

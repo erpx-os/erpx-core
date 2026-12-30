@@ -607,7 +607,7 @@ fn invalid_field_follows_validation_precedence() {
 
 #[test]
 fn fields_sit_in_a_real_form_with_a_submit_button() {
-    let src = include_str!("../src/screens.rs");
+    let src = include_str!("../src/public_form.rs");
     assert!(src.contains("form {"), "fields must sit in a form element");
     assert!(src.contains("event.prevent_default();"));
     assert!(src.contains("on_submit.call(())"));
@@ -617,7 +617,7 @@ fn fields_sit_in_a_real_form_with_a_submit_button() {
 
 #[test]
 fn consent_error_is_associated_with_the_checkbox() {
-    let src = include_str!("../src/screens.rs");
+    let src = include_str!("../src/public_form.rs");
     assert!(src.contains("id: \"frm-consent\""));
     assert!(src.contains("aria_invalid: bad.consent"));
     assert!(src.contains("aria_describedby: \"{consent_by}\""));
@@ -659,10 +659,10 @@ fn entry_rejects_unknown_and_other_hosts_without_data() {
 
 #[test]
 fn entry_screen_renders_from_the_gate_without_a_port() {
-    let src = include_str!("../src/screens.rs");
+    let src = include_str!("../src/entry.rs");
     assert!(src.contains("pub fn FormsEntry(host_key: Option<String>)"));
     assert!(src.contains("entry_text(entry_view(host_key.as_deref()))"));
-    let entry = &src[src.find("pub fn FormsEntry").unwrap()..src.find("pub fn mint_key").unwrap()];
+    let entry = &src[src.find("pub fn FormsEntry").unwrap()..];
     assert!(!entry.contains("FormPort"));
     assert!(!entry.contains("transport"));
     assert!(!entry.contains("<form"));
@@ -928,8 +928,8 @@ fn submit_uses_the_truncated_tracking_source() {
 
 #[test]
 fn route_screen_gates_before_constructing_the_real_port() {
-    let src = include_str!("../src/screens.rs");
-    let route = &src[src.find("pub fn PublicFormRoute").unwrap()..src.find("fn unavailable_key").unwrap()];
+    let src = include_str!("../src/public_form_route.rs");
+    let route = &src[src.find("pub fn PublicFormRoute").unwrap()..];
     assert!(route.contains("route_config("));
     assert!(route.contains("HttpFormPort::new(transport)"));
     assert!(route.contains("PublicForm(port, config)"));
