@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {execFileSync}from'node:child_process';
-import { cargoCaseResults, cargoChildEnvironment, cargoQualityFeatureArguments, cargoSuiteArguments, cargoTestTargets, validateCargoSuite } from '../../../scripts/testing/cargo';
+import { assertCargoBatchSuites, cargoBatchCommand, cargoBatchFailedResults, cargoBatchGroups, cargoBatchResults, cargoCaseResults, cargoChildEnvironment, cargoQualityFeatureArguments, cargoSuiteArguments, cargoTestTargets, validateCargoSuite, type CargoBatchEntry } from '../../../scripts/testing/cargo';
 import { parseTestArguments } from '../../../scripts/testing/arguments';
 import type { Suite } from '../../../scripts/testing/catalogue';
 import { createWorkspaceGraph, dependencyClosure, selectCandidateSuites, selectWorkspaceSuites, workspaceFingerprint,loadWorkspaceGraph,loadRevisionWorkspaceGraph,changedWorkspaceFiles } from '../../../scripts/testing/workspace-graph';
@@ -120,6 +120,82 @@ describe('Rust catalogue and source selection', () => {
     expect(() => cargoSuiteArguments(nativeSuite(), ['--testNamePattern=not-a-rust-filter'])).toThrow('CARGO_FORWARD_ARGUMENTS_UNSUPPORTED');
     expect(parseTestArguments([sharedTest]).files).toEqual([sharedTest]);
     expect(parseTestArguments([sharedTest]).forwarded).toEqual([]);
+  });
+
+  it('groups only consecutive identical-environment targets and collapses consecutive duplicate commands', () => {
+    const entry = (target: string, environment: CargoBatchEntry['environment']): CargoBatchEntry => ({ suite: `shared.${target}.rust.unit`, package: 'erpx-server-shared', target, file: `${target}.test.rs`, arguments: ['test', '--locked', '--package', 'erpx-server-shared', '--test', target], environment });
+    const first = entry('one', { B: '2', A: '1', SKIP: undefined }), duplicate = entry('one', { A: '1', B: '2' }), second = entry('two', { A: '1', B: '2' }), other = entry('three', { A: '1', B: '9' }), again = entry('four', { A: '1', B: '2' });
+    const groups = cargoBatchGroups([first, duplicate, second, other, again]);
+    expect(groups.map(group => group.entries.map(item => item.target))).toEqual([['one', 'one', 'two'], ['three'], ['four']]);
+    expect(groups[0].commands).toEqual([first.arguments, second.arguments]);
+    expect(groups[0].commandByEntry).toEqual([0, 0, 1]);
+    expect(cargoBatchGroups([])).toEqual([]);
+    const many = Array.from({ length: 513 }, (_, index) => entry(`t${index}`, { A: '1' }));
+    const chunked = cargoBatchGroups(many);
+    expect(chunked.map(group => group.commands.length)).toEqual([512, 1]);
+    expect(chunked.flatMap(group => group.entries)).toEqual(many);
+    const boundary = cargoBatchGroups([...many.slice(0, 512), many[511]]);
+    expect(boundary).toHaveLength(1);
+    expect(boundary[0].commands).toHaveLength(512);
+    expect(boundary[0].entries).toHaveLength(513);
+  });
+  it('builds one workspace_build batch spawn and rejects empty or non-cargo commands', () => {
+    const entry: CargoBatchEntry = { suite: 'shared.one.rust.unit', package: 'erpx-server-shared', target: 'one', file: 'one.test.rs', arguments: ['test', '--locked', '--package', 'erpx-server-shared', '--test', 'one'], environment: {} };
+    const [group] = cargoBatchGroups([entry]);
+    const command = cargoBatchCommand('/root', group);
+    expect(command.slice(0, 3)).toEqual(['python3', '/root/scripts/local/workspace_build.py', '--batch']);
+    expect(command.slice(3, 4)).toEqual(['--markers']);
+    expect(JSON.parse(command[4])).toEqual([['cargo', ...entry.arguments]]);
+    expect(() => cargoBatchCommand('/root', { ...group, commands: [] })).toThrow('CARGO_BATCH_EMPTY');
+    expect(() => cargoBatchCommand('/root', { ...group, commands: [['echo', 'x']] })).toThrow('CARGO_BATCH_INVALID');
+    for (const subcommand of ['check', 'build', 'clippy']) expect(() => cargoBatchCommand('/root', { ...group, commands: [[subcommand, '--locked']] })).toThrow('CARGO_BATCH_INVALID');
+    expect(() => cargoBatchCommand('/root', { ...group, commands: Array.from({ length: 513 }, (_, index) => ['test', `t${index}`]) })).toThrow('CARGO_BATCH_TOO_LARGE:513');
+  });
+  it('splits batch output by per-command markers, expands duplicates, and never drops missing or extra summaries', () => {
+    const entry = (suite: string, target: string): CargoBatchEntry => ({ suite, package: 'erpx-server-shared', target, file: `${target}.test.rs`, arguments: ['test', '--locked', '--package', 'erpx-server-shared', '--test', target], environment: { A: '1' } });
+    const duplicate: CargoBatchEntry = { ...entry('shared.one.rust.unit', 'one'), suite: 'shared.copy.rust.unit' };
+    const [group] = cargoBatchGroups([entry('shared.one.rust.unit', 'one'), duplicate, entry('shared.two.rust.unit', 'two')]);
+    const section = (title: string) => `running 1 test\ntest ${title} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n`;
+    const marked = (...sections: string[]) => sections.map((body, index) => `ERPX_WORKSPACE_BUILD_BATCH_START:${index}\n${body}ERPX_WORKSPACE_BUILD_BATCH_END:${index}\n`).join('');
+    const full = marked(section('one_case'), section('two_case'));
+    const results = cargoBatchResults(full, group);
+    expect(results.map(result => result.passed)).toEqual([true, true, true]);
+    expect(results.map(result => result.cases.map(test => test.title))).toEqual([['one_case'], ['one_case'], ['two_case']]);
+    expect(results.map(result => result.file)).toEqual(['one.test.rs', 'one.test.rs', 'two.test.rs']);
+    expect(() => cargoBatchResults(marked(section('one_case'), ''), group)).toThrow('CARGO_BATCH_SUMMARY_COUNT:1:0');
+    expect(cargoBatchResults('', group).every(result => !result.passed)).toBe(true);
+    expect(cargoBatchResults(section('one_case') + section('two_case'), group).every(result => !result.passed)).toBe(true);
+    expect(() => cargoBatchResults(marked(section('one_case'), section('two_case') + section('extra_case')), group)).toThrow('CARGO_BATCH_SUMMARY_COUNT:1:2');
+    const truncated = cargoBatchResults(marked(section('one_case')), group);
+    expect(truncated.map(result => result.passed)).toEqual([true, true, false]);
+    expect(truncated[2].cases).toEqual([]);
+    const failed = cargoBatchResults(marked(section('one_case'), 'running 1 test\ntest two_case ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n'), group);
+    expect(failed.map(result => result.passed)).toEqual([true, true, false]);
+    expect(failed[2].cases).toEqual([{ runner: 'cargo', file: 'two.test.rs', title: 'two_case', status: 'failed' }]);
+  });
+  it('never passes when one command prints two summaries and the next prints none', () => {
+    const entry = (target: string): CargoBatchEntry => ({ suite: `shared.${target}.rust.unit`, package: 'erpx-server-shared', target, file: `${target}.test.rs`, arguments: ['test', '--locked', '--package', 'erpx-server-shared', '--test', target], environment: { A: '1' } });
+    const [group] = cargoBatchGroups([entry('one'), entry('two')]);
+    const section = (title: string) => `running 1 test\ntest ${title} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n`;
+    const marked = (...sections: string[]) => sections.map((body, index) => `ERPX_WORKSPACE_BUILD_BATCH_START:${index}\n${body}ERPX_WORKSPACE_BUILD_BATCH_END:${index}\n`).join('');
+    expect(() => cargoBatchResults(marked(section('one_case') + section('one_again'), ''), group)).toThrow('CARGO_BATCH_SUMMARY_COUNT:0:2');
+    expect(() => cargoBatchResults(`ERPX_WORKSPACE_BUILD_BATCH_END:0\nERPX_WORKSPACE_BUILD_BATCH_START:0\n${section('one_case')}`, group)).toThrow('CARGO_BATCH_MARKER_SEQUENCE:4:2');
+  });
+
+  it('refuses --batch for explicit non-Cargo suites and keeps default mixed selection', () => {
+    const cargo = nativeSuite();
+    const vitest = { ...nativeSuite(), id: 'shared.vitest.unit', framework: 'vitest' as const, cargo: undefined };
+    expect(() => assertCargoBatchSuites([cargo, vitest], true)).toThrow('CARGO_BATCH_NON_CARGO_SUITE:shared.vitest.unit');
+    expect(() => assertCargoBatchSuites([vitest], true)).toThrow('CARGO_BATCH_NON_CARGO_SUITE:shared.vitest.unit');
+    expect(() => assertCargoBatchSuites([cargo], true)).not.toThrow();
+    expect(() => assertCargoBatchSuites([cargo, vitest], false)).not.toThrow();
+    expect(() => assertCargoBatchSuites([vitest], false)).toThrow('CARGO_BATCH_REQUIRES_CARGO_SUITE');
+    expect(() => assertCargoBatchSuites([], false)).toThrow('CARGO_BATCH_REQUIRES_CARGO_SUITE');
+  });
+  it('returns failed batch results for every entry when summaries cannot be parsed', () => {
+    const entry: CargoBatchEntry = { suite: 'shared.one.rust.unit', package: 'erpx-server-shared', target: 'one', file: 'one.test.rs', arguments: ['test', '--locked', '--package', 'erpx-server-shared', '--test', 'one'], environment: {} };
+    const [group] = cargoBatchGroups([entry, { ...entry, suite: 'shared.copy.rust.unit' }]);
+    expect(cargoBatchFailedResults(group)).toEqual(group.entries.map(item => ({ version: 1, framework: 'cargo', acceptance: false, file: item.file, passed: false, cases: [] })));
   });
 
   it('requires a real declared test target and prevents manifest-to-file substitution', () => {

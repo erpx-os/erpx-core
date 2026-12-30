@@ -71,15 +71,78 @@ export function cargoTargetInvocations(suite: Suite, root: string, forwarded: re
   return suite.cargo!.targets.map(target => ({ target, file: posix.normalize(posix.join(posix.dirname(manifest), targets.find(item => item.name === target)!.path)), arguments: cargoSuiteArguments({ ...suite, cargo: { ...suite.cargo!, targets: [target] } }, forwarded) }));
 }
 
+export type CargoBatchEntry = { suite: string; package: string; target: string; file: string; arguments: readonly string[]; environment: Record<string, string | undefined> };
+export type CargoBatchGroup = { environment: Record<string, string | undefined>; entries: CargoBatchEntry[]; commands: string[][]; commandByEntry: number[] };
+export const cargoBatchLimit = 512;
+
+export function cargoBatchGroups(entries: readonly CargoBatchEntry[]): CargoBatchGroup[] {
+  const key = (environment: CargoBatchEntry['environment']) => JSON.stringify(Object.entries(environment).filter(([, value]) => value !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+  const groups: CargoBatchGroup[] = [];
+  for (const entry of entries) {
+    const last = groups[groups.length - 1];
+    if (!last || key(last.environment) !== key(entry.environment)) {
+      groups.push({ environment: entry.environment, entries: [entry], commands: [[...entry.arguments]], commandByEntry: [0] });
+      continue;
+    }
+    const duplicate = JSON.stringify(last.commands[last.commands.length - 1]) === JSON.stringify([...entry.arguments]);
+    if (!duplicate && last.commands.length >= cargoBatchLimit) {
+      groups.push({ environment: entry.environment, entries: [entry], commands: [[...entry.arguments]], commandByEntry: [0] });
+      continue;
+    }
+    last.entries.push(entry);
+    if (duplicate) last.commandByEntry.push(last.commands.length - 1);
+    else { last.commands.push([...entry.arguments]); last.commandByEntry.push(last.commands.length - 1); }
+  }
+  return groups;
+}
+
+export function assertCargoBatchSuites(suites: readonly Pick<Suite, 'id' | 'framework'>[], explicit: boolean): void {
+  if (explicit) { const suite = suites.find(suite => suite.framework !== 'cargo'); if (suite) throw new Error(`CARGO_BATCH_NON_CARGO_SUITE:${suite.id}`); }
+  if (!suites.some(suite => suite.framework === 'cargo')) throw new Error('CARGO_BATCH_REQUIRES_CARGO_SUITE');
+}
+
+export function cargoBatchFailedResults(group: CargoBatchGroup) {
+  return group.entries.map(entry => ({ version: 1 as const, framework: 'cargo' as const, acceptance: false as const, file: entry.file, passed: false, cases: [] as CargoCaseObservation[] }));
+}
+
+export function cargoBatchCommand(root: string, group: CargoBatchGroup): string[] {
+  if (!group.commands.length) throw new Error('CARGO_BATCH_EMPTY');
+  if (group.commands.length > cargoBatchLimit) throw new Error(`CARGO_BATCH_TOO_LARGE:${group.commands.length}`);
+  for (const command of group.commands) {
+    if (!command.length || command[0] !== 'test' || command.some(token => !token)) throw new Error('CARGO_BATCH_INVALID');
+  }
+  return ['python3', resolve(root, 'scripts/local/workspace_build.py'), '--batch', '--markers', JSON.stringify(group.commands.map(command => ['cargo', ...command]))];
+}
+
+const cargoSummaries = (output: string) => [...output.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out;/gm)];
+
 /** The pinned stable libtest summary must account for every observed case.
  * Exit zero with ignored, filtered, empty or missing cases is not a pass.
  */
 export function cargoCaseResults(output: string, file: string) {
   const cases: CargoCaseObservation[] = [...output.matchAll(/^test (.+?) \.\.\. (ok|FAILED|ignored[^\n]*)$/gm)].map(match => ({ runner: 'cargo', file, title: match[1], status: match[2] === 'ok' ? 'passed' : match[2] === 'FAILED' ? 'failed' : 'skipped' }));
-  const summaries = [...output.matchAll(/^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out;/gm)];
+  const summaries = cargoSummaries(output);
   const summary = summaries[0];
   const passed = summaries.length === 1 && summary?.[1] === 'ok' && Number(summary[2]) > 0 && [3, 4, 5, 6].every(index => Number(summary[index]) === 0) && cases.length === Number(summary[2]) && cases.every(test => test.status === 'passed') && new Set(cases.map(test => test.title)).size === cases.length;
   return { version: 1 as const, framework: 'cargo' as const, acceptance: false as const, file, passed, cases };
+}
+
+export function cargoBatchResults(output: string, group: CargoBatchGroup) {
+  const markers = [...output.matchAll(/^ERPX_WORKSPACE_BUILD_BATCH_(START|END):(\d+)$/gm)];
+  const expected = group.commands.flatMap((_, index) => [`START:${index}`, `END:${index}`]);
+  const actual = markers.map(marker => `${marker[1]}:${marker[2]}`);
+  if (actual.some((marker, index) => marker !== expected[index])) throw new Error(`CARGO_BATCH_MARKER_SEQUENCE:${expected.length}:${actual.length}`);
+  const byCommand = group.commands.map((_, index) => {
+    const entry = group.entries[group.commandByEntry.indexOf(index)]!;
+    const failed = { version: 1 as const, framework: 'cargo' as const, acceptance: false as const, file: entry.file, passed: false, cases: [] as CargoCaseObservation[] };
+    const startMarker = markers[2 * index], endMarker = markers[2 * index + 1];
+    if (!startMarker || !endMarker) return failed;
+    const section = output.slice(startMarker.index + startMarker[0].length, endMarker.index);
+    const summaries = cargoSummaries(section);
+    if (summaries.length !== 1) throw new Error(`CARGO_BATCH_SUMMARY_COUNT:${index}:${summaries.length}`);
+    return cargoCaseResults(section, entry.file);
+  });
+  return group.commandByEntry.map(index => byCommand[index]);
 }
 
 export function validateCargoSuite(suite: Suite, root: string): void {

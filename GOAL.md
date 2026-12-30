@@ -350,6 +350,22 @@ SCCACHE_DIR="$WORKSPACE_ROOT/target/sccache"
 - Verify the live sccache server writes to the configured location and prevent accidental use of an external cache server.
 - Measure cold build, warm build, cache hit rate, queue wait and disk size before and after the change.
 
+Batch related focused compile and test work through `rust:batch` (`scripts/local/workspace_build.py --batch`). One batch holds the single workspace build lock for its whole run: every command in the batch runs sequentially under that one lock, and later batches queue behind it. Pass one JSON list of argv vectors, forwarded as an argument:
+
+```bash
+bun run rust:batch -- '[["cargo","check","--workspace","--all-targets","--locked"],["cargo","test","-p","<crate>","--locked"]]'
+```
+
+or on stdin:
+
+```bash
+bun run rust:batch -- - <<'JSON'
+[["cargo","check","--workspace","--all-targets","--locked"],["cargo","test","-p","<crate>","--locked"]]
+JSON
+```
+
+Each vector must invoke `cargo` with `check`, `test`, `build` or `clippy`, and must carry `--locked`. Keep the grouped check and tests for one integration batch together in a single queued `rust:batch` run. Use the raw single-command form only for one ad-hoc command, separately from the grouped batch — for example `bun run rust:check`, which wraps `workspace_build.py -- cargo check ... --locked`; a raw run takes the same workspace lock for that one command.
+
 Workers may write code, investigate and prepare tests in parallel while compile work queues centrally.
 
 ### 2.6 Architecture Gate

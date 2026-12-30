@@ -363,7 +363,7 @@ class WorkspaceBuild(unittest.TestCase):
             finally:
                 os.close(fd)
             return FakeProc(0)
-        entries = [["cargo", "check", "-p", "a"], ["cargo", "test", "-p", "b"], ["cargo", "build", "-p", "c"]]
+        entries = [["cargo", "check", "--locked", "-p", "a"], ["cargo", "test", "--locked", "-p", "b"], ["cargo", "build", "--locked", "-p", "c"]]
         with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: self.ensure_calls.append((dict(env), sdir))):
             self.assertEqual(self.mod.main(["--batch", json.dumps(entries)]), 0)
         self.assertEqual([c[0] for c in self.calls], entries)
@@ -377,28 +377,64 @@ class WorkspaceBuild(unittest.TestCase):
         def fake(cmd, **kw):
             self.calls.append((list(cmd), dict(kw.get("env", {}))))
             return FakeProc(next(rcs))
-        entries = [["cargo", "check", "-p", "a"], ["cargo", "test", "-p", "b"], ["cargo", "check", "-p", "c"]]
+        entries = [["cargo", "check", "--locked", "-p", "a"], ["cargo", "test", "--locked", "-p", "b"], ["cargo", "check", "--locked", "-p", "c"]]
         with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: None):
             self.assertEqual(self.mod.main(["--batch", json.dumps(entries)]), 7)
         self.assertEqual([c[0] for c in self.calls], entries[:2])
 
     def test_batch_dedup_consecutive_check_test_only(self):
-        a = ["cargo", "check", "-p", "a"]
-        b = ["cargo", "test", "-p", "b"]
-        c = ["cargo", "build", "-p", "c"]
-        d = ["cargo", "clippy", "-p", "d"]
+        a = ["cargo", "check", "--locked", "-p", "a"]
+        b = ["cargo", "test", "--locked", "-p", "b"]
+        c = ["cargo", "build", "--locked", "-p", "c"]
+        d = ["cargo", "clippy", "--locked", "-p", "d"]
         entries = [a, a, b, b, c, c, a, d, d]
         self.assertEqual(self.run_batch(entries), 0)
         self.assertEqual([x[0] for x in self.calls], [a, b, c, c, a, d, d])
 
     def test_batch_dedup_after_target_dir_canonicalization(self):
-        first = ["cargo", "check", "--target-dir=target/td"]
-        second = ["cargo", "check", "--target-dir=./target/td"]
+        first = ["cargo", "check", "--locked", "--target-dir=target/td"]
+        second = ["cargo", "check", "--locked", "--target-dir=./target/td"]
         self.assertEqual(self.run_batch([first, second]), 0)
-        self.assertEqual([x[0] for x in self.calls], [["cargo", "check", "--target-dir=" + str(self.target_root() / "td")]])
+        self.assertEqual([x[0] for x in self.calls], [["cargo", "check", "--locked", "--target-dir=" + str(self.target_root() / "td")]])
+
+    def test_batch_markers_only_when_opted_in(self):
+        entries = [["cargo", "check", "--locked", "-p", "a"], ["cargo", "test", "--locked", "-p", "b"]]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(self.run_batch(entries), 0)
+        self.assertEqual(buf.getvalue(), "")
+        self.calls.clear()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(self.run_main(["--batch", "--markers", json.dumps(entries)]), 0)
+        self.assertEqual(buf.getvalue().splitlines(), ["ERPX_WORKSPACE_BUILD_BATCH_START:0", "ERPX_WORKSPACE_BUILD_BATCH_END:0", "ERPX_WORKSPACE_BUILD_BATCH_START:1", "ERPX_WORKSPACE_BUILD_BATCH_END:1"])
+        self.assertEqual([c[0] for c in self.calls], entries)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(self.run_main(["--", "cargo", "test", "-p", "a"]), 0)
+        self.assertEqual(buf.getvalue(), "")
+        self.assertEqual(self.calls[-1][0], ["cargo", "test", "-p", "a"])
+
+    def test_batch_markers_dedup_stdin_and_fail_fast(self):
+        a = ["cargo", "check", "--locked", "-p", "a"]
+        b = ["cargo", "test", "--locked", "-p", "b"]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(sys, "stdin", io.StringIO(json.dumps([a, a, b]))):
+            self.assertEqual(self.run_main(["--batch", "--markers", "-"]), 0)
+        self.assertEqual([c[0] for c in self.calls], [a, b])
+        self.assertEqual(buf.getvalue().splitlines(), ["ERPX_WORKSPACE_BUILD_BATCH_START:0", "ERPX_WORKSPACE_BUILD_BATCH_END:0", "ERPX_WORKSPACE_BUILD_BATCH_START:1", "ERPX_WORKSPACE_BUILD_BATCH_END:1"])
+        self.calls.clear()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(self.run_main(["--batch", "--markers", json.dumps([a, b])], rc=7), 7)
+        self.assertEqual([c[0] for c in self.calls], [a])
+        self.assertEqual(buf.getvalue().splitlines(), ["ERPX_WORKSPACE_BUILD_BATCH_START:0", "ERPX_WORKSPACE_BUILD_BATCH_END:0"])
+        self.assertEqual(self.mod.main(["--batch", "--markers"]), 2)
+        self.assertEqual(self.mod.main(["--batch", "--bogus", json.dumps([a])]), 2)
+        self.assertEqual([c[0] for c in self.calls], [a])
 
     def test_batch_validation_before_execution(self):
-        bad = ["not json", "{}", "[]", '["cargo"]', "[[]]", "[[1]]", '[[""]]', '[["echo","hi"]]', '[["cargo"]]', '[["cargo","run"]]', '[["cargo","--locked","check"]]', '[["cargo","check","a\\u0000b"]]', '[["cargo","check","--target-dir"]]', '[["cargo","check","--target-dir="]]', json.dumps([["cargo", "check"], ["cargo", "test"], ["cargo", "check", "--target-dir=/tmp/evil"]])]
+        bad = ["not json", "{}", "[]", '["cargo"]', "[[]]", "[[1]]", '[[""]]', '[["echo","hi"]]', '[["cargo"]]', '[["cargo","run"]]', '[["cargo","--locked","check"]]', '[["cargo","check","a\\u0000b"]]', '[["cargo","check","--target-dir"]]', '[["cargo","check","--target-dir="]]', '[["cargo","check","-p","a"]]', '[["cargo","test","--","--locked"]]', '[["cargo","check","--","--frozen"]]', '[["cargo","build"]]', json.dumps([["cargo", "check", "--locked"], ["cargo", "test"]]), json.dumps([["cargo", "check", "--locked"], ["cargo", "test"], ["cargo", "check", "--target-dir=/tmp/evil"]])]
         for raw in bad:
             with self.subTest(raw=raw):
                 self.calls.clear()
@@ -408,7 +444,7 @@ class WorkspaceBuild(unittest.TestCase):
                 self.assertEqual(self.calls, [])
 
     def test_batch_stdin(self):
-        entries = [["cargo", "check", "-p", "a"]]
+        entries = [["cargo", "check", "--locked", "-p", "a"]]
         with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(entries))):
             self.assertEqual(self.run_main(["--batch", "-"]), 0)
         self.assertEqual([c[0] for c in self.calls], entries)
@@ -421,8 +457,24 @@ class WorkspaceBuild(unittest.TestCase):
         self.assertEqual(env["CARGO_TARGET_DIR"], str(self.target_root() / "custom"))
         self.assertEqual(env["SCCACHE_DIR"], str(self.target_root() / "cache"))
 
+    def test_batch_requires_locked_or_frozen_before_separator(self):
+        frozen = ["cargo", "test", "--frozen", "-p", "a", "--", "--locked"]
+        self.assertEqual(self.run_batch([frozen]), 0)
+        self.assertEqual([c[0] for c in self.calls], [frozen])
+        self.calls.clear()
+        for entries in ([["cargo", "check", "-p", "a"]], [["cargo", "test", "--", "--locked"]], [["cargo", "check", "--locked"], ["cargo", "clippy", "-p", "d"]]):
+            with self.subTest(entries=entries):
+                self.calls.clear()
+                with self.assertRaises(SystemExit) as cm:
+                    self.run_batch(entries)
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+        self.calls.clear()
+        self.assertEqual(self.run_main(["--", "cargo", "check", "-p", "a"]), 0)
+        self.assertEqual([c[0] for c in self.calls], [["cargo", "check", "-p", "a"]])
+
     def test_batch_signal_stops_after_current(self):
-        entries = [["cargo", "check"], ["cargo", "test"]]
+        entries = [["cargo", "check", "--locked"], ["cargo", "test", "--locked"]]
         def fake(cmd, **kw):
             self.calls.append((list(cmd), dict(kw.get("env", {}))))
             signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
@@ -444,7 +496,7 @@ class WorkspaceBuild(unittest.TestCase):
         env["FAKE_CARGO_LOG"] = str(log)
         procs = []
         for label in ("A", "B"):
-            batch = json.dumps([["cargo", "check", label], ["cargo", "test", label]])
+            batch = json.dumps([["cargo", "check", label, "--locked"], ["cargo", "test", label, "--locked"]])
             procs.append(subprocess.Popen([sys.executable, str(self.script), "--batch", batch], cwd=self.ws, env=env))
         self.assertEqual([p.wait(timeout=15) for p in procs], [0, 0])
         events = [line.split() for line in log.read_text().splitlines() if line.strip()]

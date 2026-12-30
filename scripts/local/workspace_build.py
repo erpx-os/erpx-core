@@ -11,7 +11,9 @@ import time
 import zlib
 from pathlib import Path
 
-USAGE = "usage: workspace_build.py -- <command> [args...]\n       workspace_build.py --batch '<JSON list of argv vectors>'\n       workspace_build.py --batch - < batch.json"
+USAGE = "usage: workspace_build.py -- <command> [args...]\n       workspace_build.py --batch '<JSON list of argv vectors>'\n       workspace_build.py --batch - < batch.json\n       workspace_build.py --batch --markers '<JSON list of argv vectors>'"
+BATCH_START = "ERPX_WORKSPACE_BUILD_BATCH_START:"
+BATCH_END = "ERPX_WORKSPACE_BUILD_BATCH_END:"
 TARGET_VARS = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR")
 BUILD_SUBCOMMANDS = ("check", "test", "build", "clippy")
 DEDUP_SUBCOMMANDS = ("check", "test")
@@ -178,13 +180,18 @@ def parse_batch(text):
             fail(f"--batch[{n}] must invoke cargo")
         if len(cmd) < 2 or cmd[1] not in BUILD_SUBCOMMANDS:
             fail(f"--batch[{n}] subcommand must be cargo {subs}")
+        locked = False
         for i, tok in enumerate(cmd):
             if tok == "--":
                 break
+            if tok in ("--locked", "--frozen"):
+                locked = True
             if tok == "--target-dir" and (i + 1 >= len(cmd) or cmd[i + 1] == "--"):
                 fail(f"--batch[{n}] --target-dir requires a value")
             if tok.startswith("--target-dir=") and not tok.split("=", 1)[1]:
                 fail(f"--batch[{n}] --target-dir requires a value")
+        if not locked:
+            fail(f"--batch[{n}] requires --locked or --frozen before --")
     return [list(cmd) for cmd in data]
 
 
@@ -202,11 +209,16 @@ def main(argv):
         print(USAGE)
         return 0
     batch = bool(argv) and argv[0] == "--batch"
+    markers = False
     if batch:
-        if len(argv) != 2:
+        rest = argv[1:]
+        if rest[:1] == ["--markers"]:
+            markers = True
+            rest = rest[1:]
+        if len(rest) != 1:
             print(USAGE, file=sys.stderr)
             return 2
-        cmds = parse_batch(sys.stdin.read() if argv[1] == "-" else argv[1])
+        cmds = parse_batch(sys.stdin.read() if rest[0] == "-" else rest[0])
     else:
         if "--" not in argv:
             print(USAGE, file=sys.stderr)
@@ -317,7 +329,9 @@ def main(argv):
 
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
         signal.signal(sig, forward)
-    for cmd in run_cmds:
+    for batch_index, cmd in enumerate(run_cmds):
+        if markers:
+            print(f"{BATCH_START}{batch_index}", flush=True)
         proc = subprocess.Popen(cmd, env=env, start_new_session=True)
         child["proc"] = proc
         delivered = list(pending)
@@ -334,6 +348,8 @@ def main(argv):
             except InterruptedError:
                 continue
         child["proc"] = None
+        if markers:
+            print(f"{BATCH_END}{batch_index}", flush=True)
         if rc != 0:
             os.close(lock_fd)
             return 128 + (-rc) if rc < 0 else rc

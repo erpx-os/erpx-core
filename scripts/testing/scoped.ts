@@ -10,7 +10,7 @@ import { verificationSources, loadCatalogue, validateCatalogue, repositoryRoot a
 import { dependencyClosure, workspaceInputFile, changedWorkspaceFiles, loadRevisionWorkspaceGraph, loadWorkspaceGraph, selectCandidateSuites, selectWorkspaceSuites, workspaceFingerprint, brokenBaseFallback } from './workspace-graph';
 import { pinnedNode } from '../local/app-task';
 import { refreshWorkspaceTaskInputs } from './workspace-tasks';
-import { cargoRootInputs, isCargoInput, cargoQualityFeatureArguments } from './cargo';
+import { cargoRootInputs, isCargoInput, cargoQualityFeatureArguments, cargoRunnerCommand } from './cargo';
 import { qualifiedCargoBuildProfile } from './cargo-build-profile';
 
 type Options={mode:'dev'|'ci'|'build';apps:string[];base?:string;head?:string;list:boolean;json:boolean;watch:boolean};
@@ -108,7 +108,7 @@ export async function runScoped(options:Options){
    const cargoQuality=scopedCargoQualityCommand(plan.native,plan.changed,graph.files,loadCatalogue().suites);
    if(cargoQuality){
     await execute(['cargo','fmt','--all','--','--check']);
-    await execute(cargoQuality);
+    await execute(cargoRunnerCommand(root,cargoQuality));
    }
    if(plan.changed.some(file=>isCargoInput(file)||file.startsWith('scripts/docs/export-account-contracts')||file==='scripts/docs/generate-account-contracts.ts'||file==='platform/contracts/src/account-auth.generated.ts'||file==='docs/contracts/next/account-auth.openapi.generated.json'))await execute([process.execPath,'scripts/docs/generate-account-contracts.ts','--check']);
    if(plan.changed.some(file=>isCargoInput(file)||file.startsWith('modules/identity-access/server/resources/')||file==='scripts/docs/export-permission-contracts.rs'||file==='scripts/docs/generate-permission-contracts.ts'||file==='platform/contracts/src/permission-catalog.generated.json'))await execute([process.execPath,'scripts/docs/generate-permission-contracts.ts','--check']);
