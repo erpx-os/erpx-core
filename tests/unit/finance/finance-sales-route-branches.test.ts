@@ -68,7 +68,7 @@ describe('finance sales nested route branches (native pins and TS-only blockers)
   });
 
   it('mounts the journal read router and admits the sales POST arms in the private boundary', () => {
-    expect(composition()).toContain('finance_journal_read_router(');
+    expect(composition()).toContain('finance_journal_read_router_with_unregistered_fallback(');
     expect(composition()).toContain('let finance_sales_receipts =');
     expect(composition()).toContain('let finance_sales_defaults =');
     expect(composition()).toContain('let finance_sales_invoice_create =');

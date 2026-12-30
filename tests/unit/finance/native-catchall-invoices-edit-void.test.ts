@@ -55,7 +55,7 @@ describe('finance catch-all invoices edit/void cutover (row7)', () => {
     // 2a NO-GO proof: the bare invoices route is GET-only (list page);
     // there is no mounted Rust standalone-invoice create.
     expect(http).toContain('get(finance_invoices_page::<C>)');
-    expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_journal_read_router(');
+    expect(read('platform/composition/src/private_development_api.rs')).toContain('finance_journal_read_router_with_unregistered_fallback(');
     expect(read('scripts/local/native-api-paths.json')).toContain('finance/invoices');
     expect(JSON.parse(read('scripts/local/native-api-paths.json')) as { holdingPaths: { method: string; path: string }[] }).toMatchObject({ holdingPaths: expect.arrayContaining([{ method: 'GET', path: 'finance/invoices/{id}' }]) });
     // The client always fails closed except for owner routing: payable
@@ -65,11 +65,10 @@ describe('finance catch-all invoices edit/void cutover (row7)', () => {
     expect(client).toContain("parsed.kind !== 'receivable'");
     expect(client).toContain("error?.code === 'NATIVE_INVOICE_NOT_OWNED'");
     expect(client).toContain('ERPX_NATIVE_FINANCE_SALES_INVOICE_EDIT_CONFIG');
-    // 2e NO-GO proof: the receipt router accepts only
-    // approve/release/bank-import/confirm actions.
+    // The Rust receipt router now also accepts reverse/allocate actions.
     const receipt = read('platform/composition/src/finance_service_receipt_http.rs');
-    expect(receipt).not.toContain('Some("reverse")');
-    expect(receipt).not.toContain('Some("allocate")');
+    expect(receipt).toContain('Some("reverse")');
+    expect(receipt).toContain('Some("allocate")');
   });
 
   it('always returns a Response for unconfigured and malformed calls so no TS branch can execute', async () => {
