@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { appDefinition } from "@erpx/platform-contracts/apps";
+import { scannerEnvironment } from "./scanner-environment";
 
 const root = resolve(import.meta.dirname, "../..");
 export function pinnedNode() {
@@ -9,16 +10,7 @@ export function pinnedNode() {
   return node;
 }
 export function scannerEnv(environment: NodeJS.ProcessEnv = process.env) {
-  const provider = environment.ERPX_CLAMAV_PROVIDER || undefined;
-  if (provider && provider !== "clamd" && provider !== "clamscan") return {};
-  if (!provider && environment.ERPX_CLAMSCAN_BIN && environment.ERPX_CLAMD_SOCKET) return {};
-  const resolved = provider ?? (environment.ERPX_CLAMD_SOCKET ? "clamd" : "clamscan");
-  return {
-    ERPX_CLAMAV_PROVIDER: resolved,
-    ...(resolved === "clamscan" ? { ERPX_CLAMSCAN_BIN: environment.ERPX_CLAMSCAN_BIN ?? "/opt/homebrew/bin/clamscan" } : { ERPX_CLAMD_SOCKET: environment.ERPX_CLAMD_SOCKET ?? resolve(root, ".scratch/dev/clamav/clamd.sock") }),
-    ERPX_CLAMAV_DATABASE_DIR: environment.ERPX_CLAMAV_DATABASE_DIR ?? resolve(root, ".scratch/dev/clamav/db"),
-    ERPX_CLAMAV_VERSION: environment.ERPX_CLAMAV_VERSION ?? "1.5.5",
-  };
+  return scannerEnvironment(root, environment);
 }
 export function appTaskArguments(id: string, mode: "dev" | "build", port?: number, bundler = "webpack") {
   const directory = appDefinition(id).directory;
