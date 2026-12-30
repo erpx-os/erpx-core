@@ -5,11 +5,6 @@
 //! set, the breakdown-to-read-kind selection, the date window and the row
 //! shapes. It has no SQL, no HTTP and no I/O; the PostgreSQL adapter binds
 //! the owner-read statements from `owner_read_sql`.
-use crate::adapters::owner_read_sql::{
-    RD_DUPLICATE_REVIEWS_PENDING, RD_EXEC_DUPLICATE_READ, RD_EXEC_DUPLICATE_SEARCH,
-    RD_EXEC_IDENTITY_READ, RD_EXEC_IDENTITY_SEARCH, RD_IDENTITY_CHANGE_EVENTS_ACTION,
-    RD_IDENTITY_CHANGE_EVENTS_MONTH,
-};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 
@@ -20,6 +15,16 @@ pub const METRICS: [&str; 2] = [
     METRIC_DUPLICATE_REVIEWS_PENDING,
     METRIC_IDENTITY_CHANGE_EVENTS,
 ];
+
+pub const RD_DUPLICATE_REVIEWS_PENDING: &str = "customer_authority_rd_duplicate_reviews_pending";
+pub const RD_EXEC_DUPLICATE_READ: &str = "customer_authority_rd_exec_duplicate_read";
+pub const RD_EXEC_DUPLICATE_SEARCH: &str = "customer_authority_rd_exec_duplicate_search";
+pub const RD_EXEC_IDENTITY_READ: &str = "customer_authority_rd_exec_identity_read";
+pub const RD_EXEC_IDENTITY_SEARCH: &str = "customer_authority_rd_exec_identity_search";
+pub const RD_IDENTITY_CHANGE_EVENTS_ACTION: &str =
+    "customer_authority_rd_identity_change_events_action";
+pub const RD_IDENTITY_CHANGE_EVENTS_MONTH: &str =
+    "customer_authority_rd_identity_change_events_month";
 
 /// One day in milliseconds, added to the inclusive `to` date exactly as the
 /// retired TypeScript window (`Date.parse(to) + 86400000`).

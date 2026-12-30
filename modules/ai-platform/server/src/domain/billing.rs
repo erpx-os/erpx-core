@@ -685,7 +685,7 @@ mod tests {
         let forward = attribute_usage(&usage, &evals).unwrap();
         usage.reverse();
         evals.reverse();
-        let reversed = crate::public::billing::attribute_usage(&usage, &evals).unwrap();
+        let reversed = attribute_usage(&usage, &evals).unwrap();
         assert_eq!(forward, reversed);
     }
 

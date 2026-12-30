@@ -4,10 +4,10 @@
 //! origins) feed raw facts in; these functions apply the TS adapter rules
 //! for session-user shape, Front selection freshness, selection-command
 //! inputs and product handoff URLs.
-use crate::adapters::account_switcher_http::{SwitcherRoles, SwitcherUser};
 use crate::domain::account_switcher::{
-    FrontRoleOption, SessionActor, form_encode, front_roles, query_pairs, safe_product_return_path,
-    split_path_query, unwrap_launch_next,
+    FrontRoleOption, ProviderChoice, ProviderContext, SessionActor, SwitcherRoles, SwitcherUser,
+    form_encode, front_roles, query_pairs, safe_product_return_path, split_path_query,
+    unwrap_launch_next,
 };
 use erpx_identity_access_server::public::provider_context::{
     ProviderContextChoice, ProviderContextSeed, ProviderContextSelection,
@@ -179,8 +179,7 @@ pub fn launch_handoff(origin: &str, key: &str, next: &str) -> String {
 /// V13 provider seed to switcher wire context (identical seed fields).
 pub fn provider_context(
     seed: &ProviderContextSeed,
-) -> crate::adapters::account_switcher_http::ProviderContext {
-    use crate::adapters::account_switcher_http::{ProviderChoice, ProviderContext};
+) -> ProviderContext {
     ProviderContext {
         account_key: seed.account_key.clone(),
         context_key: seed.context_key.clone(),

@@ -93,8 +93,83 @@ impl BillingService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::billing::MemoryStore;
-    use crate::domain::billing::{BillingError, ProviderClass, Totals};
+    use crate::domain::billing::{
+        BillingError, ProviderClass, StatementRecord, Totals, UsageRecord,
+        validate_tenant_id,
+    };
+
+    #[derive(Default)]
+    struct TestStore {
+        tenants:
+            BTreeMap<String, (Vec<UsageRecord>, Vec<EvalRecord>, Vec<StatementRecord>)>,
+    }
+
+    impl TestStore {
+        fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    impl BillingStore for TestStore {
+        fn record_usage(
+            &mut self,
+            tenant_id: &str,
+            records: &[UsageRecord],
+        ) -> Result<(), BillingError> {
+            validate_tenant_id(tenant_id)?;
+            for record in records {
+                record.validate()?;
+            }
+            self.tenants
+                .entry(tenant_id.into())
+                .or_default()
+                .0
+                .extend(records.iter().cloned());
+            Ok(())
+        }
+
+        fn record_evals(
+            &mut self,
+            tenant_id: &str,
+            records: &[EvalRecord],
+        ) -> Result<(), BillingError> {
+            validate_tenant_id(tenant_id)?;
+            for record in records {
+                record.validate()?;
+            }
+            self.tenants
+                .entry(tenant_id.into())
+                .or_default()
+                .1
+                .extend(records.iter().cloned());
+            Ok(())
+        }
+
+        fn record_statements(
+            &mut self,
+            tenant_id: &str,
+            records: &[StatementRecord],
+        ) -> Result<(), BillingError> {
+            validate_tenant_id(tenant_id)?;
+            for record in records {
+                record.validate()?;
+            }
+            self.tenants
+                .entry(tenant_id.into())
+                .or_default()
+                .2
+                .extend(records.iter().cloned());
+            Ok(())
+        }
+
+        fn load(
+            &self,
+            tenant_id: &str,
+        ) -> Result<(Vec<UsageRecord>, Vec<EvalRecord>, Vec<StatementRecord>), BillingError> {
+            validate_tenant_id(tenant_id)?;
+            Ok(self.tenants.get(tenant_id).cloned().unwrap_or_default())
+        }
+    }
     use std::collections::BTreeMap;
 
     fn usage(tenant_tokens: i64, cost: i64) -> UsageRecord {
@@ -127,7 +202,7 @@ mod tests {
     fn store_round_trip_matches_direct_attribution() {
         let records = vec![usage(100, 1_000), usage(10, 400)];
         let evals = vec![eval(10, 8)];
-        let mut store = MemoryStore::new();
+        let mut store = TestStore::new();
         BillingService::record_usage(&mut store, "tenant-a", &records).unwrap();
         BillingService::record_evals(&mut store, "tenant-a", &evals).unwrap();
         let stored = BillingService::attribute_tenant(&store, "tenant-a").unwrap();
@@ -139,7 +214,7 @@ mod tests {
 
     #[test]
     fn tenants_are_isolated() {
-        let mut store = MemoryStore::new();
+        let mut store = TestStore::new();
         BillingService::record_usage(&mut store, "tenant-a", &[usage(100, 1_000)]).unwrap();
         BillingService::record_usage(&mut store, "tenant-b", &[usage(7, 2_000)]).unwrap();
         BillingService::record_evals(&mut store, "tenant-a", &[eval(10, 8)]).unwrap();
@@ -158,7 +233,7 @@ mod tests {
 
     #[test]
     fn invalid_tenant_rejected_on_command_and_query() {
-        let mut store = MemoryStore::new();
+        let mut store = TestStore::new();
         for bad in ["", "  ", "a\nb"] {
             assert_eq!(
                 BillingService::record_usage(&mut store, bad, &[usage(1, 1)]).unwrap_err(),
@@ -185,7 +260,7 @@ mod tests {
 
     #[test]
     fn invalid_record_batch_stores_nothing() {
-        let mut store = MemoryStore::new();
+        let mut store = TestStore::new();
         let mut bad = usage(1, 1);
         bad.input_tokens = -1;
         assert_eq!(
@@ -200,7 +275,7 @@ mod tests {
 
     #[test]
     fn unknown_tenant_yields_zero_attribution() {
-        let store = MemoryStore::new();
+        let store = TestStore::new();
         let out = BillingService::attribute_tenant(&store, "tenant-unknown").unwrap();
         assert_eq!(out.total, Totals::default());
         assert!(out.by_extension.is_empty());
@@ -219,7 +294,7 @@ mod tests {
     #[test]
     fn reconciled_query_requires_complete_statement_in_store() {
         let records = vec![usage(100, 1_000), usage(10, 400)];
-        let mut store = MemoryStore::new();
+        let mut store = TestStore::new();
         BillingService::record_usage(&mut store, "tenant-a", &records).unwrap();
         let before = BillingService::attribute_tenant_reconciled(&store, "tenant-a").unwrap();
         assert_eq!(before.total.verified_cost_satang, 0);
@@ -236,7 +311,7 @@ mod tests {
 
     #[test]
     fn statements_are_isolated_per_tenant() {
-        let mut store = MemoryStore::new();
+        let mut store = TestStore::new();
         BillingService::record_usage(&mut store, "tenant-a", &[usage(100, 1_000)]).unwrap();
         BillingService::record_usage(&mut store, "tenant-b", &[usage(7, 1_000)]).unwrap();
         BillingService::record_statements(&mut store, "tenant-a", &[stmt(1_000)]).unwrap();
@@ -249,7 +324,7 @@ mod tests {
 
     #[test]
     fn invalid_tenant_rejected_for_statement_command_and_query() {
-        let mut store = MemoryStore::new();
+        let mut store = TestStore::new();
         for bad in ["", "  ", "a\nb"] {
             assert_eq!(
                 BillingService::record_statements(&mut store, bad, &[stmt(1)]).unwrap_err(),
@@ -264,7 +339,7 @@ mod tests {
 
     #[test]
     fn invalid_statement_batch_stores_nothing() {
-        let mut store = MemoryStore::new();
+        let mut store = TestStore::new();
         BillingService::record_usage(&mut store, "tenant-a", &[usage(100, 1_000)]).unwrap();
         assert_eq!(
             BillingService::record_statements(&mut store, "tenant-a", &[stmt(1_000), stmt(-1)])

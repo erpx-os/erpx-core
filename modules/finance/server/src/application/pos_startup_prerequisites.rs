@@ -19,7 +19,7 @@
 //! `PgPosStartupPrerequisitesReader`. The TS command path
 //! (`withPosStartupPrerequisiteCommand`, receipt/boundary/replay) is
 //! deliberately not ported here.
-use crate::adapters::pos_startup_prerequisites::{
+use crate::application::pos_startup_state::{
     ConfigurationFacts, PosStartupContextKeyActor, authority_image, build_view,
     pos_startup_context_key, posting_state_facts,
 };

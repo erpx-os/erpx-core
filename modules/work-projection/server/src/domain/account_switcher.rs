@@ -9,10 +9,108 @@
 //! those policy facts (shell/page predicates, product labels, raw choices)
 //! through the adapter ports in `account_switcher_backend`. Nothing here
 //! reads a session, a catalogue or a database.
-use crate::adapters::account_switcher_http::{
-    SwitcherRole, SwitcherRoleVersion, SwitcherRoles, SwitcherWorkspace, SwitcherWorkspaceKind,
-};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherUser {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SwitcherWorkspaceKind {
+    Work,
+    Admin,
+    Front,
+}
+
+impl SwitcherWorkspaceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Admin => "admin",
+            Self::Front => "front",
+        }
+    }
+}
+
+/// One mapped launcher choice, as built by TS `workspaces()` (`:30-37`).
+/// `holding`/`company`/`workspace`/`branch`/`scope` are the structured
+/// launcher fields the TS `ProductLaunchChoice` carried; `purchase_purpose`
+/// and `source_record` are product-only (`None`/`false` for admin).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherWorkspace {
+    pub key: String,
+    pub label: String,
+    pub kind: SwitcherWorkspaceKind,
+    pub holding: String,
+    pub company: String,
+    pub workspace: String,
+    pub branch: Option<String>,
+    pub scope: HoldingWorkspaceScope,
+    pub purchase_purpose: Option<String>,
+    pub source_record: bool,
+    pub management: bool,
+    pub product_id: String,
+    pub company_id: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SwitcherRoleVersion {
+    Number(i64),
+    Text(String),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherRole {
+    pub id: String,
+    pub label: String,
+    pub version: SwitcherRoleVersion,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherRoles {
+    pub roles: Vec<SwitcherRole>,
+    pub revision: i64,
+}
+
+/// Front daily-workspace scope parsed by TS `frontParts()` (`:38-42`).
+/// `company_id` is the workspace Company the TS leg read from the matched
+/// launcher choice (`workspace.companyId`); without it the Front role port
+/// cannot resolve the Company inside the Holding unit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FrontRoleScope {
+    pub holding: String,
+    pub app: String,
+    pub location: String,
+    pub company_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderChoice {
+    pub id: String,
+    pub label: String,
+    pub version: String,
+}
+
+/// Provider switcher seed read by `providerSwitcherStore(request).read()`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderContext {
+    pub account_key: String,
+    pub context_key: String,
+    pub selected_id: String,
+    pub revision: i64,
+    pub choices: Vec<ProviderChoice>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SwitcherPageAccess {
+    pub target: Option<String>,
+    pub choose_role: String,
+}
 
 pub fn invalid_workspace() -> BusinessError {
     BusinessError::invalid("INVALID_WORKSPACE", "Select an authorized workspace.")

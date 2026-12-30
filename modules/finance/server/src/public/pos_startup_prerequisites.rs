@@ -6,7 +6,7 @@
 //! every field onto the POS domain `PrerequisitesView`
 //! (`modules/pos/server/src/domain/startup.rs`); consumers never import
 //! adapter internals.
-pub use crate::adapters::pos_startup_prerequisites::{
+pub use crate::application::pos_startup_state::{
     ConfigurationFacts, PosStartupContextKeyActor, PosStartupStateFacts, authority_image,
     build_view, pos_startup_context_key, posting_history, posting_state_facts,
     unsupported_existing_mapping,
