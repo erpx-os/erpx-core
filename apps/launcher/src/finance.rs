@@ -25,6 +25,7 @@ use erpx_finance_product_ui::{
     JournalRecord,
     PaymentList, PaymentRecord, RefundList, RefundRecord, Reports, SalesNew,
     SalesReceiptRecord,
+    ReceiptRoute, ReceiptRoutePolicy,
     SalesSettings, Setup, TaxCorrectionRecord, TaxPackages,
     TaxEntryRecord, TaxPackageRecord, TodayScreen, finance_tab, record_section,
 };
@@ -801,54 +802,12 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             Some(edition.to_owned()),
         ));
     }
-    if parts.get(3) == Some(&"documents")
+    if (parts.get(3) == Some(&"documents")
         && parts.get(4) == Some(&"sales")
-        && parts.get(5) == Some(&"receipts")
+        && parts.get(5) == Some(&"receipts"))
+        || (parts.get(3) == Some(&"sales") && parts.get(4) == Some(&"receipts"))
     {
-        if parts.len() == 6
-            && parts[0] == ""
-            && parts[1] == "finance"
-            && parts[2] == slug
-            && seg_ok(slug)
-        {
-            return sales_tab_entry("receipts", query);
-        }
-        if parts.len() != 7
-            || parts[0] != ""
-            || parts[1] != "finance"
-            || parts[2] != slug
-            || !seg_ok(slug)
-        {
-            return Entry::Unavailable;
-        }
-        let receipt = parts[6];
-        if receipt.trim() != receipt || !id_ok(receipt) {
-            return Entry::Unavailable;
-        }
-        return Entry::Link(Link::SalesReceipt(receipt.to_owned()));
-    }
-    if parts.get(3) == Some(&"sales") && parts.get(4) == Some(&"receipts") {
-        if parts.len() == 5
-            && parts[0] == ""
-            && parts[1] == "finance"
-            && parts[2] == slug
-            && seg_ok(slug)
-        {
-            return sales_tab_entry("receipts", query);
-        }
-        if parts.len() != 6
-            || parts[0] != ""
-            || parts[1] != "finance"
-            || parts[2] != slug
-            || !seg_ok(slug)
-        {
-            return Entry::Unavailable;
-        }
-        let receipt = parts[5];
-        if receipt.trim() != receipt || !id_ok(receipt) {
-            return Entry::Unavailable;
-        }
-        return Entry::Link(Link::SalesReceipt(receipt.to_owned()));
+        return receipt_entry(&raw, slug).unwrap_or(Entry::Unavailable);
     }
     if parts.get(3) == Some(&"documents") && parts.get(4) == Some(&"expenses") {
         if (parts.len() != 6 && parts.len() != 7)
@@ -2115,15 +2074,58 @@ fn sales_tab_route(current: &str, slug: &str, tab: &str) -> Option<String> {
     None
 }
 
+pub(crate) fn receipt_route(raw: &str, slug: &str) -> Option<ReceiptRoute> {
+    ReceiptRoute::parse(raw, slug, ReceiptRoutePolicy::LEGACY).ok()
+}
+
+fn receipt_entry(raw: &str, slug: &str) -> Option<Entry> {
+    receipt_route(raw, slug).map(|route| match route.receipt_id() {
+        Some(id) => Entry::Link(Link::SalesReceipt(id.to_owned())),
+        None => Entry::Link(Link::SalesTab("receipts".to_owned())),
+    })
+}
+
+fn receipt_tail(tail: &[&str]) -> bool {
+    (tail.len() >= 2 && tail[0] == "sales" && tail[1] == "receipts")
+        || (tail.len() >= 3
+            && tail[0] == "documents"
+            && tail[1] == "sales"
+            && tail[2] == "receipts")
+}
+
+fn receipt_scope(current: &str, slug: &str) -> Option<(Option<String>, Option<String>)> {
+    if current.is_empty() {
+        return Some((None, None));
+    }
+    if let Some(route) = receipt_route(current, slug) {
+        return Some((
+            route.branch().map(str::to_owned),
+            route.department().map(str::to_owned),
+        ));
+    }
+    let path = current.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = presented_path(path).split('/').collect();
+    if parts.get(1) != Some(&"holdings") {
+        return Some((None, None));
+    }
+    let finance_at = holdings_finance_at(&parts, false)?;
+    if parts.get(2) != Some(&slug) {
+        return None;
+    }
+    match &parts[3..finance_at] {
+        [] => Some((None, None)),
+        ["branches", branch] => Some((Some(branch.to_string()), None)),
+        ["departments", department] => Some((None, Some(department.to_string()))),
+        ["branches", branch, "departments", department] => {
+            Some((Some(branch.to_string()), Some(department.to_string())))
+        }
+        _ => None,
+    }
+}
+
+#[allow(dead_code)]
 pub(crate) fn is_sales_receipt_entry(path: &str, holding: &str) -> bool {
-    if !seg_ok(holding) {
-        return false;
-    }
-    match entry_for(holding, Some(path.to_owned())) {
-        Entry::Link(Link::SalesReceipt(_)) => true,
-        Entry::Link(Link::SalesTab(tab)) => tab == "receipts",
-        _ => false,
-    }
+    receipt_route(path, holding).is_some()
 }
 
 fn holdings_prefix(current: &str, slug: &str) -> Option<String> {
@@ -2144,17 +2146,7 @@ fn sales_receipt_route(current: &str, slug: &str, id: &str) -> Option<String> {
         return None;
     }
     let id = clean_id(id)?;
-    let path = current.split(['?', '#']).next().unwrap_or_default();
-    let raw: Vec<&str> = path.split('/').collect();
-    let base = match raw.get(1).copied() {
-        Some("dom") | Some("blitz") => {
-            if matches!(raw.get(2).copied(), Some("dom") | Some("blitz")) {
-                return None;
-            }
-            if raw[1] == "dom" { "/dom" } else { "/blitz" }
-        }
-        _ => "",
-    };
+    route_prefix(current)?;
     if !current.is_empty()
         && !matches!(
             entry_for(slug, Some(current.to_owned())),
@@ -2165,11 +2157,10 @@ fn sales_receipt_route(current: &str, slug: &str, id: &str) -> Option<String> {
     {
         return None;
     }
-    let tail = match holdings_prefix(current, slug) {
-        Some(prefix) => format!("{prefix}/documents/sales/receipts/{id}"),
-        None => format!("/holdings/{slug}/finance/documents/sales/receipts/{id}"),
-    };
-    Some(format!("{base}{tail}"))
+    let (branch, department) = receipt_scope(current, slug)?;
+    ReceiptRoute::detail(slug, branch.as_deref(), department.as_deref(), id)
+        .ok()
+        .map(|route| route.href())
 }
 
 fn route_prefix(current: &str) -> Option<&'static str> {
@@ -2190,7 +2181,7 @@ fn sales_receipts_route(current: &str, slug: &str) -> Option<String> {
     if !seg_ok(slug) {
         return None;
     }
-    let base = route_prefix(current)?;
+    route_prefix(current)?;
     if !current.is_empty()
         && !matches!(
             entry_for(slug, Some(current.to_owned())),
@@ -2201,11 +2192,10 @@ fn sales_receipts_route(current: &str, slug: &str) -> Option<String> {
     {
         return None;
     }
-    let tail = match holdings_prefix(current, slug) {
-        Some(prefix) => format!("{prefix}/documents/sales/receipts"),
-        None => format!("/holdings/{slug}/finance/documents/sales/receipts"),
-    };
-    Some(format!("{base}{tail}"))
+    let (branch, department) = receipt_scope(current, slug)?;
+    ReceiptRoute::list(slug, branch.as_deref(), department.as_deref())
+        .ok()
+        .map(|route| route.href())
 }
 
 fn statement_package_route(current: &str, slug: &str, id: &str, section: &str) -> Option<String> {
@@ -2293,39 +2283,33 @@ fn entry_for_sales(path: &str, slug: &str, query: &str) -> Option<Entry> {
     }
     let tail: Vec<&str> = parts[finance_at + 1..].to_vec();
     Some(
-        if tail == ["sales"] {
+        if receipt_tail(&tail) {
+            let mut raw = parts[..=finance_at].join("/");
+            raw.push_str("/");
+            raw.push_str(&tail.join("/"));
+            if !query.is_empty() {
+                raw.push('?');
+                raw.push_str(query);
+            }
+            receipt_entry(&raw, slug).unwrap_or(Entry::Unavailable)
+        } else if tail == ["sales"] {
             sales_tab_entry("sales", query)
         } else if tail == ["documents", "sales", "sales"]
             || tail == ["documents", "sales", "invoices"]
             || tail == ["documents", "sales", "quote"]
-            || tail == ["documents", "sales", "receipts"]
         {
             sales_tab_entry(tail[2], query)
         } else if tail.len() == 2
             && tail[0] == "sales"
-            && matches!(tail[1], "receipts" | "orders" | "quote" | "invoices")
+            && matches!(tail[1], "orders" | "quote" | "invoices")
         {
             sales_tab_entry(tail[1], query)
-        } else if tail.len() == 3
-            && tail[0] == "sales"
-            && tail[1] == "receipts"
-            && tail[2].trim() == tail[2]
-            && id_ok(tail[2])
-        {
-            Entry::Link(Link::SalesReceipt(tail[2].to_owned()))
         } else if tail == ["sales", "settings"] || tail == ["documents", "sales", "settings"] {
-        Entry::Section(Screen::SalesSettings)
-    } else if tail.len() == 4
-        && tail[0] == "documents"
-        && tail[1] == "sales"
-        && tail[2] == "receipts"
-        && tail[3].trim() == tail[3]
-        && id_ok(tail[3])
-    {
-        Entry::Link(Link::SalesReceipt(tail[3].to_owned()))
-    } else {
-        Entry::Unavailable
-    })
+            Entry::Section(Screen::SalesSettings)
+        } else {
+            Entry::Unavailable
+        },
+    )
 }
 
 fn entry_for_group_lists(path: &str, slug: &str) -> Option<Entry> {
@@ -5136,6 +5120,11 @@ pub fn FinanceStandalone() -> Element {
         .with_context(scope.context.clone());
         if let Some(user_id) = &scope.user {
             http = http.with_context_user(user_id.clone());
+        }
+        if let Some(bytes) =
+            erpx_ui::live_transport().finance_upload_transport(&scope.base, &scope.slug)
+        {
+            http = http.with_document_transport(bytes);
         }
         let built: Arc<dyn FinancePort> = Arc::new(http);
         memo.set((Some(scope.clone()), Some(built)));
@@ -10846,15 +10835,15 @@ mod screen_tests {
         for (current, expected) in [
             (
                 "/dom/finance/acme/documents/sales/receipts?tab=receipts&access_token=synthetic#detail",
-                "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+                "/holdings/acme/finance/documents/sales/receipts/rcpt-1",
             ),
             (
                 "/blitz/holdings/acme/branches/bangkok/finance/documents/sales/receipts?access_token=synthetic",
-                "/blitz/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1",
+                "/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1",
             ),
             (
                 "/dom/holdings/acme/finance/sales/receipts",
-                "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+                "/holdings/acme/finance/documents/sales/receipts/rcpt-1",
             ),
             (
                 "/finance/acme/documents/sales/receipts?tab=receipts&access_token=synthetic",
@@ -10874,18 +10863,27 @@ mod screen_tests {
             ),
             (
                 "/dom/holdings/acme/departments/ops/finance/sales/receipts/rcpt-9?access_token=synthetic",
-                "/dom/holdings/acme/departments/ops/finance/documents/sales/receipts/rcpt-1",
+                "/holdings/acme/departments/ops/finance/documents/sales/receipts/rcpt-1",
             ),
         ] {
             let route = super::sales_receipt_route(current, "acme", "rcpt-1");
             assert_eq!(route.as_deref(), Some(expected), "{current}");
-            assert!(!route.as_deref().unwrap_or_default().contains("synthetic"), "{current}");
+            let route_text = route.as_deref().unwrap_or_default();
+            assert!(!route_text.starts_with("/dom/"), "{current}");
+            assert!(!route_text.starts_with("/blitz/"), "{current}");
+            assert!(!route_text.contains("synthetic"), "{current}");
             assert_eq!(
                 super::entry_for("acme", route.clone()),
                 Entry::Link(Link::SalesReceipt("rcpt-1".to_owned())),
                 "{current}"
             );
+            assert_eq!(
+                super::entry_for("other", route.clone()),
+                Entry::Unavailable,
+                "{current}"
+            );
             assert!(super::is_sales_receipt_entry(expected, "acme"), "{current}");
+            assert!(!super::is_sales_receipt_entry(expected, "other"), "{current}");
         }
         for current in [
             "/dom/dom/finance/acme/documents/sales/receipts",
@@ -10914,6 +10912,50 @@ mod screen_tests {
         assert!(source.contains("screen.set(Screen::SalesReceipt)"));
         assert!(source.contains("push_route(&route)"));
         assert!(source.contains("on_receipt: Some(sales_receipt_cb)"));
+    }
+
+    #[test]
+    fn receipt_entry_uses_typed_parser_and_canonical_href() {
+        for raw in [
+            "/holdings/acme/finance/documents/sales/receipts/rcpt-1?tab=orders",
+            "/holdings/acme/finance/documents/sales/receipts?tab=orders",
+            "/finance/acme/sales/receipts/rcpt-1?recordSection=bogus",
+            "/holdings/acme/finance/documents/sales/receipts/..",
+            "/holdings/acme/finance/documents/sales/receipts/.",
+            "/holdings/ACME/finance/documents/sales/receipts/rcpt-1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+            assert!(!super::is_sales_receipt_entry(raw, "acme"), "{raw}");
+        }
+        assert_eq!(super::sales_receipt_route("", "acme", ".."), None);
+        assert_eq!(
+            super::sales_receipt_route(
+                "/finance/acme/sales?tab=receipts",
+                "acme",
+                "rcpt-1"
+            ),
+            Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
+        );
+        assert_eq!(
+            super::sales_receipt_route(
+                "/holdings/acme/branches/bangkok/finance/sales?tab=receipts",
+                "acme",
+                "rcpt-1"
+            ),
+            Some(
+                "/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1"
+                    .to_owned()
+            )
+        );
+        let source = include_str!("finance.rs");
+        assert!(source.contains("ReceiptRoute::parse(raw, slug, ReceiptRoutePolicy::LEGACY)"));
+        assert!(source.contains("ReceiptRoute::detail("));
+        assert!(source.contains("ReceiptRoute::list("));
+        assert!(source.contains("route.href()"));
     }
 
     #[test]
@@ -11008,7 +11050,7 @@ mod screen_tests {
                 "acme",
                 "rcpt-1"
             ),
-            Some("/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
+            Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
         );
         assert_eq!(
             super::sales_receipt_route(
@@ -11016,7 +11058,7 @@ mod screen_tests {
                 "acme",
                 "rcpt-1"
             ),
-            Some("/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
+            Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
         );
         assert!(super::is_sales_receipt_entry(
             "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
@@ -11042,8 +11084,37 @@ mod screen_tests {
                 "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1?access_token=synthetic",
                 "acme"
             ),
-            Some("/blitz/holdings/acme/finance/documents/sales/receipts".to_owned())
+            Some("/holdings/acme/finance/documents/sales/receipts".to_owned())
         );
+        assert_eq!(
+            super::sales_receipts_route(
+                "/dom/holdings/acme/branches/bangkok/departments/ops/finance/sales/receipts/rcpt-9?access_token=synthetic#detail",
+                "acme"
+            ),
+            Some("/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts".to_owned())
+        );
+        for current in [
+            "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1?access_token=synthetic",
+            "/dom/finance/acme/documents/sales/receipts?tab=receipts&access_token=synthetic",
+        ] {
+            let route = super::sales_receipts_route(current, "acme").expect("canonical receipts route");
+            assert!(!route.starts_with("/dom/"), "{current}");
+            assert!(!route.starts_with("/blitz/"), "{current}");
+            assert!(!route.contains("synthetic"), "{current}");
+            assert_eq!(
+                super::entry_for("acme", Some(route.clone())),
+                Entry::Link(Link::SalesTab("receipts".to_owned())),
+                "{current}"
+            );
+            assert_eq!(
+                super::entry_for("other", Some(route.clone())),
+                Entry::Unavailable,
+                "{current}"
+            );
+            assert!(super::is_sales_receipt_entry(&route, "acme"), "{current}");
+            assert!(!super::is_sales_receipt_entry(&route, "other"), "{current}");
+        }
         assert_eq!(
             super::sales_receipts_route("", "acme"),
             Some("/holdings/acme/finance/documents/sales/receipts".to_owned())
@@ -14308,6 +14379,15 @@ mod screen_tests {
         assert!(mount.contains(".with_context(scope.context.clone())"));
         assert!(mount.contains("if let Some(user_id) = &scope.user"));
         assert!(mount.contains("http.with_context_user(user_id.clone())"));
+        assert_eq!(
+            mount
+                .matches(".with_document_transport(bytes)")
+                .count(),
+            1
+        );
+        assert!(mount.contains(
+            "erpx_ui::live_transport().finance_upload_transport(&scope.base, &scope.slug)"
+        ));
         assert!(mount.contains("scope.context.company().to_owned()"));
         assert!(!mount.contains(".with_context(context)"));
         assert!(mount.contains("Sign in required"));
@@ -14598,6 +14678,11 @@ mod screen_tests {
     #[test]
     fn screen_tab_button_ids_are_unique_for_every_tab() {
         assert_eq!(SCREEN_TAB_IDS.len(), Screen::all().len());
+        let edition = Screen::all()
+            .iter()
+            .position(|screen| *screen == Screen::GroupEdition)
+            .expect("group edition screen missing");
+        assert_eq!(SCREEN_TAB_IDS.get(edition), Some(&"fx-fin-launcher-tab-49"));
         let mut seen = std::collections::HashSet::new();
         for id in SCREEN_TAB_IDS {
             assert!(

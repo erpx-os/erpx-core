@@ -13,13 +13,14 @@ use erpx_people_product_ui::{
     PayslipList, PayslipRecord,
     PeopleHome, PeopleMove, PeopleError, PeoplePort, Person, PersonPage, PersonList, Run,
     RunPage,
-    RecoveryList,
+    RecoveryList, RecoveryRecord,
     CompanyRecord, PersonExplorerRecord, RosterList, RunList, RunPayslipList,
     UsersAccessOrganizations,
     UsersAccessRoles, UsersAccessTeams, UsersAccessUsers, move_review_supported, payroll_month_ok,
 };
 use erpx_people_product_ui::screens::{
-    BenefitPlanRecordSection, EvaluationCycles, HrSettingsSection, PersonRecordSection,
+    BenefitPlanRecordSection, EvaluationCriteria, EvaluationCycles, HrSettingsSection,
+    OrgDraftReviewRecord, PersonRecordSection,
     RunRecordSection,
     UsersAccessLanding, View,
     error_line, overtime_minutes_text, overtime_range, port_scope as current_scope, scoped_view,
@@ -61,6 +62,7 @@ enum Screen {
     HoldingTemplates,
     EvaluationGraph,
     EvaluationCycles,
+    EvaluationCriteria,
     Enrollments,
     BenefitPlan,
     Clearances,
@@ -70,6 +72,7 @@ enum Screen {
     PayrollMonth,
     PayrollDashboard,
     Recoveries,
+    Recovery,
     AccessLanding,
     AccessUsers,
     AccessRoles,
@@ -92,10 +95,11 @@ enum Screen {
     PersonExplorer,
     EvaluationList,
     OrgDraftRecord,
+    OrgDraftReview,
 }
 
 impl Screen {
-    fn all() -> [Screen; 50] {
+    fn all() -> [Screen; 53] {
         [
             Screen::Home,
             Screen::People,
@@ -116,6 +120,7 @@ impl Screen {
             Screen::HoldingTemplates,
             Screen::EvaluationGraph,
             Screen::EvaluationCycles,
+            Screen::EvaluationCriteria,
             Screen::Enrollments,
             Screen::BenefitPlan,
             Screen::Clearances,
@@ -125,6 +130,7 @@ impl Screen {
             Screen::PayrollMonth,
             Screen::PayrollDashboard,
             Screen::Recoveries,
+            Screen::Recovery,
             Screen::AccessLanding,
             Screen::AccessUsers,
             Screen::AccessRoles,
@@ -147,6 +153,7 @@ impl Screen {
             Screen::PersonExplorer,
             Screen::EvaluationList,
             Screen::OrgDraftRecord,
+            Screen::OrgDraftReview,
         ]
     }
 
@@ -171,6 +178,7 @@ impl Screen {
             Screen::HoldingTemplates => "people-holding-templates",
             Screen::EvaluationGraph => "people-evaluation-graph",
             Screen::EvaluationCycles => "people-evaluation-cycles",
+            Screen::EvaluationCriteria => "people-evaluation-criteria",
             Screen::Enrollments => "people-enrollments",
             Screen::BenefitPlan => "people-benefit-plan",
             Screen::Clearances => "people-clearances",
@@ -180,6 +188,7 @@ impl Screen {
             Screen::PayrollMonth => "people-payroll-month",
             Screen::PayrollDashboard => "people-payroll-dashboard",
             Screen::Recoveries => "people-payroll-recoveries",
+            Screen::Recovery => "people-payroll-recovery",
             Screen::AccessLanding => "people-access-landing",
             Screen::AccessUsers => "people-access-users",
             Screen::AccessRoles => "people-access-roles",
@@ -202,6 +211,7 @@ impl Screen {
             Screen::PersonExplorer => "people-person-explorer",
             Screen::EvaluationList => "people-evaluation-list",
             Screen::OrgDraftRecord => "people-org-draft-record",
+            Screen::OrgDraftReview => "people-org-draft-review",
         }
     }
 
@@ -226,6 +236,7 @@ impl Screen {
             Screen::HoldingTemplates => "Holding templates",
             Screen::EvaluationGraph => "Evaluation graph",
             Screen::EvaluationCycles => "Evaluation cycles",
+            Screen::EvaluationCriteria => "Evaluation criteria",
             Screen::Enrollments => "Enrollments",
             Screen::BenefitPlan => "Benefit plan",
             Screen::Clearances => "Clearance checks",
@@ -235,6 +246,7 @@ impl Screen {
             Screen::PayrollMonth => "Payroll month",
             Screen::PayrollDashboard => "Payroll dashboard",
             Screen::Recoveries => "Payroll recoveries",
+            Screen::Recovery => "Payroll recovery",
             Screen::AccessLanding => "Access landing",
             Screen::AccessUsers => "Access users",
             Screen::AccessRoles => "Access roles",
@@ -257,6 +269,7 @@ impl Screen {
             Screen::PersonExplorer => "Person explorer",
             Screen::EvaluationList => "Evaluation list",
             Screen::OrgDraftRecord => "Organization draft",
+            Screen::OrgDraftReview => "Organization draft review",
         }
     }
 }
@@ -499,6 +512,10 @@ fn evaluation_cycles_query_ok(raw: &str) -> bool {
 }
 
 fn evaluation_graph_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn evaluation_criteria_query_ok(raw: &str) -> bool {
     record_section_query_ok(raw, &["overview"])
 }
 
@@ -961,6 +978,7 @@ enum Link {
     HireHandoff(String),
     PayrollMonth(String, Option<String>),
     Advance(String),
+    Recovery(String),
     HrSettings(String),
     MoveReview(String, String, String, String),
     Move(String, String),
@@ -968,6 +986,7 @@ enum Link {
     Company(String, &'static str),
     PersonExplorer(String, &'static str),
     OrgDraftRecord(String),
+    OrgDraftReview(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1300,6 +1319,10 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         let graph = entry_for_holding_evaluation_graph(path, slug, &raw);
         if graph != Entry::Nav {
             return graph;
+        }
+        let criteria = entry_for_holding_evaluation_criteria(path, slug, &raw);
+        if criteria != Entry::Nav {
+            return criteria;
         }
         let evaluation_list = entry_for_holding_evaluation_list(path, slug, &raw);
         if evaluation_list != Entry::Nav {
@@ -2197,6 +2220,32 @@ fn entry_for_holding_evaluation_graph(path: &str, slug: &str, raw: &str) -> Entr
     Entry::List(Screen::EvaluationGraph)
 }
 
+fn entry_for_holding_evaluation_criteria(path: &str, slug: &str, raw: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    let org = parts
+        .iter()
+        .rposition(|part| *part == "people-organization");
+    let Some(org) = org.filter(|org| *org >= 3) else {
+        return Entry::Nav;
+    };
+    if parts.get(org + 1) != Some(&"people")
+        || parts.get(org + 2) != Some(&"evaluation")
+        || parts.get(org + 3) != Some(&"criteria")
+    {
+        return Entry::Nav;
+    }
+    if parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    if !roster_scope_ok(&parts[3..org]) {
+        return Entry::Unavailable;
+    }
+    if parts.len() != org + 4 || !evaluation_criteria_query_ok(raw) {
+        return Entry::Unavailable;
+    }
+    Entry::List(Screen::EvaluationCriteria)
+}
+
 fn entry_for_holding_evaluation_list(path: &str, slug: &str, raw: &str) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
     let org = parts
@@ -2525,10 +2574,19 @@ fn entry_for_holding_payroll_recoveries(path: &str, slug: &str, raw: &str) -> En
     if !roster_scope_ok(&parts[3..org]) {
         return Entry::Unavailable;
     }
-    if parts.len() != org + 4 || !recoveries_query_ok(raw) {
+    if !recoveries_query_ok(raw) {
         return Entry::Unavailable;
     }
-    Entry::List(Screen::Recoveries)
+    match &parts[org + 4..] {
+        [] => Entry::List(Screen::Recoveries),
+        [id] if id.trim() == *id && id_ok(id) => {
+            Entry::Link(Link::Recovery(id.to_string()))
+        }
+        [id, section] if id.trim() == *id && id_ok(id) && *section == "overview" => {
+            Entry::Link(Link::Recovery(id.to_string()))
+        }
+        _ => Entry::Unavailable,
+    }
 }
 
 fn entry_for_holding_payroll_advances(path: &str, slug: &str, raw: &str) -> Entry {
@@ -2781,7 +2839,12 @@ fn entry_for_holding_org_drafts(path: &str, slug: &str, raw: &str) -> Entry {
                 _ => Entry::Unavailable,
             }
         }
-        len if len == org + 6 && parts.get(org + 5) == Some(&"review") => Entry::Nav,
+        len if len == org + 6 && parts.get(org + 5) == Some(&"review") => {
+            match (org_draft_segment_id(parts[org + 4]), drafts_query_ok(raw)) {
+                (Some(id), true) => Entry::Link(Link::OrgDraftReview(id)),
+                _ => Entry::Unavailable,
+            }
+        }
         _ => Entry::Unavailable,
     }
 }
@@ -2806,6 +2869,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::HireHandoff(_) => Screen::HireHandoff,
                 Link::PayrollMonth(..) => Screen::PayrollMonth,
                 Link::Advance(_) => Screen::Advance,
+                Link::Recovery(_) => Screen::Recovery,
                 Link::HrSettings(_) => Screen::HrSettings,
                 Link::MoveReview(..) => Screen::MoveReview,
                 Link::Move(kind, _) => move_screen(kind),
@@ -2813,6 +2877,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::Company(..) => Screen::Company,
                 Link::PersonExplorer(..) => Screen::PersonExplorer,
                 Link::OrgDraftRecord(_) => Screen::OrgDraftRecord,
+                Link::OrgDraftReview(_) => Screen::OrgDraftReview,
                 Link::Leave(_) => Screen::Leave,
             },
             Some(link.clone()),
@@ -3283,6 +3348,11 @@ fn OrgDraftRecordView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn OrgDraftReviewView(port: Port, slug: String, id: String) -> Element {
+    OrgDraftReviewRecord(port.0, slug, id)
+}
+
+#[component]
 fn HoldingTemplatesView(port: Port, slug: String) -> Element {
     HoldingTemplatesList(port.0, slug)
 }
@@ -3295,6 +3365,11 @@ fn EvaluationGraphView(port: Port, slug: String) -> Element {
 #[component]
 fn EvaluationCyclesView(port: Port, slug: String) -> Element {
     EvaluationCycles(port.0, slug)
+}
+
+#[component]
+fn EvaluationCriteriaView(port: Port, slug: String) -> Element {
+    EvaluationCriteria(port.0, slug)
 }
 
 #[component]
@@ -3411,6 +3486,11 @@ fn AdvancesView(port: Port, slug: String) -> Element {
 #[component]
 fn AdvanceView(port: Port, slug: String, id: String) -> Element {
     AdvanceRecord(port.0, slug, id)
+}
+
+#[component]
+fn RecoveryView(port: Port, slug: String, id: String) -> Element {
+    RecoveryRecord(port.0, slug, id)
 }
 
 #[component]
@@ -3767,6 +3847,7 @@ pub fn PeopleStandalone() -> Element {
         Entry::Link(Link::HireHandoff(_)) => Screen::HireHandoff,
         Entry::Link(Link::PayrollMonth(..)) => Screen::PayrollMonth,
         Entry::Link(Link::Advance(_)) => Screen::Advance,
+        Entry::Link(Link::Recovery(_)) => Screen::Recovery,
         Entry::Link(Link::HrSettings(_)) => Screen::HrSettings,
         Entry::Link(Link::MoveReview(..)) => Screen::MoveReview,
         Entry::Link(Link::Move(kind, _)) => move_screen(kind),
@@ -3774,6 +3855,7 @@ pub fn PeopleStandalone() -> Element {
         Entry::Link(Link::Company(..)) => Screen::Company,
         Entry::Link(Link::PersonExplorer(..)) => Screen::PersonExplorer,
         Entry::Link(Link::OrgDraftRecord(_)) => Screen::OrgDraftRecord,
+        Entry::Link(Link::OrgDraftReview(_)) => Screen::OrgDraftReview,
         Entry::Link(Link::Leave(_)) => Screen::Leave,
         Entry::List(list) => *list,
         Entry::Nav | Entry::Unavailable => Screen::Home,
@@ -3804,6 +3886,10 @@ pub fn PeopleStandalone() -> Element {
     };
     let linked_org_draft = match &entry {
         Entry::Link(Link::OrgDraftRecord(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_org_draft_review = match &entry {
+        Entry::Link(Link::OrgDraftReview(id)) => Some(id.clone()),
         _ => None,
     };
     let linked_run = match &entry {
@@ -3862,6 +3948,10 @@ pub fn PeopleStandalone() -> Element {
         Entry::Link(Link::Advance(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_recovery = match &entry {
+        Entry::Link(Link::Recovery(id)) => Some(id.clone()),
+        _ => None,
+    };
     let linked_hr_settings = match &entry {
         Entry::Link(Link::HrSettings(section)) => section.clone(),
         _ => String::new(),
@@ -3896,6 +3986,9 @@ pub fn PeopleStandalone() -> Element {
     let mut person_explorer_section = use_signal(|| linked_person_explorer_section);
     let mut org_draft_text = use_signal(|| linked_org_draft.clone().unwrap_or_default());
     let mut org_draft_id = use_signal(|| linked_org_draft.clone());
+    let mut org_draft_review_text =
+        use_signal(|| linked_org_draft_review.clone().unwrap_or_default());
+    let mut org_draft_review_id = use_signal(|| linked_org_draft_review.clone());
     let mut run_text = use_signal(|| linked_run.clone().unwrap_or_default());
     let mut run_id = use_signal(|| linked_run.clone());
     let mut run_section = use_signal(|| linked_run_section);
@@ -3920,6 +4013,8 @@ pub fn PeopleStandalone() -> Element {
     let mut payroll_currency = use_signal(|| linked_payroll_currency.clone());
     let mut advance_text = use_signal(|| linked_advance.clone().unwrap_or_default());
     let mut advance_id = use_signal(|| linked_advance.clone());
+    let mut recovery_text = use_signal(|| linked_recovery.clone().unwrap_or_default());
+    let mut recovery_id = use_signal(|| linked_recovery.clone());
     let mut hr_settings_section = use_signal(|| linked_hr_settings.clone());
     let mut move_kind_text = use_signal(|| {
         linked_move_review
@@ -3989,6 +4084,10 @@ pub fn PeopleStandalone() -> Element {
                         org_draft_text.set(id.clone());
                         org_draft_id.set(Some(id));
                     }
+                    Some(Link::OrgDraftReview(id)) => {
+                        org_draft_review_text.set(id.clone());
+                        org_draft_review_id.set(Some(id));
+                    }
                     Some(Link::Run(id, section)) => {
                         run_text.set(id.clone());
                         run_id.set(Some(id));
@@ -4031,6 +4130,10 @@ pub fn PeopleStandalone() -> Element {
                         advance_text.set(id.clone());
                         advance_id.set(Some(id));
                     }
+                    Some(Link::Recovery(id)) => {
+                        recovery_text.set(id.clone());
+                        recovery_id.set(Some(id));
+                    }
                     Some(Link::HrSettings(section)) => {
                         hr_settings_section.set(section.clone());
                     }
@@ -4060,6 +4163,7 @@ pub fn PeopleStandalone() -> Element {
     let open_company_section = *company_section.read();
     let open_person_explorer = person_explorer_id.read().clone();
     let open_org_draft = org_draft_id.read().clone();
+    let open_org_draft_review = org_draft_review_id.read().clone();
     let open_person_explorer_section = *person_explorer_section.read();
     let open_run = run_id.read().clone();
     let open_run_section = *run_section.read();
@@ -4076,6 +4180,7 @@ pub fn PeopleStandalone() -> Element {
     let open_payroll_month = payroll_month_id.read().clone();
     let open_payroll_currency = payroll_currency.read().clone();
     let open_advance = advance_id.read().clone();
+    let open_recovery = recovery_id.read().clone();
     let open_hr_settings_section = hr_settings_section.read().clone();
     let open_move_review = move_review_held.read().clone();
     let open_move = move_held.read().clone();
@@ -4232,6 +4337,14 @@ pub fn PeopleStandalone() -> Element {
                 }
             }
         },
+        Screen::OrgDraftReview => rsx! {
+            { lookup("Organization draft review", "Draft ID", org_draft_review_text, org_draft_review_id, None, id_ok) }
+            if let Some(id) = &open_org_draft_review {
+                div { key: "people-org-draft-review-{id}-{tenant}",
+                    OrgDraftReviewView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
         Screen::HoldingTemplates => rsx! {
             div { key: "{active.key()}-{tenant}",
                 HoldingTemplatesView { port: view.clone(), slug: slug.clone() }
@@ -4245,6 +4358,11 @@ pub fn PeopleStandalone() -> Element {
         Screen::EvaluationCycles => rsx! {
             div { key: "{active.key()}-{tenant}",
                 EvaluationCyclesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::EvaluationCriteria => rsx! {
+            div { key: "{active.key()}-{tenant}",
+                EvaluationCriteriaView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::EvaluationList => rsx! {
@@ -4498,6 +4616,16 @@ pub fn PeopleStandalone() -> Element {
                 RecoveriesView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::Recovery => rsx! {
+            { lookup("Payroll recovery", "Recovery ID", recovery_text, recovery_id, None, id_ok) }
+            if let Some(id) = &open_recovery {
+                if id_ok(id) {
+                    div { key: "people-payroll-recovery-{id}-{tenant}",
+                        RecoveryView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            }
+        },
         Screen::Roster => rsx! {
             div { key: "{active.key()}-{tenant}",
                 RosterView { port: view.clone(), slug: slug.clone() }
@@ -4549,7 +4677,7 @@ mod tests {
         PersonPage, Run, RunPage, Screen, benefit_plan_section, benefit_plan_section_ok,
         benefit_plan_segment_id, benefit_query_ok, benefit_segment_id,
         benefit_section, benefit_section_ok, clean_id,
-        clearance_query_ok, drafts_query_ok, entry_for, evaluation_cycles_query_ok, evaluation_graph_query_ok, evaluation_list_query_ok, follow, gate,
+        clearance_query_ok, drafts_query_ok, entry_for, evaluation_criteria_query_ok, evaluation_cycles_query_ok, evaluation_graph_query_ok, evaluation_list_query_ok, follow, gate,
         hire_handoff_query_ok, hr_settings_query_ok, id_ok,
         leave_query_ok, level_query_ok, level_section_ok, level_segment_id, lifecycle_query_ok,
         overtime_query_ok,
@@ -4582,7 +4710,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 50);
+        assert_eq!(all.len(), 53);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -4853,7 +4981,7 @@ mod tests {
         assert!(production.contains("fn clearance_query_ok(raw: &str) -> bool"));
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            34
+            35
         );
         assert!(production.contains("Entry::List(Screen::Clearances)"));
         assert!(production.contains("ClearanceRecord(port.0, slug, id)"));
@@ -5154,9 +5282,13 @@ mod tests {
         );
         assert!(use_body.contains("bound_value(&cached.0, &current, &cached.1)"));
         assert!(mount.contains("tenant_key(&context, held_user.as_deref())"));
-        assert_eq!(mount.matches("key: \"{active.key()}-{tenant}\"").count(), 30);
+        assert_eq!(Screen::all().len(), 53);
+        assert_eq!(mount.matches("key: \"{active.key()}-{tenant}\"").count(), 31);
+        assert!(mount.contains("Screen::EvaluationCriteria => rsx!"));
         assert!(mount.contains("people-hr-settings-{open_hr_settings_section}-{tenant}"));
-        assert_eq!(mount.matches("-{tenant}\"").count(), 48);
+        assert_eq!(mount.matches("-{tenant}\"").count(), 51);
+        assert!(mount.contains("people-payroll-recovery-{id}-{tenant}"));
+        assert!(mount.contains("people-org-draft-review-{id}-{tenant}"));
         assert!(mount.contains("key: \"{Screen::RoleChoice.key()}-{tenant}-{role_stamp}\""));
     }
 
@@ -7827,7 +7959,7 @@ mod tests {
         assert_eq!(production.matches("EvaluationGraph(port.0, slug)").count(), 1);
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            34
+            35
         );
         assert!(production.contains("people-evaluation-graph"));
         assert!(production.contains("\"Evaluation graph\""));
@@ -7845,6 +7977,90 @@ mod tests {
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));
     }
+    #[test]
+    fn holding_evaluation_criteria_route_opens_typed_screen_and_fails_closed() {
+        assert_eq!(Screen::EvaluationCriteria.key(), "people-evaluation-criteria");
+        assert_eq!(Screen::EvaluationCriteria.label(), "Evaluation criteria");
+        assert_ne!(Screen::EvaluationCriteria.key(), Screen::EvaluationCycles.key());
+        assert_ne!(Screen::EvaluationCriteria.label(), Screen::EvaluationCycles.label());
+        let want = Entry::List(Screen::EvaluationCriteria);
+        for raw in [
+            "/holdings/acme/people-organization/people/evaluation/criteria",
+            "/holdings/acme/@record/people-organization/people/evaluation/criteria",
+            "/holdings/acme/branches/main/people-organization/people/evaluation/criteria",
+            "/holdings/acme/departments/ops/people-organization/people/evaluation/criteria",
+            "/holdings/acme/branches/main/departments/ops/people-organization/people/evaluation/criteria",
+            "/holdings/acme/people-organization/people/evaluation/criteria?recordSection=overview",
+            "/holdings/acme/people-organization/people/evaluation/criteria?%72ecordSection=%6fverview",
+            "/holdings/acme/@record/people-organization/people/evaluation/criteria?section=overview#top",
+        ] {
+            assert!(evaluation_criteria_query_ok(raw), "{raw}");
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), want, "{raw}");
+        }
+        for raw in [
+            "/holdings/other/people-organization/people/evaluation/criteria",
+            "/holdings/other/@record/people-organization/people/evaluation/criteria",
+            "/holdings/ACME/people-organization/people/evaluation/criteria",
+            "/holdings/acme/people-organization/people/evaluation/criteria/",
+            "/holdings/acme/people-organization/people/evaluation/criteria/extra",
+            "/holdings/acme/@record/people-organization/people/evaluation/criteria/extra",
+            "/holdings/acme/people-organization/people/evaluation/criteria?recordSection=history",
+            "/holdings/acme/people-organization/people/evaluation/criteria?%72ecordSection=history",
+            "/holdings/acme/people-organization/people/evaluation/criteria?section=%68istory",
+            "/holdings/acme/people-organization/people/evaluation/criteria?recordSection=%zz",
+            "/holdings/acme/people-organization/people/evaluation/criteria?recordSection=overview&section=overview",
+            "/holdings/acme/people-organization/people/evaluation/criteria?recordSection=history",
+            "/holdings/other/branches/main/people-organization/people/evaluation/criteria",
+            "/holdings/ACME/branches/main/people-organization/people/evaluation/criteria",
+            "/holdings/acme/branches//people-organization/people/evaluation/criteria",
+            "/holdings/acme/branches/main%2Fevil/people-organization/people/evaluation/criteria",
+            "/holdings/acme/departments/ops/branches/main/people-organization/people/evaluation/criteria",
+            "/holdings/acme/branches/main/branches/other/people-organization/people/evaluation/criteria",
+            "/holdings/acme/foo/main/people-organization/people/evaluation/criteria",
+            "/holdings/acme/branches/../people-organization/people/evaluation/criteria",
+            "/holdings/acme/branches/main/people-organization/people/evaluation/criteria?recordSection=history",
+            "/holdings/acme/branches/main/people-organization/people/evaluation/criteria/extra",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Unavailable, "{raw}");
+        }
+        assert!(!evaluation_criteria_query_ok(
+            "/holdings/acme/people-organization/people/evaluation/criteria?recordSection=history"
+        ));
+        assert_eq!(
+            follow(&Entry::List(Screen::EvaluationCycles), &want),
+            Some((Screen::EvaluationCriteria, None))
+        );
+        assert_eq!(
+            follow(&want, &Entry::List(Screen::EvaluationGraph)),
+            Some((Screen::EvaluationGraph, None))
+        );
+        assert_eq!(follow(&want, &want), None);
+        let source = include_str!("people.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("fn evaluation_criteria_query_ok(raw: &str) -> bool"));
+        assert!(production.contains("fn entry_for_holding_evaluation_criteria(path: &str, slug: &str, raw: &str) -> Entry"));
+        assert!(production.contains("entry_for_holding_evaluation_criteria(path, slug, &raw)"));
+        assert_eq!(production.matches("Entry::List(Screen::EvaluationCriteria)").count(), 1);
+        assert!(production.contains("EvaluationCriteria(port.0, slug)"));
+        assert_eq!(production.matches("EvaluationCriteria(port.0, slug)").count(), 1);
+        assert!(production.contains("people-evaluation-criteria"));
+        assert!(production.contains("\"Evaluation criteria\""));
+        assert!(production.contains("\"criteria\""));
+        let start = source.find("pub fn PeopleStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port_at = mount.find("HttpPeoplePort::new").expect("port");
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let criteria_at = mount.find("EvaluationCriteriaView").expect("criteria view");
+        assert!(gate_at < port_at && port_at < entry_at && entry_at < criteria_at);
+        assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
+        assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_context_user(user_id)"));
+    }
+
     #[test]
     fn holding_move_review_route_opens_typed_screen_and_fails_closed() {
         assert_eq!(Screen::MoveReview.key(), "people-move-review");
@@ -8039,7 +8255,7 @@ mod tests {
         assert!(production.contains("\"review\""));
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            34
+            35
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];
@@ -8272,7 +8488,7 @@ mod tests {
         );
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            34
+            35
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];
@@ -10263,12 +10479,17 @@ mod tests {
     }
 
     #[test]
-    fn holding_payroll_recoveries_route_opens_recovery_list_and_fails_closed_elsewhere() {
+    fn holding_payroll_recoveries_route_opens_recovery_list_and_record_and_fails_closed_elsewhere()
+    {
         assert_eq!(Screen::Recoveries.key(), "people-payroll-recoveries");
         assert_eq!(Screen::Recoveries.label(), "Payroll recoveries");
+        assert_eq!(Screen::Recovery.key(), "people-payroll-recovery");
+        assert_eq!(Screen::Recovery.label(), "Payroll recovery");
         assert_ne!(Screen::Recoveries.key(), Screen::PayrollDashboard.key());
         assert_ne!(Screen::Recoveries.label(), Screen::PayrollDashboard.label());
         assert_ne!(Screen::Recoveries.key(), Screen::Runs.key());
+        assert_ne!(Screen::Recovery.key(), Screen::Recoveries.key());
+        assert_ne!(Screen::Recovery.key(), Screen::Runs.key());
         let recoveries = entry_for(
             "acme",
             Some("/holdings/acme/people-organization/people/payroll/recoveries".to_owned()),
@@ -10284,6 +10505,33 @@ mod tests {
             Some("/holdings/acme/branches/main/people-organization/people/payroll/recoveries".to_owned()),
         );
         assert_eq!(branched, Entry::List(Screen::Recoveries));
+        let record = entry_for(
+            "acme",
+            Some("/holdings/acme/people-organization/people/payroll/recoveries/recovery-1".to_owned()),
+        );
+        assert_eq!(record, Entry::Link(Link::Recovery("recovery-1".to_owned())));
+        let record_overview = entry_for(
+            "acme",
+            Some(
+                "/holdings/acme/@record/people-organization/people/payroll/recoveries/recovery-1/overview"
+                    .to_owned(),
+            ),
+        );
+        assert_eq!(
+            record_overview,
+            Entry::Link(Link::Recovery("recovery-1".to_owned()))
+        );
+        let branched_record = entry_for(
+            "acme",
+            Some(
+                "/holdings/acme/branches/main/departments/ops/people-organization/people/payroll/recoveries/recovery-1?recordSection=overview"
+                    .to_owned(),
+            ),
+        );
+        assert_eq!(
+            branched_record,
+            Entry::Link(Link::Recovery("recovery-1".to_owned()))
+        );
         assert_eq!(follow(&recoveries, &pane), None);
         assert_eq!(follow(&recoveries, &branched), None);
         assert_eq!(follow(&branched, &recoveries), None);
@@ -10291,6 +10539,12 @@ mod tests {
             follow(&Entry::Nav, &recoveries),
             Some((Screen::Recoveries, None))
         );
+        assert_eq!(
+            follow(&recoveries, &record),
+            Some((Screen::Recovery, Some(Link::Recovery("recovery-1".to_owned()))))
+        );
+        assert_eq!(follow(&record, &record_overview), None);
+        assert_eq!(follow(&record, &recoveries), Some((Screen::Recoveries, None)));
         assert_eq!(follow(&recoveries, &recoveries), None);
         let root = entry_for("acme", Some("/people/acme".to_owned()));
         assert_eq!(follow(&recoveries, &root), Some((Screen::Home, None)));
@@ -10315,6 +10569,39 @@ mod tests {
             );
         }
         for raw in [
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1?recordSection=overview",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1/overview?section=overview#top",
+        ] {
+            assert!(recoveries_query_ok(raw), "{raw}");
+        }
+        for raw in [
+            "/holdings/acme/people-organization/people/payroll/recoveries",
+            "/holdings/acme/@record/people-organization/people/payroll/recoveries",
+            "/holdings/acme/branches/main/people-organization/people/payroll/recoveries",
+            "/holdings/acme/departments/ops/people-organization/people/payroll/recoveries",
+            "/holdings/acme/branches/main/departments/ops/people-organization/people/payroll/recoveries",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1/overview",
+            "/holdings/acme/@record/people-organization/people/payroll/recoveries/recovery-1/overview?recordSection=overview",
+            "/holdings/acme/branches/main/@record/people-organization/people/payroll/recoveries/recovery-1/overview",
+        ] {
+            assert_ne!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1/overview?section=overview#top"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::Recovery("recovery-1".to_owned()))
+        );
+        for raw in [
             "/holdings/other/people-organization/people/payroll/recoveries",
             "/holdings/other/@record/people-organization/people/payroll/recoveries",
             "/holdings/ACME/people-organization/people/payroll/recoveries",
@@ -10333,11 +10620,17 @@ mod tests {
             "/holdings/acme/foo/main/people-organization/people/payroll/recoveries",
             "/holdings/acme/branches/../people-organization/people/payroll/recoveries",
             "/holdings/acme/branches/main/people-organization/people/payroll/recoveries?recordSection=history",
-            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1",
-            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1/overview",
-            "/holdings/acme/people-organization/people/payroll/recoveries/overview",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1?recordSection=history",
             "/holdings/acme/people-organization/people/payroll/recoveries/",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1/",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1/history",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1/Overview",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1/overview/extra",
+            "/holdings/acme/people-organization/people/payroll/recoveries/ recovery-1",
+            "/holdings/acme/people-organization/people/payroll/recoveries//overview",
+            "/holdings/acme/people-organization/people/payroll/recoveries/recovery-1%zz",
             "/holdings/other/people-organization/people/payroll/recoveries/recovery-1",
+            "/holdings/other/people-organization/people/payroll/recoveries/recovery-1/overview",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -10413,6 +10706,11 @@ mod tests {
             production.matches("RecoveryList(port.0, slug)").count(),
             1
         );
+        assert_eq!(
+            production.matches("RecoveryRecord(port.0, slug, id)").count(),
+            1
+        );
+        assert!(production.contains("Entry::Link(Link::Recovery(id.to_string()))"));
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];
         let gate_at = mount.find("Gate::Open").expect("gate");
@@ -10421,7 +10719,9 @@ mod tests {
             .find("entry_for(&stand.slug, raw_route(&stand.slug))")
             .expect("entry");
         let recoveries_at = mount.find("RecoveriesView").expect("recoveries view");
+        let recovery_at = mount.find("RecoveryView").expect("recovery view");
         assert!(gate_at < port_at && port_at < entry_at && entry_at < recoveries_at);
+        assert!(entry_at < recovery_at);
         assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));
@@ -11014,7 +11314,39 @@ mod tests {
                 "acme",
                 Some("/holdings/acme/people-organization/people/organization/drafts/draft-1/review".to_owned())
             ),
-            Entry::Nav
+            Entry::Link(Link::OrgDraftReview("draft-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/other/people-organization/people/organization/drafts/draft-1/review".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/holdings/ACME/people-organization/people/organization/drafts/draft-1/review",
+            "/holdings/acme/people-organization/people/organization/drafts/has space/review",
+            "/holdings/acme/people-organization/people/organization/drafts/%2e%2e/review",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/review/",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/review/extra",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/review?recordSection=history",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/review?recordSection=%zz",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/Review",
+            "/holdings/acme/branches//people-organization/people/organization/drafts/draft-1/review",
+            "/holdings/acme/foo/people-organization/people/organization/drafts/draft-1/review",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/holdings/acme/people-organization/people/organization/drafts/{}/review", "x".repeat(181)))
+            ),
+            Entry::Unavailable
         );
         assert_eq!(
             entry_for(
@@ -12459,7 +12791,10 @@ mod tests {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Unavailable, "{raw}");
         }
         assert!(!evaluation_list_query_ok("/holdings/acme/people-organization/people/evaluation?recordSection=history"));
-        assert_eq!(entry_for("acme", Some("/holdings/acme/people-organization/people/evaluation/criteria".to_owned())), Entry::Nav);
+        let criteria = entry_for("acme", Some("/holdings/acme/people-organization/people/evaluation/criteria".to_owned()));
+        assert_eq!(criteria, Entry::List(Screen::EvaluationCriteria));
+        assert_eq!(follow(&list, &criteria), Some((Screen::EvaluationCriteria, None)));
+        assert_eq!(follow(&criteria, &criteria), None);
         assert_eq!(entry_for("acme", Some("/holdings/acme/people-organization/people/evaluation/cycles".to_owned())), Entry::List(Screen::EvaluationCycles));
         assert_eq!(entry_for("acme", Some("/holdings/acme/people-organization/people/evaluation/graph".to_owned())), Entry::List(Screen::EvaluationGraph));
         let source = include_str!("people.rs");
@@ -12543,7 +12878,7 @@ mod tests {
     }
 
     #[test]
-    fn holding_org_draft_record_route_opens_record_and_review_stays_unmounted() {
+    fn holding_org_draft_record_and_review_routes_open_typed_screens() {
         assert_eq!(Screen::OrgDraftRecord.key(), "people-org-draft-record");
         assert_eq!(Screen::OrgDraftRecord.label(), "Organization draft");
         assert_ne!(Screen::OrgDraftRecord.key(), Screen::OrgDrafts.key());
@@ -12586,8 +12921,30 @@ mod tests {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Unavailable, "{raw}");
         }
         assert_eq!(entry_for("acme", Some(format!("/holdings/acme/people-organization/people/organization/drafts/{}", "x".repeat(181)))), Entry::Unavailable);
-        assert_eq!(entry_for("acme", Some("/holdings/acme/people-organization/people/organization/drafts/draft-1/review".to_owned())), Entry::Nav);
-        assert_eq!(entry_for("acme", Some("/holdings/acme/branches/main/people-organization/people/organization/drafts/draft-1/review".to_owned())), Entry::Nav);
+        assert_eq!(Screen::OrgDraftReview.key(), "people-org-draft-review");
+        assert_eq!(Screen::OrgDraftReview.label(), "Organization draft review");
+        assert_ne!(Screen::OrgDraftReview.key(), Screen::OrgDraftRecord.key());
+        let review_want = Entry::Link(Link::OrgDraftReview("draft-1".to_owned()));
+        assert_eq!(entry_for("acme", Some("/holdings/acme/people-organization/people/organization/drafts/draft-1/review".to_owned())), review_want);
+        assert_eq!(entry_for("acme", Some("/holdings/acme/branches/main/people-organization/people/organization/drafts/draft-1/review".to_owned())), review_want);
+        assert_eq!(entry_for("acme", Some("/holdings/acme/departments/ops/people-organization/people/organization/drafts/draft-1/review?recordSection=overview".to_owned())), review_want);
+        assert_eq!(follow(&Entry::Nav, &review_want), Some((Screen::OrgDraftReview, Some(Link::OrgDraftReview("draft-1".to_owned())))));
+        assert_eq!(follow(&record, &review_want), Some((Screen::OrgDraftReview, Some(Link::OrgDraftReview("draft-1".to_owned())))));
+        assert_eq!(follow(&review_want, &record), Some((Screen::OrgDraftRecord, Some(Link::OrgDraftRecord("draft-1".to_owned())))));
+        assert_eq!(follow(&review_want, &review_want), None);
+        for raw in [
+            "/holdings/other/people-organization/people/organization/drafts/draft-1/review",
+            "/holdings/ACME/people-organization/people/organization/drafts/draft-1/review",
+            "/holdings/acme/people-organization/people/organization/drafts/has space/review",
+            "/holdings/acme/people-organization/people/organization/drafts/%2e%2e/review",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/review/",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/review/extra",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/review?recordSection=history",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/review?recordSection=%zz",
+            "/holdings/acme/people-organization/people/organization/drafts/draft-1/Review",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Unavailable, "{raw}");
+        }
         assert_eq!(entry_for("acme", Some("/holdings/acme/people-organization/people/organization/drafts".to_owned())), Entry::List(Screen::OrgDrafts));
         let source = include_str!("people.rs");
         let tests_at = source.find("#[cfg(test)]").expect("tests");
@@ -12605,6 +12962,14 @@ mod tests {
         let entry_at = mount.find("entry_for(&stand.slug, raw_route(&stand.slug))").expect("entry");
         let record_at = mount.find("OrgDraftRecordView").expect("org draft record view");
         assert!(gate_at < port_at && port_at < entry_at && entry_at < record_at);
+        assert!(production.contains("Entry::Link(Link::OrgDraftReview(id))"));
+        assert_eq!(production.matches("Entry::Link(Link::OrgDraftReview(id))").count(), 2);
+        assert!(production.contains("OrgDraftReviewRecord(port.0, slug, id)"));
+        assert_eq!(production.matches("OrgDraftReviewRecord(port.0, slug, id)").count(), 1);
+        assert!(production.contains("Entry::Link(Link::OrgDraftReview(_)) => Screen::OrgDraftReview"));
+        assert!(production.contains("\"review\""));
+        let review_at = mount.find("OrgDraftReviewView").expect("org draft review view");
+        assert!(entry_at < review_at);
         assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));

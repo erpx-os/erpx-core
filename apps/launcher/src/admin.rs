@@ -135,6 +135,7 @@ enum Entry {
     ManageErpx,
     Organization,
     Operations,
+    BackupRecovery,
     DirectoryObjects,
     DirectoryWork(Option<String>),
     Accounts,
@@ -305,6 +306,28 @@ fn operations_entry(raw: &str) -> bool {
     count == 1 && value.as_deref() == Some("operations")
 }
 
+fn backup_recovery_entry(raw: &str) -> bool {
+    let head = raw.split('#').next().unwrap_or_default();
+    let Some((path, query)) = head.split_once('?') else {
+        return false;
+    };
+    if !admin_section_root(path) {
+        return false;
+    }
+    let mut count = 0;
+    let mut value = None;
+    for pair in query.split('&') {
+        if pair == "product" {
+            count += 1;
+            value = None;
+        } else if let Some(product) = pair.strip_prefix("product=") {
+            count += 1;
+            value = pct_strict(product);
+        }
+    }
+    count == 1 && value.as_deref() == Some("backup_recovery")
+}
+
 fn organization_entry(raw: &str) -> bool {
     let head = raw.split('#').next().unwrap_or_default();
     let Some((path, query)) = head.split_once('?') else {
@@ -439,6 +462,13 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if operations_entry(&raw) {
         return if slug == "erpx" {
             Entry::Operations
+        } else {
+            Entry::Unavailable
+        };
+    }
+    if backup_recovery_entry(&raw) {
+        return if slug == "erpx" {
+            Entry::BackupRecovery
         } else {
             Entry::Unavailable
         };
@@ -625,6 +655,16 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
         && (parts.len() == 5 || (parts.len() == 6 && parts[5].is_empty()))
     {
         return Entry::ManageErpx;
+    }
+    if parts.len() >= 5
+        && parts[1] == "holdings"
+        && parts[2] == "erpx"
+        && parts[3] == "erpx-management"
+        && parts[4] == "backup-recovery"
+        && slug == "erpx"
+        && (parts.len() == 5 || (parts.len() == 6 && parts[5].is_empty()))
+    {
+        return Entry::BackupRecovery;
     }
     if parts.len() >= 5
         && parts[1] == "holdings"
@@ -2377,6 +2417,48 @@ pub fn AdminStandalone() -> Element {
             }
         };
     }
+    if entry == Entry::BackupRecovery {
+        let platform_key = port_key(
+            &stand.base,
+            &stand.slug,
+            &stand.headers,
+            None,
+            held_user.as_deref(),
+        );
+        let current = port_memo.read().clone();
+        let cached = current.3.clone();
+        let platform_port = match cached {
+            Some((stored, built)) if stored == platform_key => built,
+            _ => {
+                let mut platform_http = HttpAdminPort::new(
+                    stand.base.clone(),
+                    stand.slug.clone(),
+                    stand.headers.clone(),
+                    erpx_ui::live_transport(),
+                );
+                if let Some(user_id) = held_user.clone() {
+                    platform_http = platform_http.with_context_user(user_id);
+                }
+                let built: Arc<dyn AdminPort> = Arc::new(platform_http);
+                port_memo.set((
+                    current.0,
+                    current.1,
+                    current.2,
+                    Some((platform_key, built.clone())),
+                ));
+                built
+            }
+        };
+        let scope = format!(
+            "{}\u{1f}backup-recovery",
+            scope_key(&slug, &platform_port)
+        );
+        return rsx! {
+            div { key: "{scope}",
+                { OperationsSection(platform_port, slug, None, None) }
+            }
+        };
+    }
     if entry == Entry::DirectoryObjects {
         let scope = format!("{}\u{1f}directory-objects", scope_key(&slug, &port));
         return rsx! {
@@ -2785,6 +2867,7 @@ pub fn AdminStandalone() -> Element {
         | Entry::ManageErpx
         | Entry::Organization
         | Entry::Operations
+        | Entry::BackupRecovery
         | Entry::DirectoryObjects
         | Entry::DirectoryWork(..)
         | Entry::Accounts
@@ -3226,6 +3309,86 @@ mod tests {
         assert!(branch.contains(".with_context_user(user_id)"), "{branch}");
         assert!(!branch.contains(".with_context(context)"), "{branch}");
         assert!(!branch.contains("OperationsSection(port, slug"), "{branch}");
+    }
+
+    #[test]
+    fn backup_recovery_section_opens_only_on_erpx_shared_entry() {
+        for raw in [
+            "/?product=backup_recovery",
+            "/product-entry?product=backup_recovery",
+            "/?product=backup_recovery&tab=health",
+            "/?product=%62ackup_recovery",
+            "/holdings/erpx/erpx-management/backup-recovery",
+            "/holdings/erpx/erpx-management/backup-recovery/",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::BackupRecovery,
+                "{raw}"
+            );
+        }
+        for slug in ["acme", "local", ""] {
+            assert_eq!(
+                super::entry_for(slug, Some("/?product=backup_recovery".to_owned())),
+                super::Entry::Unavailable,
+                "{slug}"
+            );
+            assert_ne!(
+                super::entry_for(slug, Some("/holdings/erpx/erpx-management/backup-recovery".to_owned())),
+                super::Entry::BackupRecovery,
+                "{slug}"
+            );
+        }
+        for raw in [
+            "/?product=backup_recovery&product=backup_recovery",
+            "/?product",
+            "/?product=",
+            "/?product=Backup_Recovery",
+            "/?product=backup-recovery",
+            "/?product=backup_recoveryx",
+            "/nowhere?product=backup_recovery",
+            "/?product=operations",
+        ] {
+            assert_ne!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::BackupRecovery,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_mount_dispatches_backup_recovery_to_operations_screen() {
+        let source = include_str!("admin.rs");
+        let start = source.find("pub fn AdminStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let backup_at = mount
+            .find("entry == Entry::BackupRecovery")
+            .expect("backup recovery branch");
+        let screen_at = mount[backup_at..]
+            .find("OperationsSection(platform_port, slug, None, None)")
+            .map(|at| backup_at + at)
+            .expect("screen");
+        let view = mount
+            .find("AdminRoot(port, slug, detail_kind, detail_id)")
+            .expect("view");
+        assert!(entry_at < backup_at && backup_at < screen_at && screen_at < view);
+        let branch = &mount[backup_at..screen_at];
+        assert!(branch.contains("HttpAdminPort::new"), "{branch}");
+        assert!(branch.contains(".with_context_user(user_id)"), "{branch}");
+        assert!(!branch.contains(".with_context(context)"), "{branch}");
+        assert!(!branch.contains("OperationsSection(port, slug"), "{branch}");
+        assert!(branch.contains("let platform_key = port_key("), "{branch}");
+        assert!(branch.contains("held_user.as_deref()"), "{branch}");
+        assert!(branch.contains("current.3.clone()"), "{branch}");
+        assert!(branch.contains("stored == platform_key"), "{branch}");
+        assert!(branch.contains("port_memo.set(("), "{branch}");
+        assert!(branch.contains("scope_key(&slug, &platform_port)"), "{branch}");
     }
 
     #[test]
@@ -5745,15 +5908,15 @@ mod tests {
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
         assert!(mount.contains("&stand.headers,"));
-        assert_eq!(mount.matches("HttpAdminPort::new").count(), 5);
+        assert_eq!(mount.matches("HttpAdminPort::new").count(), 6);
         assert_eq!(mount.matches("Arc::new(http)").count(), 1);
-        assert_eq!(mount.matches("Arc::new(platform_http)").count(), 4);
+        assert_eq!(mount.matches("Arc::new(platform_http)").count(), 5);
         assert_eq!(mount.matches(".with_context(context)").count(), 1);
         assert_eq!(
             mount.matches("let platform_key = port_key(\n            &stand.base,\n            &stand.slug,\n            &stand.headers,\n            None,\n            held_user.as_deref(),\n        );").count(),
-            4
+            5
         );
-        assert_eq!(mount.matches("stored == platform_key").count(), 4);
+        assert_eq!(mount.matches("stored == platform_key").count(), 5);
         let platform = super::port_key(
             "http://127.0.0.1:3100",
             "acme",
@@ -9133,6 +9296,22 @@ mod tests {
                 super::Entry::Operations,
                 "{root}"
             );
+            assert_eq!(
+                super::entry_for(
+                    "erpx",
+                    Some(format!("{root}?product=backup_recovery"))
+                ),
+                super::Entry::BackupRecovery,
+                "{root}"
+            );
+            assert_eq!(
+                super::entry_for(
+                    "acme",
+                    Some(format!("{root}?product=backup_recovery"))
+                ),
+                super::Entry::Unavailable,
+                "{root}"
+            );
         }
         for raw in [
             "/dom?product=platform_administration",
@@ -9260,7 +9439,7 @@ mod tests {
         let mount = &rest[..end];
         assert!(mount.contains("AdminRoot(port, slug, detail_kind, detail_id)"));
         assert!(!mount.contains("AdminEntry("));
-        assert_eq!(mount.matches("div { key: \"{scope}\"").count(), 30);
+        assert_eq!(mount.matches("div { key: \"{scope}\"").count(), 32);
         assert!(mount.contains("admin-root"));
         assert!(mount.contains("detail_kind.as_deref().unwrap_or_default()"));
         assert!(mount.contains("detail_id.as_deref().unwrap_or_default()"));

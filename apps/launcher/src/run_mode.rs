@@ -9,7 +9,7 @@ pub const SKIP_LOCAL_DISCOVERY_ONCE_ENV: &str = "ERPX_SKIP_LOCAL_DISCOVERY_ONCE"
 
 const DENIED_HOSTS: [&str; 2] = ["erpx.jesadakorn.com", "console-erpx.jesadakorn.com"];
 
-const PRODUCTS: [crate::select::Product; 24] = [
+const PRODUCTS: [crate::select::Product; 25] = [
     crate::select::Product::Finance,
     crate::select::Product::Sales,
     crate::select::Product::Assets,
@@ -34,6 +34,7 @@ const PRODUCTS: [crate::select::Product; 24] = [
     crate::select::Product::Forms,
     crate::select::Product::Booking,
     crate::select::Product::Account,
+    crate::select::Product::Operations,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1412,6 +1413,14 @@ mod tests {
             (
                 crate::select::Selection::Product(crate::select::Product::Admin),
                 "ERPX_ADMIN_BASE_URL",
+            ),
+            (
+                crate::select::Selection::Product(crate::select::Product::Operations),
+                "ERPX_OPERATIONS_BASE_URL",
+            ),
+            (
+                crate::select::Selection::Saved(crate::select::Product::Operations),
+                "ERPX_OPERATIONS_BASE_URL",
             ),
         ] {
             let setting = |requested: &str| {

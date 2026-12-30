@@ -2536,6 +2536,19 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn checked_out_cart_order<'a>(&'a self, _cart: &'a EcCart) -> Fut<'a, EcCheckout> {
+        Box::pin(async move { Err(SalesError::Forbidden) })
+    }
+    fn submit_ecommerce_cart<'a>(
+        &'a self,
+        _cart: &'a EcCart,
+        _order_date: &'a str,
+        _due_date: &'a str,
+    ) -> Fut<'a, (EcCart, EcCheckout)> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable("Cart checkout is unavailable.".into()))
+        })
+    }
     fn ecommerce_checkout<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EcCheckout>> {
         Box::pin(async move {
             Err(SalesError::Unavailable(
@@ -3774,6 +3787,33 @@ fn ec_line_of(row: &Value) -> Option<EcLine> {
         price_minor,
         ordinal,
     })
+}
+
+fn ec_verified_org<'a>(
+    scope: &'a Value,
+    context: &Context,
+    actor: &str,
+) -> Result<(Option<&'a str>, Option<&'a str>), SalesError> {
+    let resolve = |slug_key: &str, id_key: &str, selected: Option<&str>| {
+        match (scope.get(slug_key), scope.get(id_key), selected) {
+            (Some(Value::Null), Some(Value::Null), None) => Ok(None),
+            (Some(Value::String(slug)), Some(Value::String(id)), Some(wanted))
+                if slug == wanted && cart_id_like(id) => Ok(Some(id.as_str())),
+            _ => Err(SalesError::Forbidden),
+        }
+    };
+    if scope["userId"].as_str() != Some(actor)
+        || scope["companyId"].as_str() != Some(context.company())
+        || scope["assignmentId"].as_str() != Some(context.assignment())
+        || scope["assignmentVersion"].as_u64() != Some(context.assignment_version())
+        || scope["revision"].as_u64() != Some(context.revision())
+    {
+        return Err(SalesError::Forbidden);
+    }
+    Ok((
+        resolve("branchSlug", "branchId", context.branch())?,
+        resolve("departmentSlug", "departmentId", context.department())?,
+    ))
 }
 
 fn ec_cart_of(
@@ -10585,7 +10625,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            cancel_receipt_of(&data_of(&reply.body)?, id, expected_version)
+            let receipt = cancel_receipt_of(&data_of(&reply.body)?, id, expected_version)?;
+            self.cancel_readback(&receipt).await?;
+            Ok(receipt)
         })
     }
 
@@ -10661,7 +10703,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            reserve_receipt_of(&data_of(&reply.body)?, id, expected_version)
+            let receipt = reserve_receipt_of(&data_of(&reply.body)?, id, expected_version)?;
+            self.doc_readback(&receipt.id, "sales", receipt.version).await?;
+            Ok(receipt)
         })
     }
 
@@ -10931,7 +10975,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             let want = format!("order-{key}");
-            doc_receipt_of(&data_of(&reply.body)?, &want, 1)
+            let receipt = doc_receipt_of(&data_of(&reply.body)?, &want, 1)?;
+            self.doc_readback(&receipt.id, input.kind.trim(), receipt.version).await?;
+            Ok(receipt)
         })
     }
 
@@ -10968,7 +11014,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             let want = expected_version.checked_add(1).ok_or_else(|| {
                 SalesError::Unavailable("document receipt version mismatch".into())
             })?;
-            doc_receipt_of(&data_of(&reply.body)?, id, want)
+            let receipt = doc_receipt_of(&data_of(&reply.body)?, id, want)?;
+            self.doc_readback(&receipt.id, input.kind.trim(), receipt.version).await?;
+            Ok(receipt)
         })
     }
 
@@ -12826,31 +12874,24 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     "ecommerce cart context is required".into(),
                 ));
             };
-            let company = context.company().to_owned();
-            let branch = context.branch().map(str::to_owned);
-            let department = context.department().map(str::to_owned);
-            if !cart_id_like(&company)
-                || branch
-                    .as_deref()
-                    .is_some_and(|held| !cart_id_like(held))
-                || department
-                    .as_deref()
-                    .is_some_and(|held| !cart_id_like(held))
-            {
-                return Err(SalesError::Invalid(
-                    "ecommerce cart context is required".into(),
-                ));
+            let actor = self.context_user.as_deref().filter(|id| cart_id_like(id))
+                .ok_or(SalesError::Forbidden)?;
+            if !cart_id_like(context.company()) {
+                return Err(SalesError::Forbidden);
             }
             let suffix = format!("/ecommerce/carts/{}", escape(id));
             let Some(reply) = self.get_opt(&suffix, &["CART_NOT_FOUND"])? else {
                 return Ok(None);
             };
+            let envelope: Value = serde_json::from_str(&reply.body)
+                .map_err(|_| SalesError::Unavailable("malformed ecommerce cart".into()))?;
+            let (branch, department) = ec_verified_org(&envelope["context"], context, actor)?;
             Ok(Some(ec_cart_of(
-                &data_of(&reply.body)?,
+                &envelope["data"],
                 id,
-                Some(&company),
-                branch.as_deref(),
-                department.as_deref(),
+                Some(context.company()),
+                branch,
+                department,
                 expected_version,
             )?))
         })
@@ -12931,6 +12972,89 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn checked_out_cart_order<'a>(&'a self, cart: &'a EcCart) -> Fut<'a, EcCheckout> {
+        Box::pin(async move { self.read_cart_order(cart, None) })
+    }
+    fn submit_ecommerce_cart<'a>(
+        &'a self,
+        cart: &'a EcCart,
+        order_date: &'a str,
+        due_date: &'a str,
+    ) -> Fut<'a, (EcCart, EcCheckout)> {
+        Box::pin(async move {
+            let (context, actor) = self.cart_actor(cart)?;
+            if !cart_id_like(&cart.id)
+                || cart.status != "open"
+                || cart.lines.is_empty()
+                || !(1..MAX_SAFE_VERSION).contains(&cart.version)
+                || !valid_date(order_date)
+                || !valid_date(due_date)
+                || due_date < order_date
+            {
+                return Err(SalesError::Invalid("Check the open cart and order dates.".into()));
+            }
+            let current = self.ecommerce_cart(&cart.id, Some(cart.version)).await?;
+            if current.as_ref() != Some(cart) {
+                return Err(SalesError::Conflict("Refresh the cart before checkout.".into()));
+            }
+            let body = serde_json::json!({
+                "entity": "checkout",
+                "cartId": cart.id,
+                "expectedVersion": cart.version,
+                "orderDate": order_date,
+                "dueDate": due_date,
+            });
+            let key = erpx_client::wire::command_key(
+                "ecommerce.checkout",
+                &[
+                    &self.slug,
+                    context.company(),
+                    context.assignment(),
+                    actor,
+                    &cart.id,
+                    &cart.version.to_string(),
+                    order_date,
+                    due_date,
+                ],
+            );
+            let reply = self.post(
+                "/ecommerce",
+                &body.to_string(),
+                &[
+                    ("content-type".into(), "application/json".into()),
+                    ("idempotency-key".into(), key),
+                ],
+            );
+            let unknown = || SalesError::Unavailable(
+                "Checkout could not be verified. Refresh the cart before changing the order.".into(),
+            );
+            let id = format!("ecommerce-checkout-{}", cart.id);
+            let conflicting_receipt = match reply {
+                Ok(reply) => {
+                    let envelope: Value = serde_json::from_str(&reply.body).unwrap_or(Value::Null);
+                    let receipt = &envelope["data"];
+                    let scope = &envelope["context"];
+                    scope["companyId"].as_str().is_some_and(|value| value != context.company())
+                        || scope["userId"].as_str().is_some_and(|value| value != actor)
+                        || receipt["id"].as_str().is_some_and(|value| value != id)
+                        || receipt["status"].as_str().is_some_and(|value| value != "submitted")
+                        || receipt["version"].as_i64().is_some_and(|value| value != 1)
+                }
+                Err(SalesError::Unavailable(_)) => false,
+                Err(reason) => return Err(reason),
+            };
+            let persisted = self.ecommerce_cart(&cart.id, Some(cart.version + 1)).await?
+                .ok_or_else(unknown)?;
+            let mut expected = cart.clone();
+            expected.status = "checked_out".into();
+            expected.version += 1;
+            if persisted != expected || conflicting_receipt {
+                return Err(unknown());
+            }
+            let checkout = self.read_cart_order(&persisted, Some((order_date, due_date)))?;
+            Ok((persisted, checkout))
+        })
+    }
     fn ecommerce_checkout<'a>(&'a self, id: &'a str) -> Fut<'a, Option<EcCheckout>> {
         Box::pin(async move {
             if !cart_id_like(id) {
@@ -12971,6 +13095,77 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
 }
 
 impl<T: Transport> HttpSalesPort<T> {
+    fn cart_actor(&self, cart: &EcCart) -> Result<(&Context, &str), SalesError> {
+        let context = self.context.as_ref().ok_or(SalesError::Forbidden)?;
+        if !cart_id_like(context.company())
+            || context.company() != cart.company_id
+            || !cart_id_like(&cart.branch_id)
+            || cart.department_id.as_deref().is_some_and(|id| !cart_id_like(id))
+        {
+            return Err(SalesError::Forbidden);
+        }
+        let actor = self.context_user.as_deref().filter(|user| cart_id_like(user))
+            .ok_or(SalesError::Forbidden)?;
+        Ok((context, actor))
+    }
+
+    fn read_cart_order(
+        &self,
+        cart: &EcCart,
+        dates: Option<(&str, &str)>,
+    ) -> Result<EcCheckout, SalesError> {
+        let (context, actor) = self.cart_actor(cart)?;
+        let unknown = || SalesError::Unavailable("The sales order could not be verified.".into());
+        if !cart_id_like(&cart.id) || cart.status != "checked_out" || !(2..=MAX_SAFE_VERSION).contains(&cart.version) {
+            return Err(unknown());
+        }
+        let id = format!("ecommerce-checkout-{}", cart.id);
+        let detail = self.get_opt(&format!("/ecommerce?id={}", escape(&id)), &["CHECKOUT_NOT_FOUND"])?
+            .ok_or_else(unknown)?;
+        let envelope: Value = serde_json::from_str(&detail.body).map_err(|_| unknown())?;
+        let (branch, department) = ec_verified_org(&envelope["context"], context, actor)?;
+        let data = &envelope["data"];
+        let checkout = ec_checkout_of(
+            &serde_json::json!({"checkout": data["checkout"]}).to_string(),
+            &id,
+            branch,
+            department,
+        )?;
+        let order = &data["order"]["order"];
+        if checkout.cart_id != cart.id
+            || checkout.cart_version != cart.version - 1
+            || checkout.channel_id != cart.channel_id
+            || checkout.party_id != cart.party_id
+            || checkout.warehouse_id != cart.warehouse_id
+            || checkout.branch_id != cart.branch_id
+            || checkout.department_id != cart.department_id
+            || checkout.status != checkout.order_state
+            || checkout.sales_order_id != format!("order-ecommerce-order-{}", cart.id)
+            || actor != checkout.created_by
+            || order["id"].as_str() != Some(checkout.sales_order_id.as_str())
+            || order["company_id"].as_str() != Some(context.company())
+            || order["branch_id"].as_str() != Some(cart.branch_id.as_str())
+            || null_text(order, "department_id") != Some(cart.department_id.clone())
+            || order["party_id"].as_str() != Some(cart.party_id.as_str())
+            || order["warehouse_id"].as_str() != Some(cart.warehouse_id.as_str())
+            || order["currency"].as_str() != Some(cart.currency.as_str())
+            || order["kind"] != "sales"
+            || order["state"].as_str() != Some(checkout.order_state.as_str())
+            || order["number"].as_str() != Some(checkout.number.as_str())
+            || order["version"] != checkout.sales_order_version
+            || order["created_by"].as_str() != Some(actor)
+            || dates.is_some_and(|(order_date, due_date)| {
+                checkout.status != "submitted"
+                    || checkout.version != 1
+                    || order["order_date"] != order_date
+                    || order["due_date"] != due_date
+            })
+        {
+            return Err(unknown());
+        }
+        Ok(checkout)
+    }
+
     async fn get_detail(
         &self,
         id: &str,
@@ -13053,6 +13248,38 @@ impl<T: Transport> HttpSalesPort<T> {
             {
                 Ok(())
             }
+            _ => Err(unknown()),
+        }
+    }
+
+    async fn cancel_readback(&self, receipt: &Receipt) -> Result<(), SalesError> {
+        let unknown = || {
+            SalesError::Unavailable(
+                "cancellation acknowledged but readback outcome unknown; retry with the same idempotency key"
+                    .into(),
+            )
+        };
+        match self.get_detail(&receipt.id, "sales", "sales order id is required").await {
+            Ok(Some(detail))
+                if detail.doc.id == receipt.id
+                    && detail.doc.state == receipt.state
+                    && detail.version == receipt.version =>
+            {
+                Ok(())
+            }
+            _ => Err(unknown()),
+        }
+    }
+
+    async fn doc_readback(&self, id: &str, kind: &str, version: i64) -> Result<(), SalesError> {
+        let unknown = || {
+            SalesError::Unavailable(
+                "document acknowledged but readback outcome unknown; retry with the same idempotency key"
+                    .into(),
+            )
+        };
+        match self.get_detail(id, kind, "sales order id is required").await {
+            Ok(Some(detail)) if detail.doc.id == id && detail.version == version => Ok(()),
             _ => Err(unknown()),
         }
     }
@@ -16485,12 +16712,18 @@ mod st_tests {
     struct StRec {
         log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
         reply: Arc<(u16, String)>,
+        reads: Vec<(String, String)>,
+        lost_post: bool,
+        first_cart: Option<String>,
     }
 
     impl StRec {
         fn new(status: u16, body: &str) -> Self {
             Self {
                 log: Arc::new(Mutex::new(Vec::new())),
+                reads: Vec::new(),
+                lost_post: false,
+                first_cart: None,
                 reply: Arc::new((status, body.to_owned())),
             }
         }
@@ -16511,9 +16744,17 @@ mod st_tests {
                 url.to_owned(),
                 headers.to_vec(),
             ));
+            if let Some(body) = &self.first_cart {
+                if self.calls().len() == 1 && url.ends_with("/ecommerce/carts/cart-1") {
+                    return Ok(TransportResponse { status: 200, body: body.clone() });
+                }
+            }
             Ok(TransportResponse {
                 status: self.reply.0,
-                body: self.reply.1.clone(),
+                body: self.reads.iter()
+                    .find(|(suffix, _)| url.ends_with(suffix.as_str()))
+                    .map(|(_, body)| body.clone())
+                    .unwrap_or_else(|| self.reply.1.clone()),
             })
         }
 
@@ -16528,6 +16769,9 @@ mod st_tests {
                 url.to_owned(),
                 headers.to_vec(),
             ));
+            if self.lost_post {
+                return Err("Connection interrupted.".into());
+            }
             Ok(TransportResponse {
                 status: self.reply.0,
                 body: self.reply.1.clone(),
@@ -16711,15 +16955,61 @@ mod st_tests {
         );
     }
 
+    fn ec_scope() -> Value {
+        serde_json::json!({
+            "userId": "user-1", "companyId": "co1", "assignmentId": "asg1",
+            "revision": 7, "assignmentVersion": 3,
+            "branchSlug": "bkk", "branchId": "bkk",
+            "departmentSlug": null, "departmentId": null
+        })
+    }
+
+    #[test]
+    fn ec_http_cart_matches_selected_slugs_to_authorized_ids_only() {
+        let mut scope = ec_scope();
+        scope["branchId"] = "branch-42".into();
+        scope["departmentSlug"] = "shop".into();
+        scope["departmentId"] = "dept-12".into();
+        let mut cart = ec_cart_row();
+        cart["branchId"] = "branch-42".into();
+        cart["departmentId"] = "dept-12".into();
+        let read = |scope: &Value, row: &Value| {
+            let body = serde_json::json!({"context": scope, "data": row}).to_string();
+            let rec = StRec::new(200, &body);
+            let port = st_http(rec.clone()).with_context_user("user-1").with_context(
+                Context::new("co1", "asg1", 7, 3, Some("bkk".into()), Some("shop".into())).expect("scope"),
+            );
+            let result = run(port.ecommerce_cart("cart-1", Some(2)));
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].2.iter().any(|(key, value)| key == "x-erpx-workspace-branch" && value == "bkk"));
+            assert!(calls[0].2.iter().any(|(key, value)| key == "x-erpx-workspace-department" && value == "shop"));
+            result
+        };
+        let got = read(&scope, &cart).expect("scope").expect("cart");
+        assert_eq!(got.branch_id, "branch-42");
+        assert_eq!(got.department_id.as_deref(), Some("dept-12"));
+        for key in ["branchId", "branchSlug", "departmentId", "departmentSlug", "userId",
+            "companyId", "assignmentId", "assignmentVersion", "revision"] {
+            let mut other = scope.clone();
+            other[key] = "other".into();
+            assert!(read(&other, &cart).is_err(), "{key}");
+            other[key] = Value::Null;
+            assert!(read(&other, &cart).is_err(), "{key}");
+        }
+        cart["branchId"] = "bkk".into();
+        assert!(read(&scope, &cart).is_err());
+    }
+
     #[test]
     fn ec_http_cart_gets_scoped_detail_with_current_context() {
         let body = serde_json::json!({
             "data": ec_cart_row(),
-            "context": {"userId": "user-1", "companyId": "co1"}
+            "context": ec_scope()
         })
         .to_string();
         let rec = StRec::new(200, &body);
-        let port = st_http(rec.clone());
+        let port = st_http(rec.clone()).with_context_user("user-1");
         let got = run(port.ecommerce_cart("cart-1", Some(2)))
             .expect("cart")
             .expect("match");
@@ -16753,7 +17043,7 @@ mod st_tests {
     #[test]
     fn ec_http_cart_denies_bad_id_version_missing_context_forbidden_and_foreign_row() {
         let rec = StRec::new(200, "{}");
-        let port = st_http(rec.clone());
+        let port = st_http(rec.clone()).with_context_user("user-1");
         assert!(matches!(
             run(port.ecommerce_cart("bad/id", None)),
             Err(SalesError::Invalid(_))
@@ -16791,7 +17081,7 @@ mod st_tests {
         let denied = st_http(StRec::new(
             403,
             r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
-        ));
+        )).with_context_user("user-1");
         assert_eq!(
             run(denied.ecommerce_cart("cart-1", None)),
             Err(SalesError::Forbidden)
@@ -16799,12 +17089,12 @@ mod st_tests {
         let missing = st_http(StRec::new(
             404,
             r#"{"error":{"code":"CART_NOT_FOUND","message":"Cart not found."}}"#,
-        ));
+        )).with_context_user("user-1");
         assert_eq!(run(missing.ecommerce_cart("cart-9", None)), Ok(None));
         let unmounted = st_http(StRec::new(
             404,
             r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
-        ));
+        )).with_context_user("user-1");
         assert_eq!(
             run(unmounted.ecommerce_cart("cart-1", None)),
             Err(SalesError::NotFound)
@@ -16813,8 +17103,8 @@ mod st_tests {
         foreign["companyId"] = Value::String("co2".to_owned());
         let stale = st_http(StRec::new(
             200,
-            &serde_json::json!({"data": foreign}).to_string(),
-        ));
+            &serde_json::json!({"data": foreign, "context": ec_scope()}).to_string(),
+        )).with_context_user("user-1");
         assert_eq!(
             run(stale.ecommerce_cart("cart-1", None)),
             Err(SalesError::Unavailable(
@@ -16825,8 +17115,8 @@ mod st_tests {
         other["id"] = Value::String("cart-9".to_owned());
         let wrong = st_http(StRec::new(
             200,
-            &serde_json::json!({"data": other}).to_string(),
-        ));
+            &serde_json::json!({"data": other, "context": ec_scope()}).to_string(),
+        )).with_context_user("user-1");
         assert_eq!(
             run(wrong.ecommerce_cart("cart-1", None)),
             Err(SalesError::Unavailable(
@@ -17634,6 +17924,124 @@ mod st_tests {
                 "malformed ecommerce checkout".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn ec_submit_cart_posts_checkout_then_checks_persisted_order_and_cart() {
+        let mut scope = ec_scope();
+        scope["branchId"] = "branch-42".into();
+        scope["departmentSlug"] = "shop".into();
+        scope["departmentId"] = "dept-12".into();
+        let mut open = ec_cart_row();
+        open["branchId"] = "branch-42".into();
+        open["departmentId"] = "dept-12".into();
+        let cart = ec_cart_of(&open, "cart-1", Some("co1"), Some("branch-42"), Some("dept-12"), None)
+            .expect("cart");
+        let context = Context::new("co1", "asg1", 7, 3, Some("bkk".into()), Some("shop".into()))
+            .expect("workspace");
+        let receipt = serde_json::json!({
+            "data": {"id": "ecommerce-checkout-cart-1", "status": "submitted", "version": 1},
+            "context": scope
+        });
+        let valid = receipt.to_string();
+        let foreign = serde_json::json!({"context":{"companyId":"co2","userId":"user-1"}}).to_string();
+        for (status, response, lost, creator, verified) in [
+            ("checked_out", valid.as_str(), false, "user-1", true),
+            ("checked_out", "{", false, "user-1", true),
+            ("checked_out", "{}", false, "user-1", true),
+            ("checked_out", "", true, "user-1", true),
+            ("checked_out", "", true, "user-2", false),
+            ("checked_out", foreign.as_str(), false, "user-1", false),
+            ("open", valid.as_str(), false, "user-1", false),
+        ] {
+            let mut checkout = ec_checkout_row();
+            checkout["id"] = "ecommerce-checkout-cart-1".into();
+            checkout["created_by"] = creator.into();
+            checkout["branch_id"] = "branch-42".into();
+            checkout["department_id"] = "dept-12".into();
+            let mut saved = open.clone();
+            saved["version"] = 3.into();
+            saved["status"] = status.into();
+            let detail = serde_json::json!({"context": scope, "data": {
+                "checkout": checkout,
+                "order": {"order": {
+                    "id": "order-ecommerce-order-cart-1", "company_id": "co1",
+                    "branch_id": "branch-42", "department_id": "dept-12", "party_id": "party-1",
+                    "warehouse_id": "wh-1", "currency": "THB", "kind": "sales",
+                    "state": "submitted", "number": "SO-1", "version": 3, "created_by": creator,
+                    "order_date": "2026-01-02", "due_date": "2026-01-09"
+                }}
+            }});
+            let mut rec = StRec::new(200, response);
+            rec.lost_post = lost;
+            rec.first_cart = Some(serde_json::json!({"data": open, "context": scope}).to_string());
+            rec.reads = vec![
+                ("/ecommerce?id=ecommerce-checkout-cart-1".into(), detail.to_string()),
+                ("/ecommerce/carts/cart-1".into(), serde_json::json!({"data": saved, "context": scope}).to_string()),
+            ];
+            let port = st_http(rec.clone()).with_context(context.clone()).with_context_user("user-1");
+            let result = run(port.submit_ecommerce_cart(&cart, "2026-01-02", "2026-01-09"));
+            let calls = rec.calls();
+            assert_eq!(calls[0].0, "GET");
+            assert!(calls[0].1.ends_with("/ecommerce/carts/cart-1"));
+            let calls = &calls[1..];
+            assert_eq!(calls.len(), if status == "open" || response == foreign.as_str() { 2 } else { 3 });
+            assert_eq!(calls[1].0, "GET");
+            assert!(calls[1].1.ends_with("/ecommerce/carts/cart-1"));
+            assert!(calls[1..].iter().all(|call| call.0 == "GET"));
+            assert!(calls[0].1.ends_with("/api/v1/holdings/acme/ecommerce"));
+            assert!(calls.iter().all(|call| call.2.iter().any(|(name, value)| {
+                name == "x-erpx-context-company" && value == "co1"
+            })));
+            let key = erpx_client::wire::command_key(
+                "ecommerce.checkout",
+                &["acme", "co1", "asg1", "user-1", "cart-1", "2", "2026-01-02", "2026-01-09"],
+            );
+            assert!(calls[0].2.iter().any(|(name, value)| name == "idempotency-key" && value == &key));
+            let body = calls[0].0.strip_prefix("POST ").expect("post");
+            assert_eq!(serde_json::from_str::<Value>(body).expect("body"), serde_json::json!({
+                "entity": "checkout", "cartId": "cart-1", "expectedVersion": 2,
+                "orderDate": "2026-01-02", "dueDate": "2026-01-09"
+            }));
+            if verified {
+                let (cart, checkout) = result.expect("verified");
+                assert_eq!(checkout.number, "SO-1");
+                let refreshed = run(port.checked_out_cart_order(&cart)).expect("refresh");
+                assert_eq!(refreshed, checkout);
+                assert_eq!(rec.calls().last().expect("read").0, "GET");
+                let other = st_http(rec.clone()).with_context(context.clone()).with_context_user("other");
+                assert!(run(other.checked_out_cart_order(&cart)).is_err());
+                assert_eq!(rec.calls().iter().filter(|call| call.0.starts_with("POST")).count(), 1);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn ec_submit_cart_denies_foreign_scope_bad_dates_and_revoked_access() {
+        let mut cart = ec_cart_of(&ec_cart_row(), "cart-1", Some("co1"), Some("bkk"), None, None)
+            .expect("cart");
+        let rec = StRec::new(403, "{}");
+        let unstamped = st_http(rec.clone());
+        assert_eq!(run(unstamped.submit_ecommerce_cart(&cart, "2026-01-02", "2026-01-09")), Err(SalesError::Forbidden));
+        let port = unstamped.with_context_user("user-1");
+        assert!(run(port.submit_ecommerce_cart(&cart, "2026-01-09", "2026-01-02")).is_err());
+        cart.company_id = "co2".into();
+        assert_eq!(run(port.submit_ecommerce_cart(&cart, "2026-01-02", "2026-01-09")), Err(SalesError::Forbidden));
+        assert!(rec.calls().is_empty());
+        cart.company_id = "co1".into();
+        assert_eq!(run(port.submit_ecommerce_cart(&cart, "2026-01-02", "2026-01-09")), Err(SalesError::Forbidden));
+        assert_eq!(rec.calls().len(), 1);
+        assert_eq!(rec.calls()[0].0, "GET");
+        let mut revoked = StRec::new(403, "{}");
+        revoked.first_cart = Some(serde_json::json!({"data": ec_cart_row(), "context": ec_scope()}).to_string());
+        let port = st_http(revoked.clone()).with_context_user("user-1");
+        assert_eq!(run(port.submit_ecommerce_cart(&cart, "2026-01-02", "2026-01-09")), Err(SalesError::Forbidden));
+        let calls = revoked.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[1].0.starts_with("POST "));
     }
 
     #[test]

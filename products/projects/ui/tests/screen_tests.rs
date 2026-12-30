@@ -5304,7 +5304,7 @@ fn stage_drafts_reject_locally() {
     assert_eq!(
         reserve_file_draft(&draft_set, &wrong_media, "", &rkey)
             .expect_err("wrong media must fail"),
-        "Select a PDF, image, or document between 1 byte and 10 MB."
+        "Select a PDF or image between 1 byte and 10 MB."
     );
     let empty = UploadFile {
         bytes: Arc::new(Vec::new()),
@@ -5333,10 +5333,38 @@ fn upload_media_type_and_file_rules() {
         upload_media_type("notes.bin", Some("application/pdf")).as_deref(),
         Some("application/pdf")
     );
+    assert_eq!(
+        upload_media_type("scan.png", None).as_deref(),
+        Some("image/png")
+    );
+    assert_eq!(
+        upload_media_type("photo.webp", None).as_deref(),
+        Some("image/webp")
+    );
+    assert_eq!(
+        upload_media_type("report.pdf", None).as_deref(),
+        Some("application/pdf")
+    );
     assert_eq!(upload_media_type("archive.rar", None), None);
     assert_eq!(
-        upload_media_type("sheet.xlsx", None).as_deref(),
-        Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        upload_media_type("photo.HEIC", None).as_deref(),
+        Some("image/heic")
+    );
+    assert_eq!(
+        upload_media_type("photo.heif", None).as_deref(),
+        Some("image/heif")
+    );
+    assert_eq!(
+        upload_media_type("photo.bin", Some("image/heif")).as_deref(),
+        Some("image/heif")
+    );
+    assert_eq!(upload_media_type("sheet.xlsx", None), None);
+    assert_eq!(upload_media_type("notes.txt", None), None);
+    assert_eq!(upload_media_type("animation.gif", None), None);
+    assert_eq!(upload_media_type("archive.zip", Some("application/zip")), None);
+    assert_eq!(
+        upload_media_type("report.docx", Some("application/msword")),
+        None
     );
     assert!(upload_file_ok(&sample_upload_file()));
     let mut renamed = sample_upload_file();

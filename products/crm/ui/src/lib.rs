@@ -38,7 +38,8 @@ pub use screens::{
     CalendarPanel,
     CaseHistoryPanel, CrmHome, CrmRedirect, MarketingCandidatePanel,
     MarketingReportsPanel, CRM_PIPELINE_VIEW, CRM_REPORTS_VIEW, crm_redirect_href, crm_redirect_label, crm_redirect_view,
-    IdentitiesPanel, LeadCapture, LeadGuestLinkPanel, LeadList, LeadRecord, OpportunityPanel,
+    IdentitiesPanel, LeadCapture, LeadGuestLinkPanel, LeadList, LeadRecord, OpportunitiesPanel,
+    OpportunityPanel,
     ReportsPanel,
     SalesProjectionPanel, WorkPanel,
     StageAction, account_row, activity_change_actions, activity_type_label, append_leads,
@@ -83,5 +84,6 @@ pub use screens::{
     marketing_candidate_href, marketing_report_candidate_href,
     marketing_touch_candidate_ids, marketing_touch_lead_ids,
     marketing_unattributed_ids, open_opportunity_row, open_opportunity_rows,
+    OPPORTUNITY_STAGES, forecast_line, forecast_totals, opportunity_stage_leads,
     opportunity_count_row, opportunity_count_rows, stay_row,
 };

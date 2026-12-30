@@ -2,24 +2,26 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::role_choice::{
-    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleError, RoleOption, RolePort, RoleWrap, go, is_current,
-    landing_path, pick_still_valid, roles_revoked, select_and_store_validated, visible_options,
+    go, is_current, landing_path, pick_still_valid, roles_revoked, select_and_store_validated,
+    visible_options, HttpRolePort, RoleError, RoleOption, RolePort, RoleWrap, CHANGED, FAIL,
+    NO_ROLE,
 };
-use crate::select::{Gate, gate};
+use crate::select::{gate, Gate};
 use crate::workspace_choice::{
-    ChoicePort, ChoiceWrap, EMPTY, HttpChoicePort, PreviewRole, choice_ui_key, direct_open_for,
-    go_to, live_scope, open_path, recovery_choices, visible_choices,
+    choice_context_key, choice_ui_key, direct_choice_for, fresh_choice, go_to, live_scope,
+    native_target, recovery_choices, visible_choices, ChoiceError, ChoicePort, ChoiceWrap,
+    HttpChoicePort, PreviewRole, EMPTY,
 };
 use dioxus::prelude::*;
 use erpx_apps_product_ui::screens::error_line;
 use erpx_apps_product_ui::{
-    AnnouncementCompose, Announcements, AppointmentCompose, Appointments, AppsHome, AppsPort, BytesTransport,
-    Calendar, CalendarView, CalendarViewAt, Conversation, ConversationList, DailyPlan,
-    ExecutiveList, ExecutiveRecord, HandbookCompose, HandbookEditorList, HandbookList,
-    HandbookRecord, HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList, NoticeRecord,
-    NotificationList, PeopleList, PostActions, PostComments, PostCompose, PostList, PostRecord,
-    RoomCompose, StaffTaskList, StaffTaskRecord, StoryCompose, StoryList, TeamCompose, TeamScreen,
-    TopicFollowForm, valid_plan_date,
+    valid_plan_date, AnnouncementCompose, Announcements, AppointmentCompose, Appointments,
+    AppsHome, AppsPort, BytesTransport, Calendar, CalendarView, CalendarViewAt, Conversation,
+    ConversationList, DailyPlan, ExecutiveList, ExecutiveRecord, HandbookCompose,
+    HandbookEditorList, HandbookList, HandbookRecord, HierarchyList, HttpAppsPort, MenuForm,
+    NoticeCompose, NoticeList, NoticeRecord, NotificationList, PeopleList, PostActions,
+    PostComments, PostCompose, PostList, PostRecord, RoomCompose, StaffTaskList, StaffTaskRecord,
+    StoryCompose, StoryList, TeamCompose, TeamScreen, TopicFollowForm,
 };
 
 #[derive(Clone)]
@@ -369,6 +371,8 @@ enum Link {
     PostComments(String),
     Notice(String),
     Conversation(String),
+    Conversations,
+    People,
     Team(String),
     Handbook(String),
     Executive(String, &'static str),
@@ -653,9 +657,7 @@ fn staff_tasks_entry(slug: &str, raw: &str) -> Entry {
     }
     if parts.len() == 4 || (parts.len() == 5 && parts[4].is_empty()) {
         return match staff_tasks_query(query) {
-            Some((queue, search, create)) => {
-                Entry::Link(Link::StaffTasks(queue, search, create))
-            }
+            Some((queue, search, create)) => Entry::Link(Link::StaffTasks(queue, search, create)),
             None => Entry::Unavailable,
         };
     }
@@ -784,6 +786,78 @@ fn notifications_entry(slug: &str, raw: &str) -> Entry {
     Entry::Link(Link::Notifications)
 }
 
+fn threads_entry(slug: &str, raw: &str) -> Entry {
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 5
+        || parts[1] != "holdings"
+        || parts[3] != "inbox"
+        || !(parts[4] == "messages" || parts[4] == "teams")
+    {
+        return Entry::Nav;
+    }
+    if !erpx_ui::valid_return_path(raw) || staff_task_secret_present(raw) {
+        return Entry::Unavailable;
+    }
+    if authority_param_present(raw) {
+        return Entry::Unavailable;
+    }
+    if parts[2].is_empty() || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    if parts.len() != 5 && !(parts.len() == 6 && parts[5].is_empty()) {
+        return Entry::Unavailable;
+    }
+    let mut room: Option<String> = None;
+    let mut person = false;
+    if let Some(query) = query {
+        if !query.is_empty() {
+            for pair in query.split('&') {
+                if pair.is_empty() {
+                    continue;
+                }
+                let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+                if raw_key.contains('%') {
+                    return Entry::Unavailable;
+                }
+                let Some(key) = staff_pct_decode(&raw_key.replace('+', " ")) else {
+                    return Entry::Unavailable;
+                };
+                let Some(value) = staff_pct_decode(&raw_value.replace('+', " ")) else {
+                    return Entry::Unavailable;
+                };
+                match key.as_str() {
+                    "room" => {
+                        if room.is_some() {
+                            return Entry::Unavailable;
+                        }
+                        let Some(id) = clean_id(&value) else {
+                            return Entry::Unavailable;
+                        };
+                        room = Some(id);
+                    }
+                    "person" => {
+                        if person || clean_id(&value).is_none() {
+                            return Entry::Unavailable;
+                        }
+                        person = true;
+                    }
+                    _ => return Entry::Unavailable,
+                }
+            }
+        }
+    }
+    match room {
+        Some(id) => Entry::Link(Link::Conversation(id)),
+        None if person => Entry::Link(Link::People),
+        None => Entry::Link(Link::Conversations),
+    }
+}
+
 fn project_scope_ok(raw: &str) -> bool {
     staff_pct_decode(raw).is_some_and(|value| {
         !value.is_empty()
@@ -807,9 +881,17 @@ fn project_scope_at(parts: &[&str]) -> Option<Result<usize, ()>> {
         && project_scope_ok(seg(6))
     {
         Some(Ok(7))
-    } else if seg(3) == "branches" && seg(5) == "@record" && seg(6) == "projects-routines" && project_scope_ok(seg(4)) {
+    } else if seg(3) == "branches"
+        && seg(5) == "@record"
+        && seg(6) == "projects-routines"
+        && project_scope_ok(seg(4))
+    {
         Some(Ok(6))
-    } else if seg(3) == "departments" && seg(5) == "@record" && seg(6) == "projects-routines" && project_scope_ok(seg(4)) {
+    } else if seg(3) == "departments"
+        && seg(5) == "@record"
+        && seg(6) == "projects-routines"
+        && project_scope_ok(seg(4))
+    {
         Some(Ok(6))
     } else if seg(3) == "branches"
         && seg(5) == "departments"
@@ -841,7 +923,9 @@ fn project_wbs_denied(slug: &str, raw: &str, at: usize) -> bool {
     if authority_param_present(raw) {
         return true;
     }
-    if staff_pct_decode(parts.get(at + 1).copied().unwrap_or_default()).as_deref() != Some("projects") {
+    if staff_pct_decode(parts.get(at + 1).copied().unwrap_or_default()).as_deref()
+        != Some("projects")
+    {
         return false;
     }
     if let Some(id_raw) = parts.get(at + 2) {
@@ -856,7 +940,9 @@ fn project_wbs_denied(slug: &str, raw: &str, at: usize) -> bool {
             || id.contains('/')
             || id.contains('\\')
             || id.contains('%')
-            || id.chars().any(|character| character.is_control() || character.is_whitespace())
+            || id
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
         {
             return true;
         }
@@ -934,10 +1020,12 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         if notifications != Entry::Nav {
             return notifications;
         }
+        let threads = threads_entry(slug, &raw);
+        if threads != Entry::Nav {
+            return threads;
+        }
     }
-    if holding_parts.get(1) == Some(&"holdings")
-        && holding_parts.get(3) == Some(&"staff-tasks")
-    {
+    if holding_parts.get(1) == Some(&"holdings") && holding_parts.get(3) == Some(&"staff-tasks") {
         return staff_tasks_entry(slug, &raw);
     }
     if holding_parts.get(1) == Some(&"holdings")
@@ -1021,6 +1109,8 @@ fn link_screen(link: &Link) -> Screen {
         Link::PostComments(_) => Screen::PostComments,
         Link::Notice(_) => Screen::Notice,
         Link::Conversation(_) => Screen::Conversation,
+        Link::Conversations => Screen::Conversations,
+        Link::People => Screen::People,
         Link::Team(_) => Screen::Team,
         Link::Handbook(_) => Screen::HandbookRecord,
         Link::Executive(..) => Screen::ExecutiveRecord,
@@ -1085,6 +1175,12 @@ fn synthesized_route(slug: &str) -> Option<String> {
         crate::select::setting("ERPX_APPS_CONVERSATION_ID").and_then(|value| clean_id(&value))
     {
         return Some(format!("/apps/{slug}/conversation/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_APPS_THREAD_ROOM_ID")
+        .and_then(|value| clean_id(&value))
+        .filter(|id| !id.contains(['&', '=', '#', '?']))
+    {
+        return Some(format!("/holdings/{slug}/inbox/messages?room={id}"));
     }
     if let Some(id) = crate::select::setting("ERPX_APPS_TEAM_ID").and_then(|value| clean_id(&value))
     {
@@ -1553,7 +1649,13 @@ fn RoleConfirmView(
     let mut failure = use_signal(String::new);
     let mut done = use_signal(|| None::<(String, RoleOption, RoleWrap, String, String, String)>);
     let chosen = pick.read().clone();
-    let done_now = live_done(&done.read().clone(), &company, chosen.as_ref(), &port, &next);
+    let done_now = live_done(
+        &done.read().clone(),
+        &company,
+        chosen.as_ref(),
+        &port,
+        &next,
+    );
     rsx! {
         div { class: "app-root",
             section { class: "app-card", aria_label: "Confirm role",
@@ -1607,15 +1709,43 @@ fn RoleConfirmView(
                                                     return;
                                                 }
                                                 let path = landing_path(&company, &next, &selected.href);
-                                                go(&path);
-                                                done.set(Some((
-                                                    company.clone(),
-                                                    picked.clone(),
-                                                    port.clone(),
-                                                    next.clone(),
-                                                    path,
-                                                    selected.href,
-                                                )));
+                                                #[cfg(not(target_arch = "wasm32"))]
+                                                {
+                                                    let _ = &path;
+                                                    if pick.read().as_ref() == Some(&picked)
+                                                        && *revision.read() == stamped
+                                                    {
+                                                        match port.0.list() {
+                                                            Ok(fresh)
+                                                                if is_current(
+                                                                    &fresh,
+                                                                    &company,
+                                                                    &picked,
+                                                                ) =>
+                                                            {
+                                                                let next_epoch = epoch
+                                                                    .read()
+                                                                    .wrapping_add(1);
+                                                                epoch.set(next_epoch);
+                                                                pick.set(None);
+                                                                screen.set(Screen::Home);
+                                                            }
+                                                            _ => failure.set(FAIL.to_owned()),
+                                                        }
+                                                    }
+                                                }
+                                                #[cfg(target_arch = "wasm32")]
+                                                {
+                                                    go(&path);
+                                                    done.set(Some((
+                                                        company.clone(),
+                                                        picked.clone(),
+                                                        port.clone(),
+                                                        next.clone(),
+                                                        path,
+                                                        selected.href,
+                                                    )));
+                                                }
                                             },
                                             Err(RoleError::Conflict(_)) => {
                                                 if !pick_current(
@@ -1665,18 +1795,19 @@ fn RoleConfirmView(
 fn WorkspaceChoiceRow(
     choice: crate::workspace_choice::WorkspaceChoice,
     port: ChoiceWrap,
+    slug: String,
     mut shown: Signal<Option<(String, Result<crate::workspace_choice::Preview, String>)>>,
 ) -> Element {
+    let mut failure = use_signal(String::new);
     let preview_key = choice.key.clone();
     let ui_key = choice_ui_key(&choice);
     let click_key = ui_key.clone();
     let preview_port = port.0.clone();
+    let open_port = port.0.clone();
     let opener = choice.clone();
+    let row_slug = slug.clone();
     let branch = choice.branch.clone();
-    let mine = shown
-        .read()
-        .as_ref()
-        .is_some_and(|(key, _)| key == &ui_key);
+    let mine = shown.read().as_ref().is_some_and(|(key, _)| key == &ui_key);
     let preview_now = shown.read().clone();
     rsx! {
         div { key: "{ui_key}", class: "app-scope-row",
@@ -1700,14 +1831,52 @@ fn WorkspaceChoiceRow(
                 },
                 "Preview"
             }
-            a {
+            button {
                 class: "app-btn",
-                href: "{open_path(&choice)}",
+                type: "button",
                 aria_label: "Open {choice.label}",
                 onclick: move |_| {
-                    go_to(&opener);
+                    failure.set(String::new());
+                    let fresh = match open_port.list() {
+                        Ok(fresh) => fresh,
+                        Err(error) => {
+                            failure.set(error.to_string());
+                            return;
+                        }
+                    };
+                    let Some((product, company_id)) =
+                        native_target(&fresh, &opener, &row_slug)
+                    else {
+                        failure.set(
+                            "This workspace is no longer available. Check again.".to_owned(),
+                        );
+                        return;
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let _ = (product, company_id);
+                        let picked = fresh_choice(&fresh, &opener);
+                        if picked.is_none_or(|picked| !go_to(picked)) {
+                            failure.set(
+                                "This workspace could not be opened. Try again.".to_owned(),
+                            );
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        match crate::switch_product(product, Some(company_id)) {
+                            Ok(true) => {}
+                            Ok(false) => failure.set(
+                                "This workspace could not be opened here. Try again.".to_owned(),
+                            ),
+                            Err(error) => failure.set(error),
+                        }
+                    }
                 },
                 "Open"
+            }
+            if !failure.read().is_empty() {
+                p { class: "app-error", role: "alert", "{failure.read().clone()}" }
             }
         }
         if mine {
@@ -1738,6 +1907,7 @@ fn WorkspaceChoiceRow(
 #[component]
 fn WorkspaceChoiceView(
     port: ChoiceWrap,
+    slug: String,
     mut epoch: Signal<u64>,
     open: bool,
     scope: Option<erpx_ui::NavScope>,
@@ -1750,23 +1920,49 @@ fn WorkspaceChoiceView(
         let _seen = epoch.read();
         async move { p.list() }
     });
-    let shown =
-        use_signal(|| None::<(String, Result<crate::workspace_choice::Preview, String>)>);
-    let mut direct_done = use_signal(|| false);
+    let shown = use_signal(|| None::<(String, Result<crate::workspace_choice::Preview, String>)>);
+    let mut direct_done = use_signal(|| None::<String>);
     let effect_scope = scope.clone();
     let effect_grant = grant.clone();
+    let effect_slug = slug.clone();
+    let direct_port = port.0.clone();
     use_effect(move || {
-        if *direct_done.read() {
+        let Some(inner_scope) = &effect_scope else {
+            return;
+        };
+        let ctx_key = choice_context_key(&effect_slug, inner_scope);
+        if direct_done.read().as_ref() == Some(&ctx_key) {
             return;
         }
-        if let Some(Ok(choices)) = &*list.read() {
-            if let Some(inner_scope) = &effect_scope
-                && let Some(path) =
-                    direct_open_for(choices, open, inner_scope, &effect_grant, now_ms)
-            {
-                direct_done.set(true);
-                go(&path);
+        let choices = match &*list.read() {
+            Some(Ok(choices)) => choices.clone(),
+            _ => return,
+        };
+        let Some(opener) =
+            direct_choice_for(choices.as_slice(), open, inner_scope, &effect_grant, now_ms)
+        else {
+            return;
+        };
+        let Ok(fresh) = direct_port.list() else {
+            return;
+        };
+        let Some((product, company_id)) = native_target(&fresh, &opener, &effect_slug) else {
+            return;
+        };
+        let mut launched = false;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (product, company_id);
+            if let Some(picked) = fresh_choice(&fresh, &opener) {
+                launched = go_to(picked);
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            launched = matches!(crate::switch_product(product, Some(company_id)), Ok(true));
+        }
+        if launched {
+            direct_done.set(Some(ctx_key));
         }
     });
     let got = list.read().clone();
@@ -1808,7 +2004,7 @@ fn WorkspaceChoiceView(
                     },
                     Some(Ok(_)) => rsx! {
                         for (ui_key, choice) in shown_rows {
-                            WorkspaceChoiceRow { key: "{ui_key}", choice: choice, port: port.clone(), shown: shown }
+                            WorkspaceChoiceRow { key: "{ui_key}", choice: choice, port: port.clone(), slug: slug.clone(), shown: shown }
                         }
                     },
                 }
@@ -1835,9 +2031,7 @@ fn live_nav_proven(
         work.valid()
             && work.company_id() == Some(context.company())
             && (work.branch_slug() == context.branch()
-                || (branch_proven
-                    && work.branch_slug().is_none()
-                    && context.branch().is_some()))
+                || (branch_proven && work.branch_slug().is_none() && context.branch().is_some()))
     }) else {
         return (None, erpx_ui::NavGrant::dead());
     };
@@ -1909,8 +2103,7 @@ fn shown_screens(
         })
         .collect();
     let mut seen_ids: BTreeSet<String> = core.iter().map(|item| item.id().to_owned()).collect();
-    let mut seen_hrefs: BTreeSet<String> =
-        core.iter().map(|item| item.href().to_owned()).collect();
+    let mut seen_hrefs: BTreeSet<String> = core.iter().map(|item| item.href().to_owned()).collect();
     let mut kept: Vec<erpx_ui::SupplementaryEntry> = Vec::new();
     for entry in supplementary {
         if !entry.approved()
@@ -1945,7 +2138,8 @@ fn shown_screens(
             let extra = merged
                 .iter()
                 .filter(|item| {
-                    !core.iter()
+                    !core
+                        .iter()
                         .any(|tab| tab.id() == item.id() || tab.href() == item.href())
                         && state.is_visible(item.id(), now_ms)
                 })
@@ -2161,12 +2355,7 @@ fn pct_encode(value: &str) -> String {
 }
 
 fn has_credential_param(value: &str) -> bool {
-    let query = match value
-        .split('#')
-        .next()
-        .unwrap_or_default()
-        .split_once('?')
-    {
+    let query = match value.split('#').next().unwrap_or_default().split_once('?') {
         Some((_, query)) => query,
         None => return false,
     };
@@ -2232,6 +2421,92 @@ fn sign_in_required() -> Element {
 }
 
 #[component]
+fn NoCompanyRecovery(port: ChoiceWrap, slug: String) -> Element {
+    let mut epoch = use_signal(|| 0u64);
+    let shown = use_signal(|| None::<(String, Result<crate::workspace_choice::Preview, String>)>);
+    let first = port.0.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let got = list.read().clone();
+    match &got {
+        Some(Err(ChoiceError::Unauthenticated(_))) => sign_in_required(),
+        Some(Err(error)) => {
+            let message = error.to_string();
+            rsx! {
+                div { class: "app-root",
+                    section { class: "app-card", aria_label: "Choose a workspace",
+                        p { class: "app-error", role: "alert", "{message}" }
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = epoch.read().wrapping_add(1);
+                                epoch.set(next);
+                            },
+                            "Check again"
+                        }
+                    }
+                }
+            }
+        }
+        Some(Ok(choices)) => {
+            let rows: Vec<(String, crate::workspace_choice::WorkspaceChoice)> =
+                recovery_choices(choices)
+                    .iter()
+                    .map(|choice| (choice_ui_key(choice), choice.clone()))
+                    .collect();
+            if rows.is_empty() {
+                rsx! {
+                    div { class: "app-root",
+                        section { class: "app-card", aria_label: "Choose a workspace",
+                            p { class: "app-muted", role: "alert", "{EMPTY}" }
+                        }
+                    }
+                }
+            } else {
+                rsx! {
+                    div { class: "app-root",
+                        section { class: "app-card", aria_label: "Choose a workspace",
+                            h2 { class: "app-h2", "Choose a workspace" }
+                            p { class: "app-muted", "Choose a workspace to open. Previewing a workspace selects nothing." }
+                            for (ui_key, choice) in rows {
+                                WorkspaceChoiceRow { key: "{ui_key}", choice: choice, port: port.clone(), slug: slug.clone(), shown: shown }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None => rsx! {
+            div { class: "app-root",
+                section { class: "app-card", aria_label: "Choose a workspace",
+                    p { class: "app-muted", "Loading…" }
+                }
+            }
+        },
+    }
+}
+
+type PortsMemo = (
+    Option<PortScope>,
+    Option<Arc<dyn AppsPort>>,
+    Option<Arc<dyn RolePort>>,
+    Option<Arc<dyn ChoicePort>>,
+    Option<PortScope>,
+);
+
+fn ports_memo_initial(_scope: PortScope) -> PortsMemo {
+    (None, None, None, None, None)
+}
+
+fn ports_memo_needs_rebuild(memo: &PortsMemo, scope: &PortScope) -> bool {
+    memo.0.as_ref() != Some(scope) || memo.4.as_ref() != Some(scope)
+}
+
+#[component]
 pub fn AppsStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let _seen_route = route_tick;
@@ -2249,7 +2524,9 @@ pub fn AppsStandalone() -> Element {
     } else {
         work_memo.read().clone()
     };
-    let held_user = work.as_ref().and_then(|work| work.user_id().map(str::to_owned));
+    let held_user = work
+        .as_ref()
+        .and_then(|work| work.user_id().map(str::to_owned));
     let canonical = held_context.clone();
     let fallback = if work.is_some() { fallback } else { None };
     let held_context = crate::select::resolve_context(held_context, fallback, denied)
@@ -2264,17 +2541,15 @@ pub fn AppsStandalone() -> Element {
     );
     let mut ports_memo = use_signal({
         let scope = scope.clone();
-        move || {
-            (
-                Some(scope),
-                None::<Arc<dyn AppsPort>>,
-                None::<Arc<dyn RolePort>>,
-                None::<Arc<dyn ChoicePort>>,
-            )
-        }
+        move || ports_memo_initial(scope)
     });
     let memo_now = ports_memo.read().clone();
-    if memo_now.0.as_ref() != Some(&scope) || memo_now.3.is_none() && scope.context.is_some() {
+    if ports_memo_needs_rebuild(&memo_now, &scope) {
+        let choice: Arc<dyn ChoicePort> = Arc::new(HttpChoicePort::new(
+            scope.base.clone(),
+            scope.headers.clone(),
+            erpx_ui::live_transport(),
+        ));
         let built = match &scope.context {
             Some(context) => {
                 let role: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
@@ -2282,11 +2557,6 @@ pub fn AppsStandalone() -> Element {
                     scope.slug.clone(),
                     scope.headers.clone(),
                     context.company().to_owned(),
-                    erpx_ui::live_transport(),
-                ));
-                let choice: Arc<dyn ChoicePort> = Arc::new(HttpChoicePort::new(
-                    scope.base.clone(),
-                    scope.headers.clone(),
                     erpx_ui::live_transport(),
                 ));
                 let mut http = HttpAppsPort::new(
@@ -2303,18 +2573,29 @@ pub fn AppsStandalone() -> Element {
                 let apps: Arc<dyn AppsPort> = Arc::new(http);
                 (Some(apps), Some(role), Some(choice))
             }
-            None => (None, None, None),
+            None => (None, None, Some(choice)),
         };
-        ports_memo.set((Some(scope.clone()), built.0, built.1, built.2));
+        ports_memo.set((
+            Some(scope.clone()),
+            built.0,
+            built.1,
+            built.2,
+            Some(scope.clone()),
+        ));
     }
-    let (_, memo_apps, memo_role, memo_choice) = ports_memo.read().clone();
+    let (_, memo_apps, memo_role, memo_choice, _) = ports_memo.read().clone();
     let raw = return_to();
     let opened = gate(held_context);
-    if login_path(raw.as_deref()) || matches!(opened, Gate::SignInRequired) {
+    if login_path(raw.as_deref()) {
         return sign_in_required();
     }
     let Gate::Open(context) = opened else {
-        return sign_in_required();
+        return match memo_choice.clone() {
+            Some(choice) => rsx! {
+                NoCompanyRecovery { port: ChoiceWrap(choice), slug: stand.slug.clone() }
+            },
+            None => sign_in_required(),
+        };
     };
     let role_company = context.company().to_owned();
     let role_scope = role_scope_key(&context);
@@ -2323,18 +2604,19 @@ pub fn AppsStandalone() -> Element {
     let role_next = return_to()
         .filter(|next| !authority_param_present(next) && !has_credential_param(next))
         .unwrap_or_else(|| "/".to_owned());
-    let role_port: Arc<dyn RolePort> = memo_role.expect("memoized role port");
-    let choice_port: Arc<dyn ChoicePort> = memo_choice.expect("memoized choice port");
+    let (Some(port), Some(role_port), Some(choice_port)) =
+        (memo_apps.clone(), memo_role.clone(), memo_choice.clone())
+    else {
+        return sign_in_required();
+    };
     let choice_open = crate::select::launcher_open();
     let now_ms = erpx_client::now_ms().unwrap_or(i64::MAX);
     let (nav_context, branch_proven) = match &canonical {
         Some(canonical) if canonical.branch().is_some() => (canonical, true),
         _ => (&context, false),
     };
-    let (nav_scope, nav_grant) =
-        live_nav_proven(work.as_ref(), nav_context, branch_proven, now_ms);
+    let (nav_scope, nav_grant) = live_nav_proven(work.as_ref(), nav_context, branch_proven, now_ms);
     let nav_live = nav_grant.is_live(now_ms);
-    let port: Arc<dyn AppsPort> = memo_apps.expect("memoized apps port");
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let entry = if matches!(entry, Entry::Link(_)) && !nav_live {
         Entry::Unavailable
@@ -2342,6 +2624,10 @@ pub fn AppsStandalone() -> Element {
         entry
     };
     let slug = stand.slug;
+    let choice_context = match &nav_scope {
+        Some(inner) => choice_context_key(&slug, inner),
+        None => "none".to_owned(),
+    };
     let linked_screen = match &entry {
         Entry::Link(Link::Posts) => Screen::Posts,
         Entry::Link(Link::Post(_)) => Screen::Post,
@@ -2349,6 +2635,8 @@ pub fn AppsStandalone() -> Element {
         Entry::Link(Link::PostComments(_)) => Screen::PostComments,
         Entry::Link(Link::Notice(_)) => Screen::Notice,
         Entry::Link(Link::Conversation(_)) => Screen::Conversation,
+        Entry::Link(Link::Conversations) => Screen::Conversations,
+        Entry::Link(Link::People) => Screen::People,
         Entry::Link(Link::Team(_)) => Screen::Team,
         Entry::Link(Link::Handbook(_)) => Screen::HandbookRecord,
         Entry::Link(Link::Executive(..)) => Screen::ExecutiveRecord,
@@ -2479,6 +2767,26 @@ pub fn AppsStandalone() -> Element {
         role_scope_effect.mark_dirty();
     }
     let choice_epoch = use_signal(|| 0u64);
+    let mut seen_work_epoch = use_signal(|| *role_epoch.read());
+    let mut refresh_work = work_memo;
+    let mut bump_choice = choice_epoch;
+    let mut seen_work = seen_work_epoch;
+    let work_base = stand.base.clone();
+    let work_slug = slug.clone();
+    let work_headers = stand.headers.clone();
+    let work_stamp = *role_epoch.read();
+    let mut work_effect = use_effect(move || {
+        if *seen_work.read() != work_stamp {
+            seen_work.set(work_stamp);
+            refresh_work
+                .set(crate::select::live_window_context(&work_base, &work_slug, &work_headers).1);
+            let next = bump_choice.read().wrapping_add(1);
+            bump_choice.set(next);
+        }
+    });
+    if *seen_work_epoch.read() != *role_epoch.read() {
+        work_effect.mark_dirty();
+    }
     let mut seen_entry = use_signal(|| entry.clone());
     let effect_entry = entry.clone();
     let mut nav_effect = use_effect(move || {
@@ -2530,6 +2838,8 @@ pub fn AppsStandalone() -> Element {
                         staff_task_id.set(Some(id));
                     }
                     Some(Link::Posts) => {}
+                    Some(Link::Conversations) => {}
+                    Some(Link::People) => {}
                     Some(Link::Notifications) => {}
                     Some(Link::StaffTasks(queue, search, create)) => {
                         staff_queue.set(queue);
@@ -2552,7 +2862,12 @@ pub fn AppsStandalone() -> Element {
     let mut pages_epoch = use_signal(|| 0u64);
     let mut pages_now = use_signal({
         let key = pages_key.clone();
-        move || (key, Vec::<erpx_apps_product_ui::port::PublishedWorkspacePage>::new())
+        move || {
+            (
+                key,
+                Vec::<erpx_apps_product_ui::port::PublishedWorkspacePage>::new(),
+            )
+        }
     });
     if pages_seen.read().clone() != pages_key {
         pages_seen.set(pages_key.clone());
@@ -2877,8 +3192,8 @@ pub fn AppsStandalone() -> Element {
             }
         },
         Screen::WorkspaceChoice => rsx! {
-            div { key: "{Screen::WorkspaceChoice.key()}",
-                WorkspaceChoiceView { port: ChoiceWrap(choice_port.clone()), epoch: choice_epoch, open: choice_open, scope: nav_scope.clone(), grant: nav_grant.clone(), now_ms: now_ms }
+            div { key: "{Screen::WorkspaceChoice.key()}-{choice_context}",
+                WorkspaceChoiceView { port: ChoiceWrap(choice_port.clone()), slug: slug.clone(), epoch: choice_epoch, open: choice_open, scope: nav_scope.clone(), grant: nav_grant.clone(), now_ms: now_ms }
             }
         },
         Screen::StaffTasks => rsx! {
@@ -2971,11 +3286,14 @@ pub fn AppsStandalone() -> Element {
 #[cfg(test)]
 mod screen_tests {
     use super::{
-        Entry, Gate, Link, Screen, account_login_href, authority_param_present, clean_id,
-        entry_for, evidence_upload_ok, follow, gate, id_ok, link_screen, live_done, live_nav, live_nav_proven,
-        login_expired, login_next, login_path, pick_current, port_scope, preview_role_key,
-        extra_still_shown, role_key, role_scope_key, shown_screens, supplementary_entries,
+        account_login_href, authority_param_present, clean_id, entry_for, evidence_upload_ok,
+        extra_still_shown, follow, gate, id_ok, link_screen, live_done, live_nav, live_nav_proven,
+        login_expired, login_next, login_path, pick_current, port_scope, ports_memo_initial,
+        ports_memo_needs_rebuild, preview_role_key, role_key, role_scope_key, shown_screens,
+        supplementary_entries, Entry, Gate, Link, PortsMemo, Screen,
     };
+    use crate::workspace_choice::{ChoicePort, HttpChoicePort};
+    use std::sync::Arc;
 
     #[test]
     fn every_screen_has_unique_key_and_label() {
@@ -3048,7 +3366,10 @@ mod screen_tests {
             Entry::Link(Link::Handbook("handbook-9".to_owned()))
         );
         assert_eq!(
-            entry_for("northstar", Some("/apps/northstar/plan/2026-09-26".to_owned())),
+            entry_for(
+                "northstar",
+                Some("/apps/northstar/plan/2026-09-26".to_owned())
+            ),
             Entry::Link(Link::Plan("2026-09-26".to_owned()))
         );
         assert_eq!(
@@ -3085,10 +3406,9 @@ mod screen_tests {
             Some("ops".to_owned()),
         )
         .expect("context");
-        let resolved =
-            crate::select::resolve_context(Some(live), Some(fallback), false)
-                .ok()
-                .flatten();
+        let resolved = crate::select::resolve_context(Some(live), Some(fallback), false)
+            .ok()
+            .flatten();
         let Gate::Open(open) = gate(resolved) else {
             panic!("second window agreeing stamps must open the gate");
         };
@@ -3096,10 +3416,9 @@ mod screen_tests {
         assert_eq!(open.assignment(), "as-northstar-3");
         assert_eq!(open.revision(), 9);
         assert_eq!(open.assignment_version(), 5);
-        let denied =
-            crate::select::resolve_context(Some(open.clone()), Some(open.clone()), true)
-                .ok()
-                .flatten();
+        let denied = crate::select::resolve_context(Some(open.clone()), Some(open.clone()), true)
+            .ok()
+            .flatten();
         assert_eq!(gate(denied), Gate::SignInRequired);
     }
 
@@ -3118,6 +3437,32 @@ mod screen_tests {
     }
 
     #[test]
+    fn no_company_gate_mounts_switcher_recovery_before_sign_in() {
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert_eq!(mount.matches("HttpChoicePort::new").count(), 1);
+        let login_at = mount
+            .find("login_path(raw.as_deref())")
+            .expect("login alias");
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let recovery_at = mount.find("NoCompanyRecovery {").expect("recovery");
+        assert!(login_at < gate_at && gate_at < recovery_at);
+        assert!(mount.contains("ports_memo_needs_rebuild(&memo_now, &scope)"));
+        assert!(!mount.contains("memo_choice.expect"));
+        let rec_at = source.find("fn NoCompanyRecovery").expect("recovery fn");
+        let rec_end = source[rec_at..].find("#[component]").expect("mount after");
+        let recovery = &source[rec_at..rec_at + rec_end];
+        assert!(recovery.contains("ChoiceError::Unauthenticated(_)"));
+        assert!(recovery.contains("sign_in_required()"));
+        assert!(recovery.contains("recovery_choices(choices)"));
+        assert!(recovery.contains("WorkspaceChoiceRow"));
+        assert!(!recovery.contains(".with_context("));
+    }
+
+    #[test]
     fn standalone_mount_bootstraps_and_gates_before_any_apps_fetch() {
         let source = include_str!("apps.rs");
         let start = source.find("pub fn AppsStandalone").expect("mount");
@@ -3130,21 +3475,28 @@ mod screen_tests {
         let gate_at = mount.find("Gate::Open").expect("gate");
         let port = mount.find("HttpAppsPort::new").expect("port");
         let view = mount.find("HomeView").expect("view");
-        let memo_at = mount.find("let mut ports_memo = use_signal").expect("port memo");
+        let memo_at = mount
+            .find("let mut ports_memo = use_signal")
+            .expect("port memo");
         assert!(boot < memo_at && memo_at < port && port < gate_at && gate_at < view);
-        assert!(mount.contains("memo_now.0.as_ref() != Some(&scope)"));
+        assert!(mount.contains("ports_memo_needs_rebuild(&memo_now, &scope)"));
         assert!(mount.contains(".with_context(context.clone())"));
         assert!(mount.contains(".with_context_user(user_id)"));
         assert!(mount.contains("if denied || held_context.is_none()"));
-        assert!(
-            mount.contains("work.as_ref().and_then(|work| work.user_id().map(str::to_owned))")
-        );
+        assert!(mount.contains(
+            "let held_user = work\n        .as_ref()\n        .and_then(|work| work.user_id().map(str::to_owned));"
+        ));
+        assert!(mount.contains("held_user.as_deref()"));
         assert!(mount.contains("let canonical = held_context.clone();"));
         assert!(mount.contains("if work.is_some() { fallback } else { None }"));
-        assert!(mount.contains("live_nav_proven(work.as_ref(), nav_context, branch_proven, now_ms)"));
+        assert!(
+            mount.contains("live_nav_proven(work.as_ref(), nav_context, branch_proven, now_ms)")
+        );
         assert!(!mount.contains("live_nav(None"));
         assert!(source.contains("Sign in required"));
-        let login_at = mount.find("login_path(raw.as_deref())").expect("login alias");
+        let login_at = mount
+            .find("login_path(raw.as_deref())")
+            .expect("login alias");
         assert!(login_at < gate_at);
         assert!(mount.contains("sign_in_required()"));
         assert!(source.contains("erpx_ui::Login"));
@@ -3153,9 +3505,8 @@ mod screen_tests {
         assert!(source.contains("next: next,"));
         assert!(source.contains("session_expired: expired,"));
         assert!(source.contains("login_next(raw.as_deref())"));
-        assert!(source.contains(
-            "login_next(raw.as_deref()).filter(|value| !has_credential_param(value))"
-        ));
+        assert!(source
+            .contains("login_next(raw.as_deref()).filter(|value| !has_credential_param(value))"));
         assert!(source.contains("account_login_href(next)"));
     }
 
@@ -3163,7 +3514,9 @@ mod screen_tests {
     fn login_alias_unwraps_holdings_next_and_marks_session_expired() {
         assert!(login_path(Some("/login")));
         assert!(login_path(Some("/login?reason=sign_in")));
-        assert!(login_path(Some("/login?next=%2Fholdings%2Facme%2Fhome#top")));
+        assert!(login_path(Some(
+            "/login?next=%2Fholdings%2Facme%2Fhome#top"
+        )));
         for route in ["/login/", "/loginx", "/LOGIN", "/apps/acme/login", "", "/"] {
             assert!(!login_path(Some(route)), "{route}");
         }
@@ -3186,7 +3539,10 @@ mod screen_tests {
             login_next(Some("/holdings/acme/home")).as_deref(),
             Some("/holdings/acme/home")
         );
-        assert_eq!(login_expired(Some("/holdings/acme/home?reason=sign_in")), None);
+        assert_eq!(
+            login_expired(Some("/holdings/acme/home?reason=sign_in")),
+            None
+        );
         assert_eq!(login_next(Some("/login")), None);
         assert_eq!(login_next(Some("/login?reason=sign_in")), None);
         assert_eq!(login_next(Some("/login?next=")), None);
@@ -3201,9 +3557,8 @@ mod screen_tests {
             .expect("decoded next");
         assert_eq!(evil, "https://evil.example/login");
         assert!(!erpx_ui::valid_return_path(&evil));
-        let blocked =
-            login_next(Some("/login?next=%2Flogin%3Fnext%3D%252Fholdings%252Facme"))
-                .expect("decoded next");
+        let blocked = login_next(Some("/login?next=%2Flogin%3Fnext%3D%252Fholdings%252Facme"))
+            .expect("decoded next");
         assert_eq!(blocked, "/login?next=%2Fholdings%2Facme");
         assert_eq!(
             account_login_href(Some(blocked)),
@@ -3223,9 +3578,7 @@ mod screen_tests {
             format!("{origin}/login?next=/apps/acme/post/p1%3Ftab%3Dpay")
         );
         assert_eq!(
-            account_login_href(login_next(Some(
-                "/login?next=%2Fholdings%2Facme%2Fhome"
-            ))),
+            account_login_href(login_next(Some("/login?next=%2Fholdings%2Facme%2Fhome"))),
             format!("{origin}/login?next=/holdings/acme/home")
         );
         for rejected in [
@@ -3276,7 +3629,12 @@ mod screen_tests {
             .find("crate::select::live_window_context(&base, &slug, &headers).1")
             .expect("work bootstrap");
         let gate_at = mount.find("Gate::Open").expect("gate");
-        assert_eq!(mount.matches("crate::select::use_bound_context(&stand)").count(), 1);
+        assert_eq!(
+            mount
+                .matches("crate::select::use_bound_context(&stand)")
+                .count(),
+            1
+        );
         assert!(bound < work_boot && work_boot < gate_at);
         assert!(!mount.contains("let held = use_signal"));
         assert!(mount.contains("if denied || held_context.is_none()"));
@@ -3296,7 +3654,9 @@ mod screen_tests {
 
     impl crate::role_choice::RolePort for UnusedRolePort {
         fn list(&self) -> Result<crate::role_choice::RoleList, crate::role_choice::RoleError> {
-            Err(crate::role_choice::RoleError::Malformed("unused".to_owned()))
+            Err(crate::role_choice::RoleError::Malformed(
+                "unused".to_owned(),
+            ))
         }
 
         fn select(
@@ -3305,7 +3665,9 @@ mod screen_tests {
             _version: i64,
             _revision: i64,
         ) -> Result<crate::role_choice::Selected, crate::role_choice::RoleError> {
-            Err(crate::role_choice::RoleError::Malformed("unused".to_owned()))
+            Err(crate::role_choice::RoleError::Malformed(
+                "unused".to_owned(),
+            ))
         }
     }
 
@@ -3335,8 +3697,14 @@ mod screen_tests {
             ))
         );
         assert_eq!(live_done(&done, "co-other", Some(&pick), &port, "/"), None);
-        assert_eq!(live_done(&done, "co-acme", Some(&pick), &port, "/apps/acme"), None);
-        assert_eq!(live_done(&done, "co-acme", Some(&pick), &rebuilt, "/"), None);
+        assert_eq!(
+            live_done(&done, "co-acme", Some(&pick), &port, "/apps/acme"),
+            None
+        );
+        assert_eq!(
+            live_done(&done, "co-acme", Some(&pick), &rebuilt, "/"),
+            None
+        );
         assert_eq!(live_done(&done, "co-acme", None, &port, "/"), None);
         let newer = crate::role_choice::RoleOption {
             version: 3,
@@ -3347,9 +3715,10 @@ mod screen_tests {
         let confirm_at = source.find("fn RoleConfirmView").expect("confirm");
         let row_at = source.find("fn WorkspaceChoiceRow").expect("row");
         let confirm = &source[confirm_at..row_at];
-        assert!(
-            confirm.contains("live_done(&done.read().clone(), &company, chosen.as_ref(), &port, &next)")
-        );
+        assert!(confirm.contains(
+            "let done_now = live_done(\n        &done.read().clone(),\n        &company,\n        chosen.as_ref(),\n        &port,\n        &next,\n    );"
+        ));
+        assert!(confirm.contains("if let Some((path, href)) = done_now.clone()"));
         assert!(!confirm.contains("if let Some((path, href)) = done.read().clone()"));
     }
 
@@ -3534,18 +3903,79 @@ mod screen_tests {
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
-        let memo_at = mount.find("let mut ports_memo = use_signal").expect("port memo");
+        let memo_at = mount
+            .find("let mut ports_memo = use_signal")
+            .expect("port memo");
         let gate_at = mount.find("Gate::Open").expect("gate");
-        assert!(memo_at < gate_at, "port memo hook must precede the gate return");
-        for built in ["HttpAppsPort::new", "HttpRolePort::new", "HttpChoicePort::new"] {
+        assert!(
+            memo_at < gate_at,
+            "port memo hook must precede the gate return"
+        );
+        for built in [
+            "HttpAppsPort::new",
+            "HttpRolePort::new",
+            "HttpChoicePort::new",
+        ] {
             assert_eq!(mount.matches(built).count(), 1, "{built}");
             let at = mount.find(built).expect("built port");
-            assert!(memo_at < at && at < gate_at, "{built} must build inside the memo");
+            assert!(
+                memo_at < at && at < gate_at,
+                "{built} must build inside the memo"
+            );
         }
-        assert!(mount.contains("memo_now.0.as_ref() != Some(&scope)"));
-        assert!(mount.contains("memo_apps.expect(\"memoized apps port\")"));
-        assert!(mount.contains("memo_role.expect(\"memoized role port\")"));
-        assert!(mount.contains("memo_choice.expect(\"memoized choice port\")"));
+        assert!(mount.contains("ports_memo_needs_rebuild(&memo_now, &scope)"));
+        assert!(mount.contains("ports_memo_initial(scope)"));
+        assert!(!mount.contains("memo_choice.expect"));
+        assert!(!mount.contains("memo_apps.expect"));
+        assert!(!mount.contains("memo_role.expect"));
+    }
+
+    #[test]
+    fn ports_memo_rebuilds_cold_none_and_some_once_per_scope() {
+        let choice: Arc<dyn ChoicePort> = Arc::new(HttpChoicePort::new(
+            "http://127.0.0.1:3100",
+            Vec::new(),
+            erpx_ui::live_transport(),
+        ));
+        let none_scope = port_scope("http://127.0.0.1:3100", "acme", &[], None, None);
+        let cold_none = ports_memo_initial(none_scope.clone());
+        assert!(cold_none.0.is_none());
+        assert!(cold_none.3.is_none());
+        assert!(cold_none.4.is_none());
+        assert!(ports_memo_needs_rebuild(&cold_none, &none_scope));
+        let installed_none: PortsMemo = (
+            Some(none_scope.clone()),
+            None,
+            None,
+            Some(choice.clone()),
+            Some(none_scope.clone()),
+        );
+        assert!(!ports_memo_needs_rebuild(&installed_none, &none_scope));
+        let failed_none: PortsMemo = (
+            Some(none_scope.clone()),
+            None,
+            None,
+            None,
+            Some(none_scope.clone()),
+        );
+        assert!(!ports_memo_needs_rebuild(&failed_none, &none_scope));
+        let context =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        let some_scope = port_scope("http://127.0.0.1:3100", "acme", &[], Some(&context), None);
+        assert!(ports_memo_needs_rebuild(
+            &ports_memo_initial(some_scope.clone()),
+            &some_scope
+        ));
+        assert!(ports_memo_needs_rebuild(&installed_none, &some_scope));
+        assert!(ports_memo_needs_rebuild(&failed_none, &some_scope));
+        let installed_some: PortsMemo = (
+            Some(some_scope.clone()),
+            None,
+            None,
+            Some(choice),
+            Some(some_scope.clone()),
+        );
+        assert!(!ports_memo_needs_rebuild(&installed_some, &some_scope));
     }
 
     #[test]
@@ -3759,8 +4189,12 @@ mod screen_tests {
                 .count(),
             1
         );
-        assert!(crate::role_choice::is_current(&versions, "co-acme", &current));
-        assert!(!crate::role_choice::is_current(&versions, "co-acme", &newer));
+        assert!(crate::role_choice::is_current(
+            &versions, "co-acme", &current
+        ));
+        assert!(!crate::role_choice::is_current(
+            &versions, "co-acme", &newer
+        ));
         let fresh = crate::role_choice::RoleList {
             selected: None,
             selected_version: 0,
@@ -3769,14 +4203,14 @@ mod screen_tests {
         };
         let fresh_shown = crate::role_choice::visible_options(&fresh, "co-acme");
         assert_eq!(fresh_shown, shown);
-        assert!(
-            fresh_shown
-                .iter()
-                .all(|row| !crate::role_choice::is_current(&fresh, "co-acme", row))
-        );
-        assert!(
-            crate::role_choice::pick_still_valid(&fresh, "co-acme", Some(&current))
-        );
+        assert!(fresh_shown
+            .iter()
+            .all(|row| !crate::role_choice::is_current(&fresh, "co-acme", row)));
+        assert!(crate::role_choice::pick_still_valid(
+            &fresh,
+            "co-acme",
+            Some(&current)
+        ));
         assert!(chooser.contains("is_current(&list, &company, &option)"));
         assert!(!chooser.contains("list.selected.as_deref() == Some(option.id.as_str())"));
         let preview = crate::workspace_choice::PreviewRole {
@@ -3792,10 +4226,46 @@ mod screen_tests {
         assert_eq!(preview_role_key(&preview), preview_role_key(&preview));
         assert_ne!(preview_role_key(&preview), preview_role_key(&preview_newer));
         let row_at = source.find("fn WorkspaceChoiceRow").expect("preview row");
-        let view_at = source.find("fn WorkspaceChoiceView").expect("workspace view");
+        let view_at = source
+            .find("fn WorkspaceChoiceView")
+            .expect("workspace view");
         let row = &source[row_at..view_at];
         assert!(row.contains("preview_role_key(&role)"));
         assert!(!row.contains("key: \"{role.id}\""));
+    }
+
+    #[test]
+    fn workspace_row_opens_through_typed_refresh_not_anchor() {
+        let source = include_str!("apps.rs");
+        let row_at = source.find("fn WorkspaceChoiceRow").expect("choice row");
+        let view_at = source.find("fn WorkspaceChoiceView").expect("choice view");
+        let row = &source[row_at..view_at];
+        assert!(row.contains("open_port.list()"));
+        assert!(row.contains("native_target(&fresh, &opener, &row_slug)"));
+        assert!(row.contains("crate::switch_product(product, Some(company_id))"));
+        assert!(row.contains("go_to(picked)"));
+        assert!(!row.contains("href: \"{open_path(&choice)}\""));
+        let confirm_at = source.find("fn RoleConfirmView").expect("confirm");
+        let confirm = &source[confirm_at..row_at];
+        assert!(confirm.contains("port.0.list()"));
+        assert!(confirm.contains("screen.set(Screen::Home)"));
+        assert_eq!(confirm.matches("pick_current(").count(), 3);
+    }
+
+    #[test]
+    fn direct_launch_latches_only_after_successful_open() {
+        let source = include_str!("apps.rs");
+        let view_at = source.find("fn WorkspaceChoiceView").expect("choice view");
+        let nav_at = source[view_at..].find("fn live_nav(").expect("next fn") + view_at;
+        let view = &source[view_at..nav_at];
+        let list_at = view.find("direct_port.list()").expect("fresh list");
+        let latch_at = view.find("direct_done.set(Some(ctx_key))").expect("latch");
+        let go_at = view.find("go_to(picked)").expect("web open");
+        let switch_at = view
+            .find("crate::switch_product(product, Some(company_id))")
+            .expect("native open");
+        assert!(list_at < latch_at && go_at < latch_at && switch_at < latch_at);
+        assert!(view.contains("if launched {"));
     }
 
     #[test]
@@ -3858,6 +4328,10 @@ mod screen_tests {
         );
         assert!(mount.contains("crate::select::launcher_open()"));
         assert!(mount.contains("Screen::WorkspaceChoice"));
+        assert!(mount.contains("choice_context_key(&slug, inner)"));
+        assert!(mount.contains("-{choice_context}"));
+        assert!(mount.contains("live_window_context(&work_base, &work_slug, &work_headers)"));
+        assert!(!mount.contains("context.assignment().to_owned()"));
         assert_eq!(Screen::WorkspaceChoice.key(), "apps-workspace-choice");
         assert_eq!(Screen::WorkspaceChoice.label(), "Workspace");
         let choice_at = source.find("fn WorkspaceChoiceRow").expect("chooser");
@@ -3865,8 +4339,12 @@ mod screen_tests {
         let chooser = &source[choice_at..gate_at];
         assert!(chooser.contains("p.list()"));
         assert!(chooser.contains(".preview(&key)"));
-        assert!(chooser.contains("direct_open_for(choices, open,"));
-        assert!(chooser.contains("go_to(&opener)"));
+        assert!(chooser.contains("direct_choice_for(choices.as_slice(), open,"));
+        assert!(chooser.contains("direct_port.list()"));
+        assert!(chooser.contains("native_target(&fresh, &opener, &effect_slug)"));
+        assert!(chooser.contains("crate::switch_product(product, Some(company_id))"));
+        assert!(chooser.contains("choice_context_key(&effect_slug, inner_scope)"));
+        assert!(chooser.contains("go_to(picked)"));
         assert!(!chooser.contains(".post("));
     }
 
@@ -3886,7 +4364,9 @@ mod screen_tests {
         let view_at = source.find("fn StaffTasksView").expect("view");
         let next_at = source.find("fn RoleChoiceView").expect("next");
         let view = &source[view_at..next_at];
-        assert!(view.contains("StaffTaskList(port.0, slug, queue, initial_query, create_requested)"));
+        assert!(
+            view.contains("StaffTaskList(port.0, slug, queue, initial_query, create_requested)")
+        );
     }
 
     #[test]
@@ -3971,7 +4451,10 @@ mod screen_tests {
         assert_eq!(
             entry_for(
                 "acme",
-                Some("/holdings/acme/projects-routines/tasks/a%3Fb?recordSection=overview".to_owned())
+                Some(
+                    "/holdings/acme/projects-routines/tasks/a%3Fb?recordSection=overview"
+                        .to_owned()
+                )
             ),
             Entry::Link(Link::StaffTask("a?b".to_owned()))
         );
@@ -3991,16 +4474,18 @@ mod screen_tests {
             "/holdings/acme/projects-routines/tasks",
             "/holdings/acme/projects-routines/operations/op1",
         ] {
-            assert_eq!(
-                entry_for("acme", Some(raw.to_owned())),
-                Entry::Nav,
-                "{raw}"
-            );
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
         }
-        assert_eq!(link_screen(&Link::StaffTask("t1".to_owned())), Screen::StaffTaskRecord);
+        assert_eq!(
+            link_screen(&Link::StaffTask("t1".to_owned())),
+            Screen::StaffTaskRecord
+        );
         assert_eq!(
             follow(&Entry::Nav, &Entry::Link(Link::StaffTask("t1".to_owned()))),
-            Some((Screen::StaffTaskRecord, Some(Link::StaffTask("t1".to_owned()))))
+            Some((
+                Screen::StaffTaskRecord,
+                Some(Link::StaffTask("t1".to_owned()))
+            ))
         );
     }
 
@@ -4078,7 +4563,10 @@ mod screen_tests {
             Entry::Unavailable
         );
         assert_eq!(
-            entry_for("", Some("/holdings/acme/projects-routines/tasks/t1".to_owned())),
+            entry_for(
+                "",
+                Some("/holdings/acme/projects-routines/tasks/t1".to_owned())
+            ),
             Entry::Unavailable
         );
     }
@@ -4319,11 +4807,7 @@ mod screen_tests {
             "/holdings/acme/insights/executive/records/executive_source/s1",
             "/holdings/acme/finance/journals",
         ] {
-            assert_eq!(
-                entry_for("acme", Some(raw.to_owned())),
-                Entry::Nav,
-                "{raw}"
-            );
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
         }
         assert_eq!(
             link_screen(&Link::Executive("r1".to_owned(), "overview")),
@@ -4770,22 +5254,107 @@ mod screen_tests {
                 "{raw}"
             );
         }
-        for raw in [
-            "/holdings/acme/inbox",
-            "/holdings/acme/inbox/messages",
-            "/holdings/acme/inbox/teams",
-        ] {
-            assert_eq!(
-                entry_for("acme", Some(raw.to_owned())),
-                Entry::Nav,
-                "{raw}"
-            );
+        for raw in ["/holdings/acme/inbox"] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
         }
         assert_eq!(link_screen(&Link::Notifications), Screen::Notifications);
         assert_eq!(
             follow(&Entry::Nav, &Entry::Link(Link::Notifications)),
             Some((Screen::Notifications, Some(Link::Notifications)))
         );
+    }
+
+    #[test]
+    fn holdings_inbox_threads_open_conversations() {
+        for raw in [
+            "/holdings/acme/inbox/messages",
+            "/holdings/acme/inbox/messages/",
+            "/holdings/acme/inbox/teams",
+            "/holdings/acme/inbox/teams/",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Conversations),
+                "{raw}"
+            );
+        }
+        for (raw, id) in [
+            ("/holdings/acme/inbox/messages?room=r1", "r1"),
+            ("/holdings/acme/inbox/teams?room=room-9", "room-9"),
+            ("/holdings/acme/inbox/messages?person=p1&room=r1", "r1"),
+            ("/holdings/acme/inbox/messages?room=r%31", "r1"),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Conversation(id.to_owned())),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/inbox/messages?person=p1".to_owned())
+            ),
+            Entry::Link(Link::People)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/inbox/teams?person=p1".to_owned())
+            ),
+            Entry::Link(Link::People)
+        );
+        for raw in [
+            "/holdings/other/inbox/messages",
+            "/holdings/%61cme/inbox/messages",
+            "/holdings//inbox/messages",
+            "/holdings/acme/inbox/messages/extra",
+            "/holdings/acme/inbox/messages?room=",
+            "/holdings/acme/inbox/messages?room=r1&room=r2",
+            "/holdings/acme/inbox/messages?person=p1&person=p2",
+            "/holdings/acme/inbox/messages?room=a/b",
+            "/holdings/acme/inbox/messages?room=a%2Fb",
+            "/holdings/acme/inbox/messages?room=%2e%2e",
+            "/holdings/acme/inbox/messages?room=r1&view=updates",
+            "/holdings/acme/inbox/messages?tab=updates",
+            "/holdings/acme/inbox/messages?companyId=co-other",
+            "/holdings/acme/inbox/messages?token=secret",
+            "/holdings/acme/inbox/messages?room=r1&companyId=co-other",
+            "/holdings/acme/inbox/messages?Room=r1",
+            "/holdings/acme/inbox/messages?ro%6fm=r1",
+            "/holdings/acme/inbox/teams?team=t1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for raw in ["/holdings/acme/inbox", "/holdings/acme/inbox/other"] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+        }
+        assert_eq!(link_screen(&Link::Conversations), Screen::Conversations);
+        assert_eq!(link_screen(&Link::People), Screen::People);
+        assert_eq!(
+            follow(&Entry::Nav, &Entry::Link(Link::Conversations)),
+            Some((Screen::Conversations, Some(Link::Conversations)))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Link(Link::Conversations),
+                &Entry::Link(Link::Conversation("r1".to_owned()))
+            ),
+            Some((
+                Screen::Conversation,
+                Some(Link::Conversation("r1".to_owned()))
+            ))
+        );
+        let source = include_str!("apps.rs");
+        let start = source.find("fn synthesized_route").expect("synthesis");
+        let rest = &source[start..];
+        let synthesis = &rest[..rest.find("\nfn lookup").expect("lookup")];
+        assert!(synthesis.contains("ERPX_APPS_THREAD_ROOM_ID"));
+        assert!(synthesis.contains("/holdings/{slug}/inbox/messages?room={id}"));
     }
 
     #[test]
@@ -4804,6 +5373,10 @@ mod screen_tests {
         assert!(gate_at < entry_at && entry_at < unavailable_at && unavailable_at < view_at);
         assert!(mount.contains("Record link unavailable"));
         assert!(mount.contains("Screen::WorkspaceChoice"));
+        assert!(mount.contains("choice_context_key(&slug, inner)"));
+        assert!(mount.contains("-{choice_context}"));
+        assert!(mount.contains("live_window_context(&work_base, &work_slug, &work_headers)"));
+        assert!(!mount.contains("context.assignment().to_owned()"));
     }
 
     #[test]
@@ -4942,11 +5515,15 @@ mod screen_tests {
         assert_eq!(entries[2].id(), "leave-record:page-main");
         let live = erpx_ui::NavGrant::live(Vec::new());
         for role in ["manager", "viewer"] {
-            let scope =
-                erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), role)
-                    .expect("scope");
-            let (shown, extra) =
-                shown_screens(&Some(scope), &live, "acme", 1000, supplementary_entries("acme", &pages));
+            let scope = erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), role)
+                .expect("scope");
+            let (shown, extra) = shown_screens(
+                &Some(scope),
+                &live,
+                "acme",
+                1000,
+                supplementary_entries("acme", &pages),
+            );
             assert_eq!(shown.len(), 40);
             assert_eq!(extra.len(), 3);
             assert_eq!(extra[0].href(), "/holdings/acme/ext/shift-record");
@@ -4965,17 +5542,47 @@ mod screen_tests {
             }
         };
         let pages = vec![
-            page("shift-record", "page-main", "Main", "ext/shift-record", true),
-            page("other-record", "page-main", "Copy", "ext/shift-record", true),
-            page("shift-record", "page-main", "Again", "ext/other-route", true),
+            page(
+                "shift-record",
+                "page-main",
+                "Main",
+                "ext/shift-record",
+                true,
+            ),
+            page(
+                "other-record",
+                "page-main",
+                "Copy",
+                "ext/shift-record",
+                true,
+            ),
+            page(
+                "shift-record",
+                "page-main",
+                "Again",
+                "ext/other-route",
+                true,
+            ),
             page("secret-record", "page-main", "Secret", "../secret", true),
             page("posts-record", "page-main", "Posts", "posts", true),
             page("post-record", "page-main", "Post", "posts/post-9", true),
-            page("evil-record", "page-main", "Evil", "ext/evil?company=other", true),
+            page(
+                "evil-record",
+                "page-main",
+                "Evil",
+                "ext/evil?company=other",
+                true,
+            ),
             page("draft-record", "page-main", "Draft", "ext/draft", false),
             page("blank-record", "page-main", "  ", "ext/blank", true),
             page("padded-record", "page-main", " Padded", "ext/padded", true),
-            page("long-record", "page-main", &"x".repeat(129), "ext/long", true),
+            page(
+                "long-record",
+                "page-main",
+                &"x".repeat(129),
+                "ext/long",
+                true,
+            ),
         ];
         let entries = supplementary_entries("acme", &pages);
         assert_eq!(entries.len(), 1);
@@ -4997,7 +5604,13 @@ mod screen_tests {
             }
         };
         let pages = vec![
-            page("staff-task", "page-main", "Task", "projects-routines/tasks/t1", true),
+            page(
+                "staff-task",
+                "page-main",
+                "Task",
+                "projects-routines/tasks/t1",
+                true,
+            ),
             page(
                 "staff-task",
                 "page-overview",
@@ -5065,7 +5678,13 @@ mod screen_tests {
         let (_, extra) = shown_screens(&Some(scope), &live, "acme", 1000, vec![denied]);
         assert!(extra.is_empty());
         let invalid = vec![
-            page("staff-task", "page-new", "New", "projects-routines/tasks/new", true),
+            page(
+                "staff-task",
+                "page-new",
+                "New",
+                "projects-routines/tasks/new",
+                true,
+            ),
             page(
                 "staff-task",
                 "page-history",
@@ -5140,10 +5759,22 @@ mod screen_tests {
             "acme",
             1000,
             vec![
-                entry("apps-home", "Copy home", "/holdings/acme/ext/copy", true, None),
+                entry(
+                    "apps-home",
+                    "Copy home",
+                    "/holdings/acme/ext/copy",
+                    true,
+                    None,
+                ),
                 entry("core-href", "Core href", "/apps/acme/apps-home", true, None),
                 entry("draft", "Draft", "/holdings/acme/ext/draft", false, None),
-                entry("stale", "Stale", "/holdings/acme/ext/stale", true, Some(999)),
+                entry(
+                    "stale",
+                    "Stale",
+                    "/holdings/acme/ext/stale",
+                    true,
+                    Some(999),
+                ),
                 entry("unsafe", "Unsafe", "/holdings/acme/ext/a b", true, None),
                 entry(
                     "shift-record:page-main",
@@ -5186,18 +5817,60 @@ mod screen_tests {
         let scope = erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), "manager")
             .expect("scope");
         let live = erpx_ui::NavGrant::live(Vec::new());
-        assert!(extra_still_shown(&item, &Some(scope.clone()), &live, "acme", &[page.clone()], 1000));
-        assert!(!extra_still_shown(&item, &Some(scope.clone()), &erpx_ui::NavGrant::dead(), "acme", &[page.clone()], 1000));
+        assert!(extra_still_shown(
+            &item,
+            &Some(scope.clone()),
+            &live,
+            "acme",
+            &[page.clone()],
+            1000
+        ));
+        assert!(!extra_still_shown(
+            &item,
+            &Some(scope.clone()),
+            &erpx_ui::NavGrant::dead(),
+            "acme",
+            &[page.clone()],
+            1000
+        ));
         let expired = erpx_ui::NavGrant::new(Vec::new(), true, Some(999));
-        assert!(!extra_still_shown(&item, &Some(scope.clone()), &expired, "acme", &[page.clone()], 1000));
-        assert!(!extra_still_shown(&item, &None, &live, "acme", &[page.clone()], 1000));
-        assert!(!extra_still_shown(&item, &Some(scope.clone()), &live, "acme", &[], 1000));
+        assert!(!extra_still_shown(
+            &item,
+            &Some(scope.clone()),
+            &expired,
+            "acme",
+            &[page.clone()],
+            1000
+        ));
+        assert!(!extra_still_shown(
+            &item,
+            &None,
+            &live,
+            "acme",
+            &[page.clone()],
+            1000
+        ));
+        assert!(!extra_still_shown(
+            &item,
+            &Some(scope.clone()),
+            &live,
+            "acme",
+            &[],
+            1000
+        ));
         let moved = erpx_ui::NavItem::new(
             "shift-record:page-main",
             "Main",
             "/holdings/acme/ext/changed",
         );
-        assert!(!extra_still_shown(&moved, &Some(scope), &live, "acme", &[page], 1000));
+        assert!(!extra_still_shown(
+            &moved,
+            &Some(scope),
+            &live,
+            "acme",
+            &[page],
+            1000
+        ));
     }
 
     #[test]
@@ -5207,7 +5880,9 @@ mod screen_tests {
         let rest = &source[start..];
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
-        assert!(mount.contains("let pages_key = (Some(scope.clone()), nav_scope.clone(), nav_grant.clone());"));
+        assert!(mount.contains(
+            "let pages_key = (Some(scope.clone()), nav_scope.clone(), nav_grant.clone());"
+        ));
         assert!(mount.contains("let _seen_epoch = pages_epoch.read();"));
         assert!(mount.contains("Some((stamp, pages)) if stamp == pages_key => pages"));
         assert!(mount.contains("supplementary_entries(&slug, &fetched_pages)"));
@@ -5215,7 +5890,10 @@ mod screen_tests {
         assert!(mount.contains("stamp != fresh_stamp"));
         assert!(mount.contains("extra_still_shown("));
         let entries_at = source.find("fn supplementary_entries(").expect("entries");
-        let entries_end = entries_at + source[entries_at..].find("fn extra_still_shown(").expect("click helper");
+        let entries_end = entries_at
+            + source[entries_at..]
+                .find("fn extra_still_shown(")
+                .expect("click helper");
         let entries_src = &source[entries_at..entries_end];
         assert!(entries_src.contains("page.approved"));
         assert!(!entries_src.contains("with_roles"));
@@ -5297,12 +5975,17 @@ mod screen_tests {
             now,
         );
         assert!(!grant.is_live(now));
-        let (scope, _) = live_nav(
+        let (scope, grant) = live_nav(
             Some(&work("co-acme", "bangkok", None, now + 60_000)),
             &context,
             now,
         );
-        assert_eq!(scope.expect("scope").role(), "as-7");
+        let scope = scope.expect("scope");
+        assert_eq!(scope.user(), "u-1");
+        assert_eq!(scope.company(), "co-acme");
+        assert_eq!(scope.branch(), Some("bangkok"));
+        assert_eq!(scope.role(), "as-7");
+        assert!(grant.is_live(now));
     }
 
     #[test]
@@ -5310,15 +5993,9 @@ mod screen_tests {
         let now = 1_700_000_000_000;
         let sparse =
             erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
-        let fallback = erpx_client::Context::new(
-            "co-acme",
-            "as-7",
-            4,
-            2,
-            Some("bangkok".to_owned()),
-            None,
-        )
-        .expect("context");
+        let fallback =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("bangkok".to_owned()), None)
+                .expect("context");
         let resolved = crate::select::resolve_context(Some(sparse), Some(fallback), false)
             .expect("resolved")
             .expect("resolved");
@@ -5349,15 +6026,9 @@ mod screen_tests {
     #[test]
     fn canonical_live_branch_proves_sparse_work_navigation() {
         let now = 1_700_000_000_000;
-        let canonical = erpx_client::Context::new(
-            "co-acme",
-            "as-7",
-            4,
-            2,
-            Some("bangkok".to_owned()),
-            None,
-        )
-        .expect("context");
+        let canonical =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, Some("bangkok".to_owned()), None)
+                .expect("context");
         let sparse_work = |company: &str| {
             erpx_client::WorkContext::new(
                 true,
@@ -5511,10 +6182,7 @@ mod screen_tests {
                 &Entry::Nav,
                 &Entry::Link(Link::Plan("2026-09-26".to_owned()))
             ),
-            Some((
-                Screen::DailyPlan,
-                Some(Link::Plan("2026-09-26".to_owned()))
-            ))
+            Some((Screen::DailyPlan, Some(Link::Plan("2026-09-26".to_owned()))))
         );
         assert_eq!(
             follow(&Entry::Link(Link::Handbook("h1".to_owned())), &Entry::Nav),
@@ -5546,7 +6214,7 @@ mod screen_tests {
 
     #[test]
     fn product_search_selects_supported_sections_and_denies_the_rest() {
-        use crate::select::{Product, product_from_search};
+        use crate::select::{product_from_search, Product};
         let supported = [
             ("finance", Product::Finance),
             ("sales", Product::Sales),

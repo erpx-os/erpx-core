@@ -5,6 +5,7 @@ use dioxus::prelude::*;
 use crate::port::{
     CampaignReceipt, CreateCampaign, MarketingCampaignCreatePort, build_create_campaign,
 };
+use crate::screens::CSS;
 
 #[derive(Clone)]
 struct CreatePort(Arc<dyn MarketingCampaignCreatePort>);
@@ -141,6 +142,9 @@ fn campaign_create_body(
                 held_name.set(String::new());
                 let mut held_pending = pending_create;
                 held_pending.set(None);
+                if let Some(handler) = &submit_done {
+                    handler.call(());
+                }
                 return;
             }
             _ => {}
@@ -224,6 +228,7 @@ fn campaign_create_body(
     };
     rsx! {
         section { class: "marketing-card", aria_label: "Create campaign",
+            style { "{CSS}" }
             h2 { class: "marketing-h2", "Create campaign" }
             if !available {
                 p { class: "marketing-error", role: "alert", "Campaign creation is unavailable in this workspace." }

@@ -11,7 +11,9 @@ use crate::port::{
     AssetPolicyDetail, AssetPolicyDetailOutcome, AssetPolicyPrepareInput,
     AssetPolicyReversalInput, AssetPolicyRun, AssetPolicyRunDetail,
     AssetPolicyRunDetailOutcome, AssetPolicyRunInput,
-    AssetPolicyWorkspace, AssetRef, BankMatch, BankPage, BankTransaction, BookAdjustment,
+    AssetPolicyWorkspace, AssetRef, BankMatch, BankPage, BankStatementDocumentFile,
+    BankStatementDocumentLink, BankStatementDocumentPage, BankStatementDocumentSet,
+    BankStatementSummary, BankTransaction, BookAdjustment,
     CalcDetail, CalcLabel, CalcRun, CalculationCreateInput, CreatedCalc, DecidedAssetPolicy,
     DecidedAssetPolicyRun, DecidedCalc, EngineWorkspace,
     BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookMapping, BookRule,
@@ -28,7 +30,7 @@ use crate::port::{
     FinancialReportAccountLinesQuery, FixedAsset, FixedAssetActivateInput,
     FixedAssetCreateInput, FixedAssetDepreciateInput, FixedAssetDetail, FixedAssetDisposal,
     FixedAssetDisposalInput, FixedAssetEditInput, FixedAssetPage, PreparedFixedDisposal,
-    DecidedInstrument, DecidedTax, ExportedTaxPackage, ConsolidationEliminationDetail,
+    DecidedInstrument, DecidedTax, ExportedPaymentFile, ExportedTaxPackage, ConsolidationEliminationDetail,
     ConsolidationEliminationDetailOutcome, GroupEdition, GroupFinanceWorkspace,
     GroupEditionSourceJournalOutcome, InstrumentAccount, IntercompanyTransaction,
     InstrumentEdition,
@@ -95,7 +97,7 @@ use crate::port::{
     command_key, create_key,
     dimension_key, draft_totals,
     due_decision_key, due_schedule_key, edit_key, minor_text, parse_fx_micros, parse_minor,
-    payment_create_amount_minor, payment_create_key, payment_decision_key, payment_allocate_key, payment_reverse_command_key,
+    payment_create_amount_minor, payment_create_key, payment_decision_key, payment_export_key, payment_allocate_key, payment_reverse_command_key,
     period_action,
     period_create_key, period_decision_key, profile_action, starter_create_key,
     profile_decision_key, profile_prepare_key,
@@ -108,7 +110,7 @@ use crate::port::{
     group_source_edition_id, group_source_record_of, group_source_record_section,
     validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
     expense_decide_key, validate_expense_create, validate_payment_allocate, validate_payment_create,
-    validate_payment_reverse,
+    validate_payment_export, validate_payment_reverse,
     validate_starter_create,
     collection_decision_key,
     collection_prepare_key, collection_revise_key,
@@ -155,6 +157,18 @@ use crate::port::{
     validate_year_closing_prepare,
     year_action, year_closing_decision_key, year_closing_prepare_key,
 };
+
+mod sales_receipts;
+
+pub use sales_receipts::{
+    SALES_RECEIPT_EXPORT_UNAVAILABLE, SALES_RECEIPT_PRINT_CSP, SALES_RECEIPT_PRINT_OPENING,
+    SALES_RECEIPT_PRINT_REQUESTED, SalesReceiptRecord, sales_receipt_download_script,
+    sales_receipt_download_supported, sales_receipt_export_filename,
+    sales_receipt_export_matches, sales_receipt_print_script, sales_receipt_print_supported,
+};
+
+#[cfg(test)]
+use sales_receipts::{sales_receipt_export_blocked, sales_receipt_print_html};
 
 const CSS: &str = include_str!("finance.css");
 const SIGN_IN_TEXT: &str =
@@ -4637,14 +4651,16 @@ pub fn confirm_fixed_disposal_decision(
     if item.status != decided.status || item.version != decided.version {
         return Err("Confirmation mismatch: the disposal status or version differs.".into());
     }
-    if draft.post {
-        match decided.asset_version {
-            Some(version) if found.asset.version == version => {}
-            _ => {
-                return Err(
-                    "Confirmation mismatch: the asset version differs.".into()
-                );
-            }
+    if found.asset.id != draft.asset_id || decided.asset_id != draft.asset_id {
+        return Err("Confirmation mismatch: the asset differs.".into());
+    }
+    if !draft.post && decided.status != "cancelled" {
+        return Err("Confirmation mismatch: the disposal status differs.".into());
+    }
+    match decided.asset_version {
+        Some(version) if found.asset.version == version => {}
+        _ => {
+            return Err("Confirmation mismatch: the asset version differs.".into());
         }
     }
     Ok(())
@@ -10496,6 +10512,211 @@ pub fn confirm_pay_decision(
         return Err("Confirmation mismatch: the payment record amount differs.".into());
     }
     Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentExportDraft {
+    pub payment_id: String,
+    pub ids: Vec<String>,
+    pub number: String,
+    pub payment_date: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub bank_account: String,
+}
+
+pub fn can_export_payment(detail: &PaymentDetail) -> bool {
+    detail.payment.status == "released"
+        && detail
+            .bank_account
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+        && detail.access.read
+        && detail.access.can_write()
+}
+
+pub fn payment_export_note(detail: &PaymentDetail) -> Option<String> {
+    if can_export_payment(detail) {
+        None
+    } else if detail.payment.status == "settled" {
+        Some(
+            "This payment is settled and cannot be exported. Only released payments can be exported."
+                .to_owned(),
+        )
+    } else if matches!(detail.payment.status.as_str(), "draft" | "in_review") {
+        Some("This payment must be approved and released before it can be exported.".to_owned())
+    } else if detail.payment.status == "approved" {
+        Some("This payment must be released before it can be exported.".to_owned())
+    } else if detail.payment.status == "released"
+        && detail
+            .bank_account
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+    {
+        Some(
+            "Assign a bank ledger account before export. This payment has no bank account, so the server will refuse to export it."
+                .to_owned(),
+        )
+    } else if detail.payment.status == "released" {
+        Some(
+            "Your role can view this payment but cannot export it. Exporting needs the finance.write permission on a company Finance assignment \u{2014} the server re-checks it and refuses branch- or department-scoped assignments."
+                .to_owned(),
+        )
+    } else {
+        Some(format!(
+            "This payment is {} and cannot be exported. Only released payments can be exported.",
+            detail.payment.status
+        ))
+    }
+}
+
+pub fn build_payment_export(detail: &PaymentDetail) -> Result<PaymentExportDraft, String> {
+    if !can_export_payment(detail) {
+        return Err(payment_export_note(detail)
+            .unwrap_or_else(|| "Refresh the payment, then export it again.".to_owned()));
+    }
+    let bank_account = detail
+        .bank_account
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned();
+    let ids = vec![detail.payment.id.trim().to_owned()];
+    validate_payment_export(&ids)?;
+    Ok(PaymentExportDraft {
+        payment_id: detail.payment.id.clone(),
+        ids,
+        number: detail.payment.number.clone(),
+        payment_date: detail.payment.payment_date.clone(),
+        amount_minor: detail.payment.amount_minor,
+        currency: detail.payment.currency.clone(),
+        bank_account,
+    })
+}
+
+pub fn payment_export_matches(
+    exported: &ExportedPaymentFile,
+    draft: &PaymentExportDraft,
+) -> bool {
+    exported.format == "csv"
+        && exported.settlement_required
+        && exported.rows == draft.ids.len() as i64
+        && !exported.content.is_empty()
+        && exported.content.len() <= 10 * 1024 * 1024
+        && serde_json::to_string(&exported.content).is_ok_and(|encoded| {
+            erpx_client::visit_download::verified(
+                encoded.as_bytes(),
+                encoded.len(),
+                &exported.sha256,
+            )
+        })
+}
+
+pub fn payment_export_notice(exported: &ExportedPaymentFile, draft: &PaymentExportDraft) -> String {
+    format!(
+        "Released payment {} exported \u{2014} server confirms {} file ({} rows, SHA-256 {}). Settlement is still required: record the bank result separately before treating this payment as settled.",
+        draft.number, exported.format, exported.rows, exported.sha256
+    )
+}
+
+pub fn confirm_payment_export(
+    exported: &ExportedPaymentFile,
+    draft: &PaymentExportDraft,
+    found: &PaymentDetail,
+) -> Result<(), String> {
+    if !payment_export_matches(exported, draft) {
+        return Err("Confirmation mismatch: the exported file does not match this payment.".into());
+    }
+    if found.payment.id != draft.payment_id {
+        return Err("Confirmation mismatch: the payment record is a different payment.".into());
+    }
+    if found.payment.status != "released" {
+        return Err("Confirmation mismatch: the payment record is no longer released.".into());
+    }
+    if found.payment.number != draft.number || found.payment.payment_date != draft.payment_date {
+        return Err("Confirmation mismatch: the payment number or date differs.".into());
+    }
+    if !found.payment.currency.eq_ignore_ascii_case(&draft.currency) {
+        return Err("Confirmation mismatch: the payment record currency differs.".into());
+    }
+    if found.payment.amount_minor != draft.amount_minor {
+        return Err("Confirmation mismatch: the payment record amount differs.".into());
+    }
+    if found.bank_account.as_deref().map(str::trim) != Some(draft.bank_account.as_str()) {
+        return Err("Confirmation mismatch: the payment bank account differs.".into());
+    }
+    Ok(())
+}
+
+pub const PAYMENT_EXPORT_FILENAME: &str = "released-payments.csv";
+pub const PAYMENT_EXPORT_UNAVAILABLE: &str =
+    "The exported CSV cannot be saved on this connection. Copy the file content below instead.";
+
+pub fn payment_export_download_supported() -> bool {
+    cfg!(target_arch = "wasm32")
+        || cfg!(all(not(target_arch = "wasm32"), target_os = "macos"))
+}
+
+pub fn payment_export_download_label() -> &'static str {
+    if cfg!(all(not(target_arch = "wasm32"), target_os = "macos")) {
+        "Save CSV to Downloads"
+    } else {
+        "Download CSV"
+    }
+}
+
+pub fn payment_export_download_note(destination: &str) -> String {
+    if destination.is_empty() {
+        "Exported CSV downloaded.".to_owned()
+    } else {
+        format!("Exported CSV saved to {destination}.")
+    }
+}
+
+pub fn payment_export_download_script(
+    exported: &ExportedPaymentFile,
+    draft: &PaymentExportDraft,
+) -> Option<String> {
+    if !payment_export_matches(exported, draft) {
+        return None;
+    }
+    let text = serde_json::to_string(&exported.content).ok()?;
+    let filename = serde_json::to_string(PAYMENT_EXPORT_FILENAME).ok()?;
+    Some(format!(
+        "(() => {{ const blob = new Blob([{text}], {{ type: \"text/csv;charset=utf-8\" }}); const url = URL.createObjectURL(blob); const anchor = document.createElement(\"a\"); anchor.href = url; anchor.download = {filename}; document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }})();"
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_payment_export(
+    exported: &ExportedPaymentFile,
+    draft: &PaymentExportDraft,
+) -> Option<String> {
+    let script = payment_export_download_script(exported, draft)?;
+    document::eval(&script);
+    Some(String::new())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+fn save_payment_export(
+    exported: &ExportedPaymentFile,
+    draft: &PaymentExportDraft,
+) -> Option<String> {
+    if !payment_export_matches(exported, draft) {
+        return None;
+    }
+    erpx_client::visit_download::save_bytes(
+        PAYMENT_EXPORT_FILENAME,
+        exported.content.as_bytes(),
+    )
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+fn save_payment_export(
+    _exported: &ExportedPaymentFile,
+    _draft: &PaymentExportDraft,
+) -> Option<String> {
+    None
 }
 
 pub const PAY_KINDS: [(&str, &str); 2] = [("payment", "Payment"), ("receipt", "Receipt")];
@@ -16378,6 +16599,564 @@ fn SalesReceiptIssueForm(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedPaymentExport {
+    input: PaymentExportDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PaymentExportAttempt {
+    key: String,
+    input: PaymentExportDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PaymentExportReceipt {
+    exported: ExportedPaymentFile,
+    input: PaymentExportDraft,
+}
+
+fn held_payment_export_uncertain(
+    held: Option<&PreparedPaymentExport>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_payment_export_line(held: &PreparedPaymentExport) -> String {
+    format!(
+        "Result unknown: this payment file may already have been exported (amount {}). Try again resends exactly this export under the same reference, so the bank file cannot be generated twice. Terms are locked until this resolves \u{2014} check the payment record, or reload, to see whether it landed before changing anything.",
+        money(held.input.amount_minor, &held.input.currency)
+    )
+}
+
+#[component]
+fn PaymentExportView(
+    port: PayPort,
+    detail: PaymentDetail,
+    scope: String,
+    done: Callback<()>,
+) -> Element {
+    if can_export_payment(&detail) {
+        PaymentExportForm(port.0, detail, scope, done)
+    } else if detail.payment.status == "released" {
+        match payment_export_note(&detail) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    } else {
+        rsx! {}
+    }
+}
+
+#[allow(non_snake_case)]
+fn PaymentExportForm(
+    port: Arc<dyn FinancePort>,
+    detail: PaymentDetail,
+    scope: String,
+    done: Callback<()>,
+) -> Element {
+    let payment_number = detail.payment.number.clone();
+    let amount_text = money(detail.payment.amount_minor, &detail.payment.currency);
+    let payment_date = detail.payment.payment_date.clone();
+    let bank = detail
+        .bank_account
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let mut prepared = use_signal(|| None::<PreparedPaymentExport>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PaymentExportAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<PaymentExportReceipt>);
+    let mut saved = use_signal(|| None::<String>);
+    let write_scope = scope.clone();
+    let export_port = port.clone();
+    let export_res = use_resource(move || {
+        let p = export_port.clone();
+        let expected = write_scope.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => {
+                    let stale = || {
+                        FinanceError::Unavailable("Payment scope changed. Reload the record.".into())
+                    };
+                    if p.invoice_post_scope().as_ref() != Some(&expected) {
+                        return Some((a.key, Err(stale())));
+                    }
+                    let result = p.export_payment_file(&a.input.ids, &a.key).await;
+                    let result = if p.invoice_post_scope().as_ref() == Some(&expected) {
+                        result
+                    } else {
+                        Err(stale())
+                    };
+                    Some((a.key, result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*export_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(exported) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(PaymentExportReceipt {
+                    exported,
+                    input: current.input.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+                saved.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_scope = scope.clone();
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let expected = receipt_scope.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => {
+                    let stale = || {
+                        FinanceError::Unavailable("Payment scope changed. Reload the record.".into())
+                    };
+                    if p.invoice_post_scope().as_ref() != Some(&expected) {
+                        return Some(Err(stale()));
+                    }
+                    let result = p.get_payment_detail(&found.input.payment_id).await;
+                    Some(if p.invoice_post_scope().as_ref() == Some(&expected) {
+                        result
+                    } else {
+                        Err(stale())
+                    })
+                }
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let detail_prepare = detail.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_payment_export_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_payment_export_line(held_item)));
+            }
+            return;
+        }
+        match build_payment_export(&detail_prepare) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| payment_export_key(&nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedPaymentExport { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable \u{2014} reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(PaymentExportAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        saved.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let save_cb = Callback::new(move |_: ()| {
+        let Some(current) = receipt.read().clone() else {
+            return;
+        };
+        if !payment_export_matches(&current.exported, &current.input) {
+            saved.set(Some(PAYMENT_EXPORT_UNAVAILABLE.to_owned()));
+            return;
+        }
+        match save_payment_export(&current.exported, &current.input) {
+            Some(destination) => saved.set(Some(payment_export_download_note(&destination))),
+            None => saved.set(Some(PAYMENT_EXPORT_UNAVAILABLE.to_owned())),
+        }
+    });
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let saved_now = saved.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_payment_export_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Export released payment" }
+            p { class: "fin-muted", "Exporting generates the retained bank CSV for released payment {payment_number} (amount {amount_text}, date {payment_date}, bank account {bank}). It needs finance.write on a company Finance assignment \u{2014} the server re-checks the permission, company scope and released status, and refuses if the payment changed since it was loaded. Exporting does not settle the payment; record the bank result separately afterwards." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This payment was exported below. Reopen the payment to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare payment export"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending export request\u{2026}" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared payment export" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Payment" } dd { "{current.input.number}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{money(current.input.amount_minor, &current.input.currency)}" } }
+                            div { class: "fin-field", dt { "Bank account" } dd { "{current.input.bank_account}" } }
+                            div { class: "fin-field", dt { "Payment date" } dd { "{current.input.payment_date}" } }
+                        }
+                        p { class: "fin-muted", "Exporting uses the secure reference held for this prepared export. Going back discards it \u{2014} prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Exporting\u{2026}" } else { "Export payment file" }
+                            }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_prepared.call(()), "Back" }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh payment"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_payment_export_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this export, so no file was generated. Try again resends exactly this export under the same reference; going back discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh payment" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Payment file exported" }
+                    p { class: "fin-balance-ok", role: "status", "{payment_export_notice(&current_receipt.exported, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Format" } dd { "{current_receipt.exported.format}" } }
+                        div { class: "fin-field", dt { "Rows" } dd { "{current_receipt.exported.rows}" } }
+                        div { class: "fin-field", dt { "SHA-256" } dd { "{current_receipt.exported.sha256}" } }
+                        div { class: "fin-field", dt { "Amount" } dd { "{money(current_receipt.input.amount_minor, &current_receipt.input.currency)}" } }
+                    }
+                    pre { class: "fin-export-content", "{current_receipt.exported.content}" }
+                    if let Some(message) = &saved_now {
+                        p { class: "fin-balance-ok", role: "status", "{message}" }
+                    }
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: !payment_export_matches(&current_receipt.exported, &current_receipt.input),
+                            onclick: move |_| save_cb.call(()),
+                            "{payment_export_download_label()}"
+                        }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the payment record\u{2026}" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The export was confirmed, but the payment record could not be re-read ({error_line(error)}). Reopen this payment before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(None))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The export was confirmed, but the payment could not be found on re-read. Reopen this payment before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(Some(found)))) => match confirm_payment_export(&current_receipt.exported, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified \u{2014} the payment record is still released with the same terms. Send the CSV to the bank, then record the bank result to settle this payment." }
+                                {payment_detail(found)}
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this payment before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod payment_export_tests {
+    use super::*;
+
+    fn access(write: bool) -> Access {
+        Access {
+            read: true,
+            write,
+            approve: false,
+            pay: false,
+            role: Some("accountant".to_owned()),
+        }
+    }
+
+    fn detail(status: &str, bank: Option<&str>, write: bool) -> PaymentDetail {
+        PaymentDetail {
+            payment: Payment {
+                id: "pay-1".to_owned(),
+                number: "PAY-1".to_owned(),
+                kind: "payment".to_owned(),
+                counterparty: "Acme".to_owned(),
+                payment_date: "2026-09-20".to_owned(),
+                amount_minor: 34672,
+                outstanding_minor: 34672,
+                currency: "THB".to_owned(),
+                status: status.to_owned(),
+            },
+            withheld_minor: 0,
+            bank_account: bank.map(str::to_owned),
+            journal_id: Some("journal-1".to_owned()),
+            party_id: Some("party-1".to_owned()),
+            party_code: Some("SUP-1".to_owned()),
+            settlement_invoice_id: None,
+            version: 3,
+            created_by: "creator-1".to_owned(),
+            approved_by: Some("approver-1".to_owned()),
+            released_by: Some("releaser-1".to_owned()),
+            allocations: Vec::new(),
+            access: access(write),
+            current_user_id: Some("user-1".to_owned()),
+        }
+    }
+
+    const CSV: &str = "payment_id,payment_number,payment_date,currency,amount,bank_account\n\"pay-1\",\"PAY-1\",\"2026-09-20\",\"THB\",\"346.72\",\"acct-1\"";
+    const RECEIPT_SHA256: &str =
+        "8b97f6e7bdf975022acce73a90baf9d51bb04b8e95399cac70874a537253ad52";
+    const RAW_SHA256: &str =
+        "16e47c36f6ca92eb7382ea6a17ce4a1a4a037a63da5bc6451b1dceaf9ec85a85";
+
+    fn exported(rows: i64, settlement_required: bool) -> ExportedPaymentFile {
+        ExportedPaymentFile {
+            format: "csv".to_owned(),
+            rows,
+            sha256: RECEIPT_SHA256.to_owned(),
+            content: CSV.to_owned(),
+            settlement_required,
+        }
+    }
+
+    #[test]
+    fn released_payment_can_export() {
+        let found = detail("released", Some("bank-1"), true);
+        assert!(can_export_payment(&found));
+        assert_eq!(payment_export_note(&found), None);
+        let draft = build_payment_export(&found).expect("export draft");
+        assert_eq!(draft.ids, vec!["pay-1".to_owned()]);
+        assert_eq!(draft.bank_account, "bank-1");
+        assert_eq!(draft.amount_minor, 34672);
+        assert!(payment_export_matches(&exported(1, true), &draft));
+        assert!(!payment_export_matches(&exported(2, true), &draft));
+        assert!(!payment_export_matches(&exported(1, false), &draft));
+        let notice = payment_export_notice(&exported(1, true), &draft);
+        assert!(notice.contains("PAY-1"), "{notice}");
+        assert!(notice.contains("Settlement is still required"), "{notice}");
+        assert!(confirm_payment_export(&exported(1, true), &draft, &found).is_ok());
+    }
+
+    #[test]
+    fn payment_export_gating_mirrors_server() {
+        let draft_state = detail("draft", Some("bank-1"), true);
+        assert!(!can_export_payment(&draft_state));
+        assert!(payment_export_note(&draft_state)
+            .unwrap()
+            .contains("approved and released"));
+        let approved = detail("approved", Some("bank-1"), true);
+        assert!(!can_export_payment(&approved));
+        assert!(payment_export_note(&approved)
+            .unwrap()
+            .contains("must be released"));
+        let settled = detail("settled", Some("bank-1"), true);
+        assert!(!can_export_payment(&settled));
+        assert!(payment_export_note(&settled)
+            .unwrap()
+            .contains("settled"));
+        let no_bank = detail("released", None, true);
+        assert!(!can_export_payment(&no_bank));
+        assert!(payment_export_note(&no_bank)
+            .unwrap()
+            .contains("bank ledger account"));
+        let viewer = detail("released", Some("bank-1"), false);
+        assert!(!can_export_payment(&viewer));
+        assert!(payment_export_note(&viewer)
+            .unwrap()
+            .contains("finance.write"));
+        assert!(build_payment_export(&viewer).is_err());
+    }
+
+    #[test]
+    fn payment_export_confirm_rejects_changed_terms() {
+        let found = detail("released", Some("bank-1"), true);
+        let draft = build_payment_export(&found).expect("export draft");
+        let mut settled = found.clone();
+        settled.payment.status = "settled".to_owned();
+        assert!(confirm_payment_export(&exported(1, true), &draft, &settled).is_err());
+        let mut changed = found.clone();
+        changed.payment.amount_minor += 1;
+        assert!(confirm_payment_export(&exported(1, true), &draft, &changed).is_err());
+        let mut other_bank = found.clone();
+        other_bank.bank_account = Some("bank-2".to_owned());
+        assert!(confirm_payment_export(&exported(1, true), &draft, &other_bank).is_err());
+    }
+
+    #[test]
+    fn payment_export_matches_receipt_sha_and_keeps_raw_for_download() {
+        let found = detail("released", Some("bank-1"), true);
+        let draft = build_payment_export(&found).expect("export draft");
+        let good = exported(1, true);
+        assert_eq!(good.sha256, RECEIPT_SHA256);
+        assert_ne!(good.sha256, RAW_SHA256);
+        assert!(payment_export_matches(&good, &draft));
+        assert!(erpx_client::visit_download::verified(
+            good.content.as_bytes(),
+            good.content.len(),
+            RAW_SHA256,
+        ));
+        let script = payment_export_download_script(&good, &draft).expect("download script");
+        assert!(script.contains("pay-1"), "{script}");
+        assert!(script.contains("acct-1"), "{script}");
+        assert!(script.contains(PAYMENT_EXPORT_FILENAME), "{script}");
+        let mut raw = good.clone();
+        raw.sha256 = RAW_SHA256.to_owned();
+        assert!(!payment_export_matches(&raw, &draft));
+        assert!(confirm_payment_export(&raw, &draft, &found).is_err());
+        assert!(payment_export_download_script(&raw, &draft).is_none());
+        let mut tampered = good.clone();
+        tampered.content = tampered.content.replace("346.72", "346.73");
+        assert!(!payment_export_matches(&tampered, &draft));
+        assert!(confirm_payment_export(&tampered, &draft, &found).is_err());
+        assert!(payment_export_download_script(&tampered, &draft).is_none());
+        assert!(!erpx_client::visit_download::verified(
+            tampered.content.as_bytes(),
+            tampered.content.len(),
+            RAW_SHA256,
+        ));
+        let mut appended = good.clone();
+        appended.content.push('\n');
+        assert!(!payment_export_matches(&appended, &draft));
+        assert!(payment_export_download_script(&appended, &draft).is_none());
+        let mut zero = good;
+        zero.sha256 = "0".repeat(64);
+        assert!(!payment_export_matches(&zero, &draft));
+        assert!(payment_export_download_script(&zero, &draft).is_none());
+    }
+}
+
 #[cfg(test)]
 mod sales_receipt_issue_tests {
     use super::*;
@@ -20875,6 +21654,12 @@ fn BankReconciliationBody(port: Arc<dyn FinancePort>, holding_slug: String) -> E
         let next_tick = stmt_more_tick.read().saturating_add(1);
         stmt_more_tick.set(next_tick);
     });
+    let mut open_files = use_signal(|| None::<String>);
+    let refresh_bank = Callback::new(move |_: ()| {
+        reset_more.call(());
+        let mut l = list;
+        l.restart();
+    });
     let charts_now = charts.read().clone();
     let (chart_options, charts_failed) = match view(charts_now.as_ref()) {
         View::Ready(ready) => (ready.clone(), false),
@@ -20882,27 +21667,29 @@ fn BankReconciliationBody(port: Arc<dyn FinancePort>, holding_slug: String) -> E
         View::Wait => (Vec::new(), false),
     };
     let got = list.read();
-    let (txn_items, stmt_items, list_error, waiting, denied): (
+    let (txn_items, stmt_items, list_error, waiting, denied, stmt_editable): (
         Vec<BankTransaction>,
         Vec<crate::port::BankStatementSummary>,
         Option<FinanceError>,
         bool,
         Option<String>,
+        bool,
     ) = match view((*got).as_ref()) {
         View::Ready(page) => {
             let note = bank_transaction_denied_note(&page.transactions.access);
             if note.is_some() {
-                (Vec::new(), Vec::new(), None, false, note)
+                (Vec::new(), Vec::new(), None, false, note, false)
             } else {
+                let editable = page.transactions.access.write;
                 let mut txns = page.transactions.items.clone();
                 txns.extend(txn_more.read().iter().cloned());
                 let mut stmts = page.statements.clone();
                 stmts.extend(stmt_more.read().iter().cloned());
-                (txns, stmts, None, false, None)
+                (txns, stmts, None, false, None, editable)
             }
         }
-        View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone()), false, None),
-        View::Wait => (Vec::new(), Vec::new(), None, true, None),
+        View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone()), false, None, false),
+        View::Wait => (Vec::new(), Vec::new(), None, true, None, false),
     };
     let txn_rows: Vec<Row> = txn_items
         .iter()
@@ -21026,15 +21813,36 @@ fn BankReconciliationBody(port: Arc<dyn FinancePort>, holding_slug: String) -> E
                 }
                 div { class: "fin-rows",
                     for stmt in stmt_items.clone() {
-                        div { key: "{stmt.id}", class: "fin-row",
-                            span {
-                                span { class: "fin-row-title", "{stmt.statement_number}" }
-                                span { class: "fin-row-sub", "{stmt.statement_date} \u{00b7} {stmt.currency} \u{00b7} Functional currency {stmt.base_currency}" }
+                        div { key: "{stmt.id}:{stmt.version}",
+                            div { class: "fin-row",
+                                span {
+                                    span { class: "fin-row-title", "{stmt.statement_number}" }
+                                    span { class: "fin-row-sub", "{stmt.statement_date} \u{00b7} {stmt.currency} \u{00b7} Functional currency {stmt.base_currency}" }
+                                }
+                                span {
+                                    "Opening {money(stmt.opening_minor, &stmt.currency)}"
+                                    br {}
+                                    "Closing {money(stmt.closing_minor, &stmt.currency)}"
+                                }
+                                button {
+                                    class: "fin-btn fin-btn-ghost",
+                                    aria_expanded: if open_files.read().as_deref() == Some(stmt.id.as_str()) { "true" } else { "false" },
+                                    aria_label: "Source files for {stmt.statement_number}",
+                                    onclick: {
+                                        let stmt_id = stmt.id.clone();
+                                        move |_| {
+                                            if open_files.read().as_deref() == Some(stmt_id.as_str()) {
+                                                open_files.set(None);
+                                            } else {
+                                                open_files.set(Some(stmt_id.clone()));
+                                            }
+                                        }
+                                    },
+                                    "Source files"
+                                }
                             }
-                            span {
-                                "Opening {money(stmt.opening_minor, &stmt.currency)}"
-                                br {}
-                                "Closing {money(stmt.closing_minor, &stmt.currency)}"
+                            if open_files.read().as_deref() == Some(stmt.id.as_str()) {
+                                BankStatementDocumentsView { port: AppPort(port.clone()), statement: stmt.clone(), editable: stmt_editable, on_bound: refresh_bank }
                             }
                         }
                     }
@@ -21054,6 +21862,982 @@ fn BankReconciliationBody(port: Arc<dyn FinancePort>, holding_slug: String) -> E
                 }
             }
             { BankAutomationView(port.clone()) }
+        }
+    }
+}
+
+fn bank_document_mint_key(prefix: &str) -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = format!("{prefix}{nonce}");
+    (8..=180).contains(&key.len()).then_some(key)
+}
+
+pub fn bank_statement_document_add_key() -> Option<String> {
+    bank_document_mint_key("fin-bank-document-add-")
+}
+
+pub fn bank_statement_document_bind_key() -> Option<String> {
+    bank_document_mint_key("fin-bank-document-bind-")
+}
+
+pub fn bank_statement_document_withdraw_key() -> Option<String> {
+    bank_document_mint_key("fin-bank-document-withdraw-")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementDocumentAddDraft {
+    pub statement_id: String,
+    pub expected_version: i64,
+    pub file: BankStatementDocumentFile,
+    pub key: String,
+}
+
+pub fn plan_bank_statement_document_add(
+    current: &Option<BankStatementDocumentAddDraft>,
+    statement_id: &str,
+    expected_version: i64,
+    file: &BankStatementDocumentFile,
+) -> Option<BankStatementDocumentAddDraft> {
+    let statement_id = statement_id.trim();
+    if statement_id.is_empty()
+        || statement_id.chars().count() > 200
+        || !(1..=crate::port::BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(&expected_version)
+        || !crate::port::bank_statement_document_file_ok(file)
+    {
+        return None;
+    }
+    let key = match current {
+        Some(held)
+            if held.statement_id == statement_id
+                && held.expected_version == expected_version
+                && held.file == *file =>
+        {
+            held.key.clone()
+        }
+        _ => bank_statement_document_add_key()?,
+    };
+    Some(BankStatementDocumentAddDraft {
+        statement_id: statement_id.to_owned(),
+        expected_version,
+        file: file.clone(),
+        key,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementDocumentBindDraft {
+    pub set_id: String,
+    pub statement_id: String,
+    pub expected_version: i64,
+    pub key: String,
+}
+
+pub fn bank_document_current_bound(page: &BankStatementDocumentPage, version: i64) -> bool {
+    page.items
+        .iter()
+        .any(|set| set.expected_target_version == version && set.state == "bound")
+}
+
+pub fn bank_document_bind_set(page: &BankStatementDocumentPage, version: i64) -> Option<String> {
+    if bank_document_current_bound(page, version) {
+        return None;
+    }
+    page.bindable_set(version)
+}
+
+pub fn plan_bank_statement_document_bind(
+    current: &Option<BankStatementDocumentBindDraft>,
+    page: &BankStatementDocumentPage,
+    statement_id: &str,
+    expected_version: i64,
+) -> Option<BankStatementDocumentBindDraft> {
+    let statement_id = statement_id.trim();
+    if statement_id.is_empty()
+        || statement_id.chars().count() > 200
+        || !(1..=crate::port::BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(&expected_version)
+    {
+        return None;
+    }
+    let set_id = bank_document_bind_set(page, expected_version)?;
+    let key = match current {
+        Some(held)
+            if held.set_id == set_id
+                && held.statement_id == statement_id
+                && held.expected_version == expected_version =>
+        {
+            held.key.clone()
+        }
+        _ => bank_statement_document_bind_key()?,
+    };
+    Some(BankStatementDocumentBindDraft {
+        set_id,
+        statement_id: statement_id.to_owned(),
+        expected_version,
+        key,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementDocumentWithdrawDraft {
+    pub link_id: String,
+    pub statement_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+pub fn plan_bank_statement_document_withdraw(
+    current: &Option<BankStatementDocumentWithdrawDraft>,
+    link_id: &str,
+    statement_id: &str,
+    expected_version: i64,
+    reason: &str,
+) -> Option<BankStatementDocumentWithdrawDraft> {
+    let link_id = link_id.trim();
+    let statement_id = statement_id.trim();
+    let reason = reason.trim();
+    if link_id.is_empty()
+        || link_id.chars().count() > 200
+        || statement_id.is_empty()
+        || statement_id.chars().count() > 200
+        || !(1..=crate::port::BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(&expected_version)
+        || !(3..=1000).contains(&reason.chars().count())
+    {
+        return None;
+    }
+    let key = match current {
+        Some(held)
+            if held.link_id == link_id
+                && held.statement_id == statement_id
+                && held.expected_version == expected_version
+                && held.reason == reason =>
+        {
+            held.key.clone()
+        }
+        _ => bank_statement_document_withdraw_key()?,
+    };
+    Some(BankStatementDocumentWithdrawDraft {
+        link_id: link_id.to_owned(),
+        statement_id: statement_id.to_owned(),
+        expected_version,
+        reason: reason.to_owned(),
+        key,
+    })
+}
+
+fn bank_document_size_text(bytes: Option<i64>) -> String {
+    match bytes {
+        Some(value) if value < 1024 => format!("{value} B"),
+        Some(value) if value < 1024 * 1024 => format!("{} KB", value.saturating_add(1023) / 1024),
+        Some(value) => format!("{} MB", value.saturating_add(524_288) / 1_048_576),
+        None => "-".to_owned(),
+    }
+}
+
+pub fn bank_document_line(link: &BankStatementDocumentLink) -> String {
+    let state = if link.bound_ready() {
+        "Ready".to_owned()
+    } else if link.ready() {
+        "Ready to lock".to_owned()
+    } else {
+        link.link_state.clone()
+    };
+    let mut line = join_bits(&[
+        &link.filename,
+        &link.media_type,
+        &bank_document_size_text(link.bytes),
+        &state,
+    ]);
+    if let Some(caption) = &link.caption {
+        if !caption.is_empty() {
+            line = format!("{line} · {caption}");
+        }
+    }
+    line
+}
+
+pub fn bank_document_preview_ok(link: &BankStatementDocumentLink) -> bool {
+    link.active() && link.preview_available && !link.id.trim().is_empty()
+}
+
+pub fn bank_document_download_ok(link: &BankStatementDocumentLink) -> bool {
+    link.active()
+        && link.source_state.as_deref() == Some("available")
+        && !link.id.trim().is_empty()
+}
+
+fn bank_docs_retryable(error: &FinanceError) -> bool {
+    matches!(
+        error,
+        FinanceError::Unauthorized | FinanceError::Unavailable(_)
+    )
+}
+
+fn bank_docs_held_uncertain(held: bool, error: Option<&FinanceError>) -> bool {
+    held && error.is_some_and(bank_docs_retryable)
+}
+
+fn bank_docs_held(
+    add_held: bool,
+    add_error: Option<&FinanceError>,
+    bind_held: bool,
+    bind_error: Option<&FinanceError>,
+    withdraw_held: bool,
+    withdraw_error: Option<&FinanceError>,
+) -> bool {
+    bank_docs_held_uncertain(add_held, add_error)
+        || bank_docs_held_uncertain(bind_held, bind_error)
+        || bank_docs_held_uncertain(withdraw_held, withdraw_error)
+}
+
+fn bank_docs_conflict(error: Option<&FinanceError>) -> bool {
+    matches!(error, Some(FinanceError::Conflict(_)))
+}
+
+fn bank_docs_hide_pending<T>(pending: bool, value: Option<T>) -> Option<T> {
+    if pending {
+        None
+    } else {
+        value
+    }
+}
+
+#[component]
+fn BankStatementDocumentsView(
+    port: AppPort,
+    statement: BankStatementSummary,
+    editable: bool,
+    on_bound: Callback<()>,
+) -> Element {
+    bank_statement_documents_body(port.0, statement, editable, on_bound)
+}
+
+#[allow(non_snake_case)]
+fn bank_statement_documents_body(
+    port: Arc<dyn FinancePort>,
+    statement: BankStatementSummary,
+    editable: bool,
+    on_bound: Callback<()>,
+) -> Element {
+    let statement_id = statement.id.clone();
+    let expected_version = statement.version;
+    let version_ok =
+        (1..=crate::port::BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(&expected_version);
+    let title = format!("{} · bank statement files", statement.statement_number);
+    let list_port = port.clone();
+    let want_id = statement_id.clone();
+    let docs = use_resource(move || {
+        let p = list_port.clone();
+        let id = want_id.clone();
+        async move {
+            if id.trim().is_empty() || !version_ok {
+                return Ok(None);
+            }
+            p.list_bank_statement_documents(id.trim(), expected_version)
+                .await
+                .map(Some)
+        }
+    });
+    let mut doc_picked = use_signal(|| None::<dioxus::html::FileData>);
+    let mut doc_add_draft = use_signal(|| None::<BankStatementDocumentAddDraft>);
+    let mut doc_bind_draft = use_signal(|| None::<BankStatementDocumentBindDraft>);
+    let mut doc_withdraw_draft = use_signal(|| None::<BankStatementDocumentWithdrawDraft>);
+    let mut withdraw_link = use_signal(|| None::<String>);
+    let mut withdraw_reason = use_signal(String::new);
+    let available_port = port.clone();
+    let doc_available = use_resource(move || {
+        let p = available_port.clone();
+        async move {
+            if editable {
+                p.bank_statement_document_upload_available().await
+            } else {
+                Ok(false)
+            }
+        }
+    });
+    let doc_pick_read = use_resource(move || {
+        let picked = doc_picked;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match crate::port::bank_statement_document_media_type(
+                        &name,
+                        data.content_type().as_deref(),
+                    ) {
+                        Some(media_type) if (1..=10_485_760u64).contains(&size) => {
+                            match data.read_bytes().await {
+                                Ok(bytes) => {
+                                    match BankStatementDocumentFile::new(
+                                        name,
+                                        media_type,
+                                        bytes.to_vec(),
+                                    ) {
+                                        Some(file) => Ok(Some(file)),
+                                        None => Err(
+                                            "Select a PDF or image between 1 byte and 10 MB."
+                                                .to_owned(),
+                                        ),
+                                    }
+                                }
+                                Err(_) => Err("The selected file could not be read.".to_owned()),
+                            }
+                        }
+                        _ => Err("Select a PDF or image between 1 byte and 10 MB.".to_owned()),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let add_port = port.clone();
+    let doc_add = use_resource(move || {
+        let p = add_port.clone();
+        async move {
+            match doc_add_draft.read().clone() {
+                Some(want) => p
+                    .add_bank_statement_document(
+                        &want.file,
+                        &want.statement_id,
+                        want.expected_version,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let bind_port = port.clone();
+    let doc_bind = use_resource(move || {
+        let p = bind_port.clone();
+        async move {
+            match doc_bind_draft.read().clone() {
+                Some(want) => p
+                    .bind_bank_statement_documents(
+                        &want.set_id,
+                        &want.statement_id,
+                        want.expected_version,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let withdraw_port = port.clone();
+    let doc_withdraw = use_resource(move || {
+        let p = withdraw_port.clone();
+        async move {
+            match doc_withdraw_draft.read().clone() {
+                Some(want) => p
+                    .withdraw_bank_statement_document(
+                        &want.link_id,
+                        &want.statement_id,
+                        want.expected_version,
+                        &want.reason,
+                        &want.key,
+                    )
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut bound_notified = use_signal(|| None::<String>);
+    use_effect(move || {
+        let Some(draft) = doc_bind_draft.read().clone() else {
+            return;
+        };
+        if bound_notified.read().as_deref() == Some(draft.key.as_str()) {
+            return;
+        }
+        let got = doc_bind.read();
+        if let View::Ready(Some(page)) = view((*got).as_ref()) {
+            if page
+                .items
+                .iter()
+                .any(|set| set.id == draft.set_id && set.state == "bound")
+            {
+                bound_notified.set(Some(draft.key.clone()));
+                on_bound.call(());
+            }
+        }
+    });
+    let docs_pending = *docs.state().read() == UseResourceState::Pending;
+    let got_docs = docs.read();
+    let docs_page = bank_docs_hide_pending(
+        docs_pending,
+        match view((*got_docs).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        },
+    );
+    let docs_error = bank_docs_hide_pending(
+        docs_pending,
+        match view((*got_docs).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let docs_waiting = version_ok
+        && !statement_id.trim().is_empty()
+        && (docs_pending || (*got_docs).is_none())
+        && docs_page.is_none();
+    let retry_docs = Callback::new(move |_: ()| {
+        let mut d = docs;
+        d.restart();
+    });
+    let got_available = doc_available.read();
+    let upload_ok = matches!(view((*got_available).as_ref()), View::Ready(true));
+    let ready_file = match &*doc_pick_read.read() {
+        Some(Ok(Some(file))) => Some(file.clone()),
+        _ => None,
+    };
+    let pick_error = match &*doc_pick_read.read() {
+        Some(Err(message)) => Some(message.clone()),
+        _ => None,
+    };
+    let add_pending = *doc_add.state().read() == UseResourceState::Pending;
+    let got_add = doc_add.read();
+    let add_saved = bank_docs_hide_pending(
+        add_pending,
+        match view((*got_add).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        },
+    );
+    let add_error = bank_docs_hide_pending(
+        add_pending,
+        match view((*got_add).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let bind_pending = *doc_bind.state().read() == UseResourceState::Pending;
+    let got_bind = doc_bind.read();
+    let bind_saved = bank_docs_hide_pending(
+        bind_pending,
+        match view((*got_bind).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        },
+    );
+    let bind_error = bank_docs_hide_pending(
+        bind_pending,
+        match view((*got_bind).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let withdraw_pending = *doc_withdraw.state().read() == UseResourceState::Pending;
+    let got_withdraw = doc_withdraw.read();
+    let withdraw_saved = bank_docs_hide_pending(
+        withdraw_pending,
+        match view((*got_withdraw).as_ref()) {
+            View::Ready(Some(page)) => Some(page.clone()),
+            _ => None,
+        },
+    );
+    let withdraw_error = bank_docs_hide_pending(
+        withdraw_pending,
+        match view((*got_withdraw).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        },
+    );
+    let effective_page = bind_saved
+        .clone()
+        .or_else(|| add_saved.clone())
+        .or_else(|| withdraw_saved.clone())
+        .or_else(|| docs_page.clone());
+    let write_error = bind_error
+        .clone()
+        .or_else(|| add_error.clone())
+        .or_else(|| withdraw_error.clone());
+    let held = bank_docs_held(
+        doc_add_draft.read().is_some(),
+        add_error.as_ref(),
+        doc_bind_draft.read().is_some(),
+        bind_error.as_ref(),
+        doc_withdraw_draft.read().is_some(),
+        withdraw_error.as_ref(),
+    );
+    let busy = (doc_add_draft.read().is_some() && add_pending)
+        || (doc_bind_draft.read().is_some() && bind_pending)
+        || (doc_withdraw_draft.read().is_some() && withdraw_pending);
+    let current_locked = effective_page
+        .as_ref()
+        .is_some_and(|page| bank_document_current_bound(page, expected_version));
+    let bindable_set = effective_page
+        .as_ref()
+        .and_then(|page| bank_document_bind_set(page, expected_version));
+    let retry_add_error = add_error.clone();
+    let retry_bind_error = bind_error.clone();
+    let retry_withdraw_error = withdraw_error.clone();
+    let retry_write = Callback::new(move |_: ()| {
+        if bank_docs_held_uncertain(
+            doc_bind_draft.read().is_some(),
+            retry_bind_error.as_ref(),
+        ) {
+            let mut r = doc_bind;
+            r.restart();
+            return;
+        }
+        if bank_docs_held_uncertain(
+            doc_add_draft.read().is_some(),
+            retry_add_error.as_ref(),
+        ) {
+            let mut r = doc_add;
+            r.restart();
+            return;
+        }
+        if bank_docs_held_uncertain(
+            doc_withdraw_draft.read().is_some(),
+            retry_withdraw_error.as_ref(),
+        ) {
+            let mut r = doc_withdraw;
+            r.restart();
+            return;
+        }
+        doc_add_draft.set(None);
+        doc_bind_draft.set(None);
+        doc_withdraw_draft.set(None);
+        withdraw_link.set(None);
+        withdraw_reason.set(String::new());
+        let mut a = doc_add;
+        a.restart();
+        let mut b = doc_bind;
+        b.restart();
+        let mut w = doc_withdraw;
+        w.restart();
+        let mut d = docs;
+        d.restart();
+    });
+    let refresh_docs = Callback::new(move |_: ()| {
+        doc_add_draft.set(None);
+        doc_bind_draft.set(None);
+        doc_withdraw_draft.set(None);
+        withdraw_link.set(None);
+        withdraw_reason.set(String::new());
+        doc_picked.set(None);
+        let mut a = doc_add;
+        a.restart();
+        let mut b = doc_bind;
+        b.restart();
+        let mut w = doc_withdraw;
+        w.restart();
+        let mut p = doc_pick_read;
+        p.restart();
+        let mut d = docs;
+        d.restart();
+    });
+    let submit_add = {
+        let target_for_submit = statement_id.clone();
+        let file_for_submit = ready_file.clone();
+        let error_for_submit = add_error.clone();
+        let bind_error_for_submit = bind_error.clone();
+        let withdraw_error_for_submit = withdraw_error.clone();
+        let locked_for_add = current_locked;
+        let upload_for_add = upload_ok;
+        Callback::new(move |_: ()| {
+            if locked_for_add || !upload_for_add {
+                return;
+            }
+            if bank_docs_held_uncertain(doc_add_draft.read().is_some(), error_for_submit.as_ref())
+            {
+                return;
+            }
+            if bank_docs_conflict(error_for_submit.as_ref()) {
+                return;
+            }
+            if doc_add_draft.read().is_some() && error_for_submit.is_none() {
+                return;
+            }
+            if bank_docs_held_uncertain(
+                doc_bind_draft.read().is_some(),
+                bind_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
+            if bank_docs_held_uncertain(
+                doc_withdraw_draft.read().is_some(),
+                withdraw_error_for_submit.as_ref(),
+            ) {
+                return;
+            }
+            let Some(file) = file_for_submit.clone() else {
+                return;
+            };
+            let Some(planned) = plan_bank_statement_document_add(
+                &doc_add_draft.read().clone(),
+                &target_for_submit,
+                expected_version,
+                &file,
+            ) else {
+                return;
+            };
+            doc_add_draft.set(Some(planned));
+        })
+    };
+    let submit_bind = {
+        let target_for_bind = statement_id.clone();
+        let page_for_bind = effective_page.clone();
+        let error_for_bind = bind_error.clone();
+        let add_error_for_bind = add_error.clone();
+        let withdraw_error_for_bind = withdraw_error.clone();
+        let locked_for_bind = current_locked;
+        Callback::new(move |_: ()| {
+            if locked_for_bind {
+                return;
+            }
+            if bank_docs_held_uncertain(
+                doc_bind_draft.read().is_some(),
+                error_for_bind.as_ref(),
+            ) {
+                return;
+            }
+            if bank_docs_conflict(error_for_bind.as_ref()) {
+                return;
+            }
+            if doc_bind_draft.read().is_some() && error_for_bind.is_none() {
+                return;
+            }
+            if bank_docs_held_uncertain(
+                doc_add_draft.read().is_some(),
+                add_error_for_bind.as_ref(),
+            ) {
+                return;
+            }
+            if bank_docs_held_uncertain(
+                doc_withdraw_draft.read().is_some(),
+                withdraw_error_for_bind.as_ref(),
+            ) {
+                return;
+            }
+            let Some(page) = page_for_bind.clone() else {
+                return;
+            };
+            let Some(planned) = plan_bank_statement_document_bind(
+                &doc_bind_draft.read().clone(),
+                &page,
+                &target_for_bind,
+                expected_version,
+            ) else {
+                return;
+            };
+            doc_bind_draft.set(Some(planned));
+        })
+    };
+    let submit_withdraw = {
+        let target_for_withdraw = statement_id.clone();
+        let error_for_withdraw = withdraw_error.clone();
+        let add_error_for_withdraw = add_error.clone();
+        let bind_error_for_withdraw = bind_error.clone();
+        Callback::new(move |_: ()| {
+            if bank_docs_held_uncertain(
+                doc_withdraw_draft.read().is_some(),
+                error_for_withdraw.as_ref(),
+            ) {
+                return;
+            }
+            if bank_docs_conflict(error_for_withdraw.as_ref()) {
+                return;
+            }
+            if doc_withdraw_draft.read().is_some() && error_for_withdraw.is_none() {
+                return;
+            }
+            if bank_docs_held_uncertain(
+                doc_add_draft.read().is_some(),
+                add_error_for_withdraw.as_ref(),
+            ) {
+                return;
+            }
+            if bank_docs_held_uncertain(
+                doc_bind_draft.read().is_some(),
+                bind_error_for_withdraw.as_ref(),
+            ) {
+                return;
+            }
+            let Some(link_id) = withdraw_link.read().clone() else {
+                return;
+            };
+            let reason = withdraw_reason.read().clone();
+            let Some(planned) = plan_bank_statement_document_withdraw(
+                &doc_withdraw_draft.read().clone(),
+                &link_id,
+                &target_for_withdraw,
+                expected_version,
+                &reason,
+            ) else {
+                return;
+            };
+            doc_withdraw_draft.set(Some(planned));
+        })
+    };
+    let write_failed = matches!(write_error, Some(FinanceError::Conflict(_)));
+    let current_sets: Vec<BankStatementDocumentSet> = effective_page
+        .as_ref()
+        .map(|page| {
+            page.items
+                .iter()
+                .filter(|set| set.expected_target_version == expected_version)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut history_sets: Vec<BankStatementDocumentSet> = effective_page
+        .as_ref()
+        .map(|page| {
+            page.items
+                .iter()
+                .filter(|set| {
+                    set.expected_target_version != expected_version && set.state == "bound"
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    history_sets.sort_by_key(|set| std::cmp::Reverse(set.expected_target_version));
+    rsx! {
+        div { class: "fin-card", aria_label: "Bank statement documents",
+            h2 { class: "fin-h2", "{title}" }
+            p { class: "fin-muted", "Bank statement" }
+            p { class: "fin-muted", "Attach the source bank statement for this imported statement revision." }
+            p { class: "fin-muted", "Access follows this record and its current authorized reviewers." }
+            if !version_ok || statement_id.trim().is_empty() {
+                p { class: "fin-muted", "Refresh the statement before viewing its documents." }
+            }
+            if docs_waiting {
+                p { class: "fin-muted", "Loading documents…" }
+            }
+            if let Some(error) = &docs_error {
+                { fail_block(error, retry_docs) }
+            }
+            if effective_page.is_some() {
+                if current_sets.is_empty() && history_sets.is_empty() {
+                    p { class: "fin-muted", "No documents yet." }
+                }
+                if current_locked {
+                    p { class: "fin-muted", "This evidence is bound to a recorded action. Add a correction or a new revision instead of replacing it." }
+                }
+                for set in current_sets.clone() {
+                    div { key: "current-{set.id}", class: "fin-rows",
+                        for link in set.links.clone() {
+                            div { key: "{link.id}", class: "fin-row",
+                                span {
+                                    span { class: "fin-row-title", "{bank_document_line(&link)}" }
+                                }
+                                span { class: "fin-row-amount",
+                                    if bank_document_preview_ok(&link) {
+                                        if let Some(href) = port.bank_statement_document_href(&link.id, true) {
+                                            a {
+                                                class: "fin-btn fin-btn-ghost",
+                                                href: "{href}",
+                                                target: "_blank",
+                                                rel: "noopener noreferrer",
+                                                aria_label: "Open sanitized preview of {link.filename}",
+                                                "Preview"
+                                            }
+                                        }
+                                    }
+                                    if bank_document_download_ok(&link) {
+                                        if let Some(href) = port.bank_statement_document_href(&link.id, false) {
+                                            a {
+                                                class: "fin-btn fin-btn-ghost",
+                                                href: "{href}",
+                                                aria_label: "Download {link.filename}",
+                                                "Download"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if editable && set.state == "draft" && link.link_state == "draft" && link.active() {
+                                if withdraw_link.read().as_deref() == Some(link.id.as_str()) {
+                                    div {
+                                        label { class: "fin-label", "Reason for withdrawing {link.filename}" }
+                                        input {
+                                            class: "fin-input",
+                                            value: "{withdraw_reason}",
+                                            disabled: busy || held,
+                                            oninput: move |event| withdraw_reason.set(event.value()),
+                                        }
+                                        div { class: "fin-void-actions",
+                                            button {
+                                                class: "fin-btn fin-btn-ghost",
+                                                disabled: busy || held,
+                                                onclick: move |_| {
+                                                    withdraw_link.set(None);
+                                                    withdraw_reason.set(String::new());
+                                                },
+                                                "Keep file"
+                                            }
+                                            button {
+                                                class: "fin-btn fin-btn-danger",
+                                                disabled: busy || held || withdraw_reason.read().trim().chars().count() < 3,
+                                                onclick: move |_| submit_withdraw.call(()),
+                                                "Withdraw file"
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy || held,
+                                            aria_label: "Withdraw {link.filename}",
+                                            onclick: {
+                                                let link_id = link.id.clone();
+                                                move |_| {
+                                                    withdraw_link.set(Some(link_id.clone()));
+                                                    withdraw_reason.set(String::new());
+                                                }
+                                            },
+                                            "Withdraw file"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for set in history_sets.clone() {
+                    div { key: "history-{set.id}",
+                        p { class: "fin-muted",
+                            if set.links.iter().any(|link| link.bound_at.is_some()) {
+                                "Record version {set.expected_target_version} · attached"
+                            } else {
+                                "Record version {set.expected_target_version}"
+                            }
+                        }
+                        div { class: "fin-rows",
+                            for link in set.active_links() {
+                                div { key: "{link.id}", class: "fin-row",
+                                    span {
+                                        span { class: "fin-row-title", "{bank_document_line(&link)}" }
+                                    }
+                                    span { class: "fin-row-amount",
+                                        if bank_document_preview_ok(&link) {
+                                            if let Some(href) = port.bank_statement_document_href(&link.id, true) {
+                                                a {
+                                                    class: "fin-btn fin-btn-ghost",
+                                                    href: "{href}",
+                                                    target: "_blank",
+                                                    rel: "noopener noreferrer",
+                                                    aria_label: "Open sanitized preview of {link.filename}",
+                                                    "Preview"
+                                                }
+                                            }
+                                        }
+                                        if bank_document_download_ok(&link) {
+                                            if let Some(href) = port.bank_statement_document_href(&link.id, false) {
+                                                a {
+                                                    class: "fin-btn fin-btn-ghost",
+                                                    href: "{href}",
+                                                    aria_label: "Download {link.filename}",
+                                                    "Download"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if editable {
+                if !upload_ok && !current_locked {
+                    p { class: "fin-muted", "Adding documents is not available in this workspace." }
+                }
+                if upload_ok && !current_locked {
+                    div {
+                        label { class: "fin-label", r#for: "fin-bank-statement-documents-file", "Document (PDF or image, up to 10 MB)" }
+                        input {
+                            id: "fin-bank-statement-documents-file",
+                            class: "fin-input",
+                            r#type: "file",
+                            accept: ".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif",
+                            disabled: busy || held,
+                            onchange: move |event| {
+                                if let Some(data) = event.files().into_iter().next() {
+                                    doc_picked.set(Some(data));
+                                    let mut r = doc_pick_read;
+                                    r.restart();
+                                }
+                            },
+                        }
+                    }
+                    if let Some(file) = &ready_file {
+                        p { class: "fin-muted", "{file.name} · {file.bytes.len()} bytes" }
+                    }
+                    if let Some(message) = &pick_error {
+                        p { class: "fin-error", role: "alert", "{message}" }
+                    }
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || held || ready_file.is_none(),
+                            onclick: move |_| submit_add.call(()),
+                            if busy { "Adding…" } else { "Add document" }
+                        }
+                    }
+                }
+                if !current_locked {
+                    if bindable_set.is_some() {
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy || held,
+                                onclick: move |_| submit_bind.call(()),
+                                "Bind documents"
+                            }
+                        }
+                    }
+                }
+                if held {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: busy,
+                            onclick: move |_| retry_write.call(()),
+                            "Retry submitted document action"
+                        }
+                    }
+                }
+                if (add_saved.is_some() || bind_saved.is_some() || withdraw_saved.is_some()) && !held && !write_failed {
+                    div { class: "fin-void-actions",
+                        p { class: "fin-muted", role: "status", "Document saved." }
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            onclick: move |_| refresh_docs.call(()),
+                            "Refresh documents"
+                        }
+                    }
+                }
+                if let Some(error) = &write_error {
+                    if matches!(error, FinanceError::Conflict(_)) {
+                        div {
+                            p { class: "fin-error", role: "alert", "{error}" }
+                            div { class: "fin-void-actions",
+                                button {
+                                    class: "fin-btn fin-btn-ghost",
+                                    onclick: move |_| refresh_docs.call(()),
+                                    "Refresh documents"
+                                }
+                            }
+                        }
+                    } else {
+                        { fail_block(error, retry_write) }
+                    }
+                }
+            }
         }
     }
 }
@@ -22912,6 +24696,9 @@ fn payment_panel(
                 }
             }
             SalesReceiptIssueView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+            if let Some(stamp) = scope.as_ref() {
+                PaymentExportView { key: "payment-export-{stamp}-{detail.payment.id}-{detail.version}", port: PayPort(port.clone()), detail: detail.clone(), scope: stamp.clone(), done: refreshed }
+            }
         }
     }
 }
@@ -58771,7 +60558,134 @@ mod review_tests {
         assert!(!body.contains("BankImport"), "{body}");
         assert!(!body.contains("BankMatch"), "{body}");
         assert!(!body.contains("RecordDocumentDrawer"), "{body}");
+        assert!(body.contains("BankStatementDocumentsView"), "{body}");
+        assert!(body.contains("Source files"), "{body}");
         assert!(!body.contains("reconcile_bank"), "{body}");
+    }
+
+    #[test]
+    fn bank_statement_document_plans_keep_keys_and_gate_bindable() {
+        let file = BankStatementDocumentFile::new(
+            "statement.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            b"%PDF-1.7".to_vec(),
+        )
+        .expect("document file");
+        let planned =
+            plan_bank_statement_document_add(&None, "stmt-1", 3, &file).expect("add plan");
+        let replanned = plan_bank_statement_document_add(&Some(planned.clone()), "stmt-1", 3, &file)
+            .expect("retry plan");
+        assert_eq!(replanned.key, planned.key);
+        assert!(plan_bank_statement_document_add(&None, "stmt-1", 0, &file).is_none());
+        let other = BankStatementDocumentFile::new(
+            "other.pdf".to_owned(),
+            "application/pdf".to_owned(),
+            b"%PDF-1.7".to_vec(),
+        )
+        .expect("other document file");
+        let other_planned =
+            plan_bank_statement_document_add(&Some(planned), "stmt-1", 3, &other)
+                .expect("new file plan");
+        assert!(!other_planned.key.is_empty());
+        let link = BankStatementDocumentLink {
+            id: "link-1".to_owned(),
+            filename: "statement.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: Some(8),
+            source_state: Some("available".to_owned()),
+            link_state: "draft".to_owned(),
+            preview_available: true,
+            caption: None,
+            bound_at: None,
+        };
+        assert!(bank_document_preview_ok(&link));
+        assert!(bank_document_download_ok(&link));
+        assert!(bank_document_line(&link).contains("statement.pdf"));
+        let page = BankStatementDocumentPage {
+            items: vec![BankStatementDocumentSet {
+                id: "set-1".to_owned(),
+                state: "draft".to_owned(),
+                required_count: 0,
+                expected_target_version: 3,
+                links: vec![link],
+            }],
+        };
+        assert_eq!(page.bindable_set(3).as_deref(), Some("set-1"));
+        assert!(page.bindable_set(4).is_none());
+        let withdraw = plan_bank_statement_document_withdraw(
+            &None,
+            "link-1",
+            "stmt-1",
+            3,
+            "wrong scan",
+        )
+        .expect("withdraw plan");
+        let withdraw_retry = plan_bank_statement_document_withdraw(
+            &Some(withdraw.clone()),
+            "link-1",
+            "stmt-1",
+            3,
+            "wrong scan",
+        )
+        .expect("withdraw retry plan");
+        assert_eq!(withdraw_retry.key, withdraw.key);
+        assert!(
+            plan_bank_statement_document_withdraw(&None, "link-1", "stmt-1", 3, "no").is_none()
+        );
+    }
+
+    #[test]
+    fn bank_documents_lock_add_and_bind_after_current_bound() {
+        let link = BankStatementDocumentLink {
+            id: "link-1".to_owned(),
+            filename: "statement.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: Some(8),
+            source_state: Some("available".to_owned()),
+            link_state: "draft".to_owned(),
+            preview_available: true,
+            caption: None,
+            bound_at: None,
+        };
+        let draft = BankStatementDocumentSet {
+            id: "set-draft".to_owned(),
+            state: "draft".to_owned(),
+            required_count: 0,
+            expected_target_version: 3,
+            links: vec![link.clone()],
+        };
+        let bound = BankStatementDocumentSet {
+            id: "set-bound".to_owned(),
+            state: "bound".to_owned(),
+            required_count: 0,
+            expected_target_version: 3,
+            links: vec![link],
+        };
+        let locked = BankStatementDocumentPage {
+            items: vec![bound, draft.clone()],
+        };
+        assert!(bank_document_current_bound(&locked, 3));
+        assert!(!bank_document_current_bound(&locked, 4));
+        assert_eq!(locked.bindable_set(3).as_deref(), Some("set-draft"));
+        assert!(bank_document_bind_set(&locked, 3).is_none());
+        assert!(plan_bank_statement_document_bind(&None, &locked, "stmt-1", 3).is_none());
+        let open = BankStatementDocumentPage { items: vec![draft] };
+        assert!(!bank_document_current_bound(&open, 3));
+        assert_eq!(bank_document_bind_set(&open, 3).as_deref(), Some("set-draft"));
+        assert!(plan_bank_statement_document_bind(&None, &open, "stmt-1", 3).is_some());
+        let source = include_str!("screens.rs");
+        let start = source
+            .find("fn bank_statement_documents_body(")
+            .expect("documents body");
+        let end = source[start..]
+            .find("pub fn RefundList(")
+            .map(|at| start + at)
+            .expect("refund list after documents body");
+        let body = &source[start..end];
+        assert!(body.contains("upload_ok && !current_locked"), "{body}");
+        assert!(body.contains("bank_document_bind_set(page, expected_version)"), "{body}");
+        assert!(body.contains("locked_for_add"), "{body}");
+        assert!(body.contains("locked_for_bind"), "{body}");
     }
 
     #[test]
@@ -62845,6 +64759,23 @@ mod review_tests {
         assert!(confirm_fixed_disposal_decision(&decided_disp, &decision, &posted_detail).is_ok());
         posted_detail.asset.version = 2;
         assert!(confirm_fixed_disposal_decision(&decided_disp, &decision, &posted_detail).is_err());
+        let decided_cancel = DecidedFixedDisposal {
+            id: "disp-1".to_owned(),
+            asset_id: "asset-1".to_owned(),
+            status: "cancelled".to_owned(),
+            version: 2,
+            journal_id: None,
+            asset_version: Some(2),
+        };
+        let mut cancelled_detail = detail.clone();
+        cancelled_detail.disposals = vec![fixed_disposal("cancelled", 2, "user-2")];
+        assert!(confirm_fixed_disposal_decision(&decided_cancel, &cancel_decision, &cancelled_detail).is_ok());
+        cancelled_detail.asset.version = 3;
+        assert!(confirm_fixed_disposal_decision(&decided_cancel, &cancel_decision, &cancelled_detail).is_err());
+        let mut missing_asset_version = decided_cancel.clone();
+        missing_asset_version.asset_version = None;
+        cancelled_detail.asset.version = 2;
+        assert!(confirm_fixed_disposal_decision(&missing_asset_version, &cancel_decision, &cancelled_detail).is_err());
     }
 
     #[test]
@@ -75916,9 +77847,9 @@ fn sales_receipt_id_ok(id: &str) -> bool {
 }
 
 fn sales_receipt_href(holding_slug: &str, id: &str) -> Option<String> {
-    (sales_receipt_id_ok(holding_slug) && sales_receipt_id_ok(id)).then(|| {
-        format!("/holdings/{holding_slug}/finance/documents/sales/receipts/{id}")
-    })
+    crate::receipt_route::ReceiptRoute::detail(holding_slug, None, None, id)
+        .ok()
+        .map(|route| route.href())
 }
 
 fn sales_receipts_href(holding_slug: &str) -> Option<String> {
@@ -77942,386 +79873,6 @@ fn SalesSettingsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
     }
 }
 
-fn sales_receipt_export_blocked(
-    want_export: bool,
-    got: &Option<Result<Option<SalesReceiptExportData>, FinanceError>>,
-) -> bool {
-    want_export && !matches!(got, Some(Err(_)))
-}
-
-pub const SALES_RECEIPT_EXPORT_UNAVAILABLE: &str = "The retained receipt copy cannot be downloaded or printed on this connection. Open this receipt from the workspace app, then try again.";
-
-pub const SALES_RECEIPT_PRINT_OPENING: &str = "Opening the print dialog…";
-
-pub const SALES_RECEIPT_PRINT_REQUESTED: &str = "Print dialog requested. Confirm Print or Cancel in the browser dialog.";
-
-fn sales_receipt_html_escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
-pub fn sales_receipt_export_filename(document_number: &str) -> Option<String> {
-    if document_number.is_empty()
-        || document_number == "."
-        || document_number == ".."
-        || document_number
-            .chars()
-            .any(|ch| ch == '/' || ch == '\\' || ch.is_control())
-    {
-        return None;
-    }
-    let filename = format!("{document_number}.html");
-    if filename.len() > 255 {
-        return None;
-    }
-    Some(filename)
-}
-
-pub fn sales_receipt_export_matches(
-    detail: &SalesReceiptDetail,
-    export: &SalesReceiptExportData,
-) -> bool {
-    !detail.document_number.is_empty()
-        && export.document_number == detail.document_number
-        && detail.sha256 == export.sha256
-        && erpx_client::visit_download::verified(
-            export.content.as_bytes(),
-            export.content.len(),
-            &export.sha256,
-        )
-        && !export.content.is_empty()
-        && export.content.len() <= 10 * 1024 * 1024
-        && export.content.trim_start().starts_with('<')
-        && export
-            .content
-            .contains(&sales_receipt_html_escape(&detail.document_number))
-        && sales_receipt_export_filename(&detail.document_number).is_some()
-}
-
-pub fn sales_receipt_download_script(export: &SalesReceiptExportData) -> Option<String> {
-    let filename = sales_receipt_export_filename(&export.document_number)?;
-    let text = serde_json::to_string(&export.content).ok()?;
-    let filename = serde_json::to_string(&filename).ok()?;
-    Some(format!(
-        "(() => {{ const blob = new Blob([{text}], {{ type: \"text/html;charset=utf-8\" }}); const url = URL.createObjectURL(blob); const anchor = document.createElement(\"a\"); anchor.href = url; anchor.download = {filename}; document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }})();"
-    ))
-}
-
-pub const SALES_RECEIPT_PRINT_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
-
-fn sales_receipt_print_html(content: &str) -> String {
-    let meta = format!(
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"{SALES_RECEIPT_PRINT_CSP}\">"
-    );
-    let lowered = content.to_ascii_lowercase();
-    for tag in ["<head", "<html"] {
-        let mut from = 0;
-        while let Some(found) = lowered[from..].find(tag) {
-            let start = from + found;
-            let after = start + tag.len();
-            let boundary = lowered.as_bytes().get(after);
-            if !matches!(boundary, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
-                from = after;
-                continue;
-            }
-            match content[start..].find('>') {
-                Some(end) => {
-                    let at = start + end + 1;
-                    return format!("{}{meta}{}", &content[..at], &content[at..]);
-                }
-                None => break,
-            }
-        }
-    }
-    format!("{meta}{content}")
-}
-
-pub fn sales_receipt_print_script(export: &SalesReceiptExportData) -> Option<String> {
-    let text = serde_json::to_string(&sales_receipt_print_html(&export.content)).ok()?;
-    Some(format!(
-        "await new Promise((resolve) => {{ const frame = document.createElement(\"iframe\"); frame.setAttribute(\"sandbox\", \"allow-same-origin allow-modals\"); frame.srcdoc = {text}; frame.setAttribute(\"aria-hidden\", \"true\"); frame.style.cssText = \"position:fixed;inset:0;width:100%;height:100%;border:0;opacity:0;pointer-events:none\"; let done = false; let printed = false; let cleaned = false; let win = null; let safety = null; let limit = null; const cleanup = () => {{ if (cleaned) return; cleaned = true; if (safety !== null) clearTimeout(safety); if (limit !== null) clearTimeout(limit); try {{ win?.removeEventListener(\"afterprint\", onAfterPrint); }} catch {{}} window.removeEventListener(\"afterprint\", onAfterPrint); frame.remove(); }}; const finish = (ok) => {{ if (done) return; done = true; if (safety !== null) clearTimeout(safety); if (ok) {{ if (!cleaned) limit = setTimeout(cleanup, 120000); resolve(true); return; }} cleanup(); resolve(false); }}; const onAfterPrint = () => {{ if (printed) cleanup(); }}; frame.addEventListener(\"error\", () => {{ if (!printed) finish(false); }}, {{ once: true }}); frame.addEventListener(\"load\", () => {{ if (printed || done) return; try {{ win = frame.contentWindow; if (!win || typeof win.print !== \"function\" || win.document == null) throw new Error(\"unavailable\"); win.addEventListener(\"afterprint\", onAfterPrint, {{ once: true }}); }} catch {{ finish(false); return; }} window.addEventListener(\"afterprint\", onAfterPrint, {{ once: true }}); printed = true; try {{ win.print(); }} catch {{ finish(false); return; }} finish(true); }}, {{ once: true }}); try {{ safety = setTimeout(() => finish(false), 120000); document.body.appendChild(frame); }} catch {{ finish(false); }} }});"
-    ))
-}
-
-pub fn sales_receipt_download_supported() -> bool {
-    cfg!(target_arch = "wasm32")
-        || cfg!(all(not(target_arch = "wasm32"), target_os = "macos"))
-}
-
-pub fn sales_receipt_print_supported() -> bool {
-    cfg!(target_arch = "wasm32")
-}
-
-#[cfg(target_arch = "wasm32")]
-fn save_sales_receipt_download(export: &SalesReceiptExportData) -> Option<String> {
-    let script = sales_receipt_download_script(export)?;
-    document::eval(&script);
-    Some(String::new())
-}
-
-#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
-fn save_sales_receipt_download(export: &SalesReceiptExportData) -> Option<String> {
-    let name = sales_receipt_export_filename(&export.document_number)?;
-    erpx_client::visit_download::save_bytes(&name, export.content.as_bytes())
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
-fn save_sales_receipt_download(_export: &SalesReceiptExportData) -> Option<String> {
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn print_sales_receipt(export: &SalesReceiptExportData) -> bool {
-    let Some(script) = sales_receipt_print_script(export) else {
-        return false;
-    };
-    matches!(document::eval(&script).join::<bool>().await, Ok(true))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-async fn print_sales_receipt(_export: &SalesReceiptExportData) -> bool {
-    false
-}
-
-#[allow(non_snake_case)]
-pub fn SalesReceiptRecord(
-    port: Arc<dyn FinancePort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
-    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
-    rsx! {
-        div { key: "{scope}",
-            SalesReceiptRecordBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
-        }
-    }
-}
-
-#[component]
-fn SalesReceiptRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
-    SalesReceiptRecordBody(port.0, holding_slug, id)
-}
-
-#[allow(non_snake_case)]
-fn SalesReceiptRecordBody(
-    port: Arc<dyn FinancePort>,
-    holding_slug: String,
-    id: String,
-) -> Element {
-    let first = port.clone();
-    let receipt_id = id.clone();
-    let detail_res = use_resource(move || {
-        let p = first.clone();
-        let target = receipt_id.trim().to_owned();
-        async move {
-            if target.is_empty() {
-                Ok(None)
-            } else {
-                p.get_sales_receipt(&target).await
-            }
-        }
-    });
-    let mut want_export = use_signal(|| false);
-    let mut export_action_error = use_signal(|| None::<String>);
-    let mut export_action_note = use_signal(|| None::<String>);
-    let export_sig = want_export;
-    let second = port.clone();
-    let export_id = id.clone();
-    let export_res = use_resource(move || {
-        let p = second.clone();
-        let target = export_id.clone();
-        async move {
-            if export_sig.read().clone() {
-                p.export_sales_receipt(&target).await
-            } else {
-                Ok(None)
-            }
-        }
-    });
-    let retry = Callback::new(move |_: ()| {
-        let mut r = detail_res;
-        r.restart();
-    });
-    let load_export = Callback::new(move |_: ()| {
-        if sales_receipt_export_blocked(*want_export.read(), &export_res.read().clone()) {
-            return;
-        }
-        export_action_error.set(None);
-        export_action_note.set(None);
-        want_export.set(true);
-        let mut r = export_res;
-        r.restart();
-    });
-    let got = detail_res.read();
-    match view((*got).as_ref()) {
-        View::Ready(maybe) => match maybe.clone() {
-            Some(detail) => {
-                let export_got = export_res.read();
-                let (export_data, export_error) = match view((*export_got).as_ref()) {
-                    View::Ready(found) => (found.clone(), None),
-                    View::Fail(err) => (None, Some(err.clone())),
-                    View::Wait => (None, None),
-                };
-                let validated_export = export_data
-                    .as_ref()
-                    .filter(|export| sales_receipt_export_matches(&detail, export))
-                    .cloned();
-                let export_mismatch = export_data.is_some() && validated_export.is_none();
-                let export_missing = *want_export.read()
-                    && export_error.is_none()
-                    && matches!((*export_got).as_ref(), Some(Ok(None)));
-                let export_blocked =
-                    sales_receipt_export_blocked(*want_export.read(), &(*export_got).clone());
-                let download_export = validated_export.clone();
-                let download = Callback::new(move |_: ()| {
-                    let Some(export) = download_export.clone() else {
-                        return;
-                    };
-                    export_action_error.set(None);
-                    export_action_note.set(None);
-                    match save_sales_receipt_download(&export) {
-                        Some(destination) => export_action_note
-                            .set(Some(retained_download_note(&destination))),
-                        None => export_action_error
-                            .set(Some(SALES_RECEIPT_EXPORT_UNAVAILABLE.to_owned())),
-                    }
-                });
-                let print_export = validated_export.clone();
-                let print = Callback::new(move |_: ()| {
-                    let Some(export) = print_export.clone() else {
-                        return;
-                    };
-                    export_action_error.set(None);
-                    export_action_note
-                        .set(Some(SALES_RECEIPT_PRINT_OPENING.to_owned()));
-                    spawn(async move {
-                        if print_sales_receipt(&export).await {
-                            export_action_note
-                                .set(Some(SALES_RECEIPT_PRINT_REQUESTED.to_owned()));
-                        } else {
-                            export_action_note.set(None);
-                            export_action_error
-                                .set(Some(SALES_RECEIPT_EXPORT_UNAVAILABLE.to_owned()));
-                        }
-                    });
-                });
-                let action_error_now = export_action_error.read().clone();
-                let action_note_now = export_action_note.read().clone();
-                let receipts_href = sales_receipts_href(&holding_slug);
-                let payment_href = sales_receipt_payment_href(&holding_slug, &detail.payment_id);
-                let journal_href = sales_receipt_journal_href(&holding_slug, &detail.journal_id);
-                rsx! {
-                    div { class: "fin-root",
-                        style { "{CSS}" }
-                        { head("Customer receipt", &holding_slug) }
-                        article { class: "fin-card", aria_label: "Customer receipt",
-                            if detail.status == "cancelled" {
-                                p { class: "fin-error", role: "alert", "Cancelled — the source customer payment was reversed. This original issued receipt is retained for the audit history." }
-                            }
-                            if let Some(receipts_href) = &receipts_href {
-                                p { class: "fin-muted",
-                                    a { href: "{receipts_href}", "Back to receipts" }
-                                }
-                            }
-                            h2 { class: "fin-h2", "{detail.company_name}" }
-                            p { class: "fin-muted", "Received from {detail.customer_name} ({detail.customer_code})" }
-                            h3 { class: "fin-h2", "Receipt {detail.document_number}" }
-                            p { class: "fin-muted", "{detail.snapshot_date} · {detail.status}" }
-                            h4 { class: "fin-h2", "Allocations" }
-                            for allocation in detail.allocations.clone() {
-                                p { class: "fin-muted", key: "{allocation.invoice_id}",
-                                    if let Some(invoice_href) = sales_receipt_invoice_href(&holding_slug, &allocation.invoice_id) {
-                                        a { href: "{invoice_href}", "{sales_receipt_allocation_line(&allocation, &detail.currency)}" }
-                                    }
-                                    if sales_receipt_invoice_href(&holding_slug, &allocation.invoice_id).is_none() {
-                                        "{sales_receipt_allocation_line(&allocation, &detail.currency)}"
-                                    }
-                                }
-                            }
-                            if let Some(line) = sales_receipt_unapplied_line(&detail) {
-                                p { class: "fin-muted", "{line}" }
-                            }
-                            p { class: "fin-muted", "Received {money(detail.amount_minor, &detail.currency)}" }
-                            p { class: "fin-muted", "Payment reference: {detail.bank_reference}" }
-                            p { class: "fin-muted", "VAT documents are issued separately from this receipt." }
-                            details {
-                                summary { class: "fin-muted", "Accounting & audit details" }
-                                p { class: "fin-muted",
-                                    "Source payment "
-                                    if let Some(payment_href) = &payment_href {
-                                        a { href: "{payment_href}", "{detail.payment_id}" }
-                                    }
-                                    if payment_href.is_none() {
-                                        "{detail.payment_id}"
-                                    }
-                                    " · Posted journal "
-                                    if let Some(journal_href) = &journal_href {
-                                        a { href: "{journal_href}", "{detail.journal_id}" }
-                                    }
-                                    if journal_href.is_none() {
-                                        "{detail.journal_id}"
-                                    }
-                                }
-                                p { class: "fin-muted", "Issued payment version {detail.payment_version} · Export SHA256 {detail.sha256}" }
-                                p { class: "fin-muted", "Issued by {detail.issued_by} · Receipt date {detail.receipt_date}" }
-                            }
-                            if let Some(export) = &validated_export {
-                                div { class: "fin-void-actions",
-                                    if sales_receipt_download_supported() {
-                                        button { class: "fin-btn", onclick: move |_| download.call(()), "{retained_download_label()}" }
-                                    }
-                                    if sales_receipt_print_supported() {
-                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| print.call(()), "Print retained copy" }
-                                    }
-                                }
-                                p { class: "fin-muted", "{export.document_number} · SHA256 {export.sha256} · {export.content.len()} bytes" }
-                            } else {
-                                div { class: "fin-void-actions",
-                                    button { class: "fin-btn fin-btn-ghost", disabled: export_blocked, onclick: move |_| load_export.call(()), "Open retained issued copy" }
-                                }
-                            }
-                            if let Some(message) = &action_error_now {
-                                p { class: "fin-error", role: "alert", "{message}" }
-                            }
-                            if let Some(message) = &action_note_now {
-                                p { class: "fin-balance-ok", role: "status", "{message}" }
-                            }
-                            if let Some(error) = &export_error {
-                                p { class: "fin-error", role: "alert", "{error_line(error)}" }
-                            }
-                            if export_mismatch {
-                                p { class: "fin-error", role: "alert", "The retained copy does not match this receipt. Refresh the receipt, then open the retained copy again." }
-                            }
-                            if export_missing {
-                                p { class: "fin-error", role: "alert", "No retained issued copy is available for this receipt." }
-                            }
-                        }
-                    }
-                }
-            }
-            None => not_found("Customer receipt"),
-        },
-        View::Fail(error) => rsx! {
-            div { class: "fin-root",
-                style { "{CSS}" }
-                { head("Customer receipt", &holding_slug) }
-                { fail_block(error, retry) }
-            }
-        },
-        View::Wait => rsx! {
-            div { class: "fin-root",
-                style { "{CSS}" }
-                { head("Customer receipt", &holding_slug) }
-                p { class: "fin-muted", "Loading…" }
-            }
-        },
-    }
-}
-
 #[cfg(test)]
 mod sales_billing_tests {
     use super::*;
@@ -78430,11 +79981,11 @@ mod sales_billing_tests {
             sales.contains("sales_receipt_href(&holding_slug, &current_receipt.issued.id)")
         );
         assert!(sales.contains("sales_receipt_href(&holding_slug, receipt_id)"));
-        let record_start = source
+        let record_source = include_str!("screens/sales_receipts.rs");
+        let record_start = record_source
             .find("fn SalesReceiptRecordBody(")
             .expect("receipt record body");
-        let record = &source[record_start..];
-        let record = &record[..record.find("#[cfg(test)]").expect("sales billing tests")];
+        let record = &record_source[record_start..];
         assert!(record.contains("sales_receipts_href(&holding_slug)"));
         assert!(record.contains("\"Back to receipts\""));
     }
@@ -78470,10 +80021,9 @@ mod sales_billing_tests {
             assert!(sales_receipt_payment_href("acme", bad_id).is_none(), "{bad_id}");
             assert!(sales_receipt_journal_href("acme", bad_id).is_none(), "{bad_id}");
         }
-        let source = include_str!("screens.rs");
+        let source = include_str!("screens/sales_receipts.rs");
         let start = source.find("fn SalesReceiptRecordBody(").expect("receipt record body");
         let body = &source[start..];
-        let body = &body[..body.find("#[cfg(test)]").expect("sales billing tests")];
         assert!(body.contains("\"Back to receipts\""));
         assert!(body.contains("sales_receipts_href(&holding_slug)"));
         assert!(body.contains("sales_receipt_invoice_href(&holding_slug, &allocation.invoice_id)"));
@@ -78622,10 +80172,9 @@ mod sales_billing_tests {
             cfg!(target_arch = "wasm32")
                 || cfg!(all(not(target_arch = "wasm32"), target_os = "macos"))
         );
-        let source = include_str!("screens.rs");
+        let source = include_str!("screens/sales_receipts.rs");
         let start = source.find("fn SalesReceiptRecordBody(").expect("receipt record body");
         let body = &source[start..];
-        let body = &body[..body.find("#[cfg(test)]").expect("sales billing tests")];
         assert!(body.contains("if sales_receipt_download_supported()"));
         assert!(body.contains("if sales_receipt_print_supported()"));
         assert!(body.contains("\"Print retained copy\""));
@@ -78668,10 +80217,9 @@ mod sales_billing_tests {
         );
         assert!(!SALES_RECEIPT_PRINT_REQUESTED.contains("printed"));
         assert!(!SALES_RECEIPT_PRINT_REQUESTED.contains("sent to print"));
-        let source = include_str!("screens.rs");
+        let source = include_str!("screens/sales_receipts.rs");
         let start = source.find("fn SalesReceiptRecordBody(").expect("receipt record body");
         let body = &source[start..];
-        let body = &body[..body.find("#[cfg(test)]").expect("sales billing tests")];
         assert!(body.contains("SALES_RECEIPT_PRINT_OPENING.to_owned()"));
         assert!(body.contains("SALES_RECEIPT_PRINT_REQUESTED.to_owned()"));
         assert!(!body.contains("Retained copy sent to print."));
@@ -78690,7 +80238,8 @@ mod sales_billing_tests {
         assert!(source.contains("initial_tab: initial_tab, on_tab: on_tab"));
         assert!(source.contains("SalesBody(port.0, holding_slug, initial_tab, on_tab, on_receipt)"));
         assert!(source.contains("on_receipt: Option<Callback<String>>"));
-        assert!(source.contains("/holdings/{holding_slug}/finance/documents/sales/receipts/{id}"));
+        assert!(source.contains("crate::receipt_route::ReceiptRoute::detail(holding_slug, None, None, id)"));
+        assert!(source.contains(".map(|route| route.href())"));
         assert!(source.contains("sales_receipt_href(&holding_slug, &current_receipt.issued.id)"));
         assert!(source.contains("sales_receipt_href(&holding_slug, receipt_id)"));
         assert!(body.contains("event.prevent_default()"));

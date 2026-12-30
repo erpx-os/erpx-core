@@ -300,7 +300,7 @@ fn opt_minor_of(row: &Value, keys: &[&str]) -> Result<Option<i64>, EngagementErr
             };
         }
     }
-    Ok(None)
+    Err(bad())
 }
 
 fn roi_of(data: &Value) -> Result<Option<EngagementRoi>, EngagementError> {
@@ -314,18 +314,27 @@ fn roi_of(data: &Value) -> Result<Option<EngagementRoi>, EngagementError> {
         return Err(bad());
     }
     let currency = match value.get("currency") {
-        None => String::new(),
-        Some(Value::String(code)) if !code.trim().is_empty() && code.trim().chars().count() <= 8 => {
-            code.trim().to_owned()
+        Some(Value::String(code))
+            if !code.is_empty()
+                && code.chars().count() <= 8
+                && code.chars().all(|character| character.is_ascii_alphabetic()) =>
+        {
+            code.clone()
         }
         _ => return Err(bad()),
     };
+    let finance_posted_revenue_minor = opt_minor_of(
+        value,
+        &["financePostedRevenueMinor", "finance_posted_revenue_minor"],
+    )?;
+    let linked_cost_minor =
+        opt_minor_of(value, &["linkedCostMinor", "linked_cost_minor"])?;
+    if finance_posted_revenue_minor.is_none() && linked_cost_minor.is_none() {
+        return Err(bad());
+    }
     Ok(Some(EngagementRoi {
-        finance_posted_revenue_minor: opt_minor_of(
-            value,
-            &["financePostedRevenueMinor", "finance_posted_revenue_minor"],
-        )?,
-        linked_cost_minor: opt_minor_of(value, &["linkedCostMinor", "linked_cost_minor"])?,
+        finance_posted_revenue_minor,
+        linked_cost_minor,
         currency,
     }))
 }
@@ -654,6 +663,7 @@ pub struct CandidateRow {
     pub consent_evidence: String,
     pub attribution: BTreeMap<String, String>,
     pub brief: String,
+    pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
     pub crm_lead_id: Option<String>,
@@ -774,6 +784,7 @@ fn candidate_row_of(row: &Value) -> Result<CandidateRow, EngagementError> {
     let contact_detail = text_of(row, &["contact_detail", "contactDetail"]);
     let consent_evidence = text_of(row, &["consent_evidence", "consentEvidence"]);
     let brief = text_of(row, &["brief"]);
+    let created_by = text_of(row, &["created_by", "createdBy"]);
     let attribution_json = text_of(row, &["attribution_json", "attributionJson"]);
     let attribution: BTreeMap<String, String> = if attribution_json.is_empty() {
         BTreeMap::new()
@@ -795,6 +806,8 @@ fn candidate_row_of(row: &Value) -> Result<CandidateRow, EngagementError> {
         || contact_detail.trim().chars().count() < 3
         || consent_evidence.trim().chars().count() < 3
         || brief.trim().chars().count() < 3
+        || !valid_candidate_id(&created_by)
+        || created_by.trim().is_empty()
         || created_at < 0
         || updated_at < created_at
         || !valid_attribution(&attribution)
@@ -824,10 +837,36 @@ fn candidate_row_of(row: &Value) -> Result<CandidateRow, EngagementError> {
         consent_evidence,
         attribution,
         brief,
+        created_by,
         created_at,
         updated_at,
         crm_lead_id: optional_id(&["crm_lead_id", "crmLeadId"])?,
     })
+}
+
+pub fn independent_creator(actor_id: Option<&str>, created_by: &str) -> bool {
+    let Some(actor) = actor_id else {
+        return false;
+    };
+    let actor = actor.trim();
+    let creator = created_by.trim();
+    !actor.is_empty()
+        && !creator.is_empty()
+        && valid_candidate_id(actor)
+        && valid_candidate_id(creator)
+        && actor != creator
+}
+
+pub fn candidate_review_ready(
+    row: &CandidateRow,
+    actor_id: Option<&str>,
+) -> Result<(), EngagementError> {
+    if !independent_creator(actor_id, &row.created_by) {
+        return Err(EngagementError::Denied(
+            "A different reviewer must hand this candidate to CRM.".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 pub fn candidates_of(body: &str) -> Result<Vec<CandidateRow>, EngagementError> {
@@ -910,6 +949,130 @@ impl<T: Transport + Send + Sync> MarketingLeadCandidatePort for HttpMarketingEng
             .to_string();
             let reply = self.post("/leads", &body, &key)?;
             candidate_receipt_of(&reply.body)
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkCampaignCost {
+    pub campaign_id: String,
+    pub journal_line_id: String,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CampaignCostReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+pub trait MarketingCampaignCostPort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn link_campaign_cost<'a>(
+        &'a self,
+        input: &'a LinkCampaignCost,
+    ) -> Fut<'a, CampaignCostReceipt>;
+}
+
+pub fn build_link_campaign_cost(
+    campaign_id: &str,
+    journal_line_id: &str,
+    evidence: &str,
+) -> Result<LinkCampaignCost, EngagementError> {
+    if !valid_candidate_id(campaign_id) || !valid_candidate_id(journal_line_id) {
+        return Err(EngagementError::Invalid(
+            "campaign and journal line are required".into(),
+        ));
+    }
+    Ok(LinkCampaignCost {
+        campaign_id: campaign_id.to_owned(),
+        journal_line_id: journal_line_id.to_owned(),
+        evidence: trimmed_valid(evidence, 3, 2000).ok_or_else(|| {
+            EngagementError::Invalid("evidence needs 3 to 2000 characters".into())
+        })?,
+    })
+}
+
+pub fn campaign_cost_receipt_of(
+    body: &str,
+    key: &str,
+) -> Result<CampaignCostReceipt, EngagementError> {
+    let data = data_of(body)?;
+    let object = data.as_object().ok_or_else(bad)?;
+    let receipt = CampaignCostReceipt {
+        id: text_of(&data, &["id"]),
+        version: int_of(&data, &["version"]).unwrap_or(0),
+    };
+    if object.len() != 2 || receipt.id != format!("campaign-cost-{key}") || receipt.version != 1 {
+        return Err(bad());
+    }
+    Ok(receipt)
+}
+
+impl<T: Transport> HttpMarketingEngagementPort<T> {
+    fn cost_link_key(&self, input: &LinkCampaignCost) -> Result<String, EngagementError> {
+        let context = self.context.as_ref().ok_or_else(|| {
+            EngagementError::Invalid("company context is required".into())
+        })?;
+        let company = context.company();
+        if company.trim().is_empty() {
+            return Err(EngagementError::Invalid(
+                "company context is required".into(),
+            ));
+        }
+        let assignment = context.assignment();
+        let branch = context.branch().unwrap_or("");
+        let department = context.department().unwrap_or("");
+        Ok(shared_command_key(
+            "marketing-campaign-cost-link",
+            &[
+                &self.slug,
+                company,
+                assignment,
+                branch,
+                department,
+                &input.campaign_id,
+                &input.journal_line_id,
+                &input.evidence,
+            ],
+        ))
+    }
+}
+
+impl<T: Transport + Send + Sync> MarketingCampaignCostPort for HttpMarketingEngagementPort<T> {
+    fn scope_stamp(&self) -> String {
+        <Self as MarketingEngagementPort>::scope_stamp(self)
+    }
+
+    fn link_campaign_cost<'a>(
+        &'a self,
+        input: &'a LinkCampaignCost,
+    ) -> Fut<'a, CampaignCostReceipt> {
+        Box::pin(async move {
+            let built = build_link_campaign_cost(
+                &input.campaign_id,
+                &input.journal_line_id,
+                &input.evidence,
+            )?;
+            let key = self.cost_link_key(&built)?;
+            if !valid_command_key(&key) {
+                return Err(EngagementError::Unavailable(
+                    "a secure reference could not be created".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "entity": "campaign",
+                "action": "link-cost",
+                "campaignId": built.campaign_id,
+                "journalLineId": built.journal_line_id,
+                "evidence": built.evidence,
+            })
+            .to_string();
+            let reply = self.post("", &body, &key)?;
+            campaign_cost_receipt_of(&reply.body, &key)
         })
     }
 }
@@ -1045,6 +1208,201 @@ impl<T: Transport + Send + Sync> MarketingCampaignCreatePort for HttpMarketingEn
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffCandidate {
+    pub expected_version: i64,
+    pub reason: String,
+    pub due_date: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoffReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub crm_lead_id: String,
+}
+
+pub trait MarketingCandidateHandoffPort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn handoff_candidate<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        input: &'a HandoffCandidate,
+    ) -> Fut<'a, HandoffReceipt>;
+}
+
+fn valid_due_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if bytes
+        .iter()
+        .enumerate()
+        .any(|(index, byte)| index != 4 && index != 7 && !byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let year = value[0..4].parse::<u32>().unwrap_or(0);
+    let month = value[5..7].parse::<u32>().unwrap_or(0);
+    let day = value[8..10].parse::<u32>().unwrap_or(0);
+    if !(1..=12).contains(&month) {
+        return false;
+    }
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+pub fn build_handoff_candidate(
+    expected_version: i64,
+    reason: &str,
+    due_date: Option<&str>,
+) -> Result<HandoffCandidate, EngagementError> {
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(EngagementError::Invalid(
+            "reload the candidate before CRM handoff".into(),
+        ));
+    }
+    let reason = trimmed_valid(reason, 3, 3000).ok_or_else(|| {
+        EngagementError::Invalid("consent review reason needs 3 to 3000 characters".into())
+    })?;
+    let due_date = match due_date {
+        None => None,
+        Some(value) if valid_due_date(value) => Some(value.to_owned()),
+        Some(_) => {
+            return Err(EngagementError::Invalid(
+                "use a valid CRM follow-up date".into(),
+            ))
+        }
+    };
+    Ok(HandoffCandidate {
+        expected_version,
+        reason,
+        due_date,
+    })
+}
+
+pub fn handoff_receipt_of(
+    body: &str,
+    candidate_id: &str,
+    expected_version: i64,
+    key: &str,
+) -> Result<HandoffReceipt, EngagementError> {
+    let data = data_of(body)?;
+    let object = data.as_object().ok_or_else(bad)?;
+    let receipt = HandoffReceipt {
+        id: text_of(&data, &["id"]),
+        status: text_of(&data, &["status"]),
+        version: int_of(&data, &["version"]).unwrap_or(0),
+        crm_lead_id: text_of(&data, &["crmLeadId", "crm_lead_id"]),
+    };
+    let code_clear = matches!(object.get("code"), Some(Value::Null));
+    let name_clear = matches!(object.get("name"), Some(Value::Null));
+    if object.len() != 6
+        || receipt.id != candidate_id
+        || receipt.status != "handed_off"
+        || receipt.version != expected_version + 1
+        || receipt.crm_lead_id != format!("lead-{key}-crm")
+        || !code_clear
+        || !name_clear
+    {
+        return Err(bad());
+    }
+    Ok(receipt)
+}
+
+impl<T: Transport> HttpMarketingEngagementPort<T> {
+    fn handoff_key(
+        &self,
+        candidate_id: &str,
+        input: &HandoffCandidate,
+    ) -> Result<String, EngagementError> {
+        let context = self.context.as_ref().ok_or_else(|| {
+            EngagementError::Invalid("company context is required".into())
+        })?;
+        let company = context.company();
+        if company.trim().is_empty() {
+            return Err(EngagementError::Invalid(
+                "company context is required".into(),
+            ));
+        }
+        let assignment = context.assignment();
+        let branch = context.branch().unwrap_or("");
+        let department = context.department().unwrap_or("");
+        let version = input.expected_version.to_string();
+        Ok(shared_command_key(
+            "marketing-candidate-handoff",
+            &[
+                &self.slug,
+                company,
+                assignment,
+                branch,
+                department,
+                candidate_id,
+                &version,
+                &input.reason,
+                input.due_date.as_deref().unwrap_or(""),
+            ],
+        ))
+    }
+}
+
+impl<T: Transport + Send + Sync> MarketingCandidateHandoffPort for HttpMarketingEngagementPort<T> {
+    fn scope_stamp(&self) -> String {
+        <Self as MarketingEngagementPort>::scope_stamp(self)
+    }
+
+    fn handoff_candidate<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        input: &'a HandoffCandidate,
+    ) -> Fut<'a, HandoffReceipt> {
+        Box::pin(async move {
+            if !valid_candidate_id(candidate_id) {
+                return Err(EngagementError::Invalid(
+                    "review the candidate handoff request".into(),
+                ));
+            }
+            let built = build_handoff_candidate(
+                input.expected_version,
+                &input.reason,
+                input.due_date.as_deref(),
+            )?;
+            let key = self.handoff_key(candidate_id, &built)?;
+            if !valid_command_key(&key) {
+                return Err(EngagementError::Unavailable(
+                    "a secure reference could not be created".into(),
+                ));
+            }
+            let mut body = serde_json::json!({
+                "entity": "candidate",
+                "id": candidate_id,
+                "action": "handoff",
+                "expectedVersion": built.expected_version,
+                "reason": built.reason,
+            });
+            if let Some(due_date) = &built.due_date {
+                body.as_object_mut()
+                    .expect("handoff body object")
+                    .insert("dueDate".to_owned(), Value::String(due_date.clone()));
+            }
+            let reply = self.post("", &body.to_string(), &key)?;
+            handoff_receipt_of(&reply.body, candidate_id, built.expected_version, &key)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1157,16 +1515,32 @@ mod tests {
     #[test]
     fn partial_roi_distinguishes_missing_component() {
         let page = timeline_page_of(
-            &page_body(",\"roi\":{\"financePostedRevenueMinor\":150000}"),
+            &page_body(",\"roi\":{\"financePostedRevenueMinor\":150000,\"linkedCostMinor\":null,\"currency\":\"THB\"}"),
             "cand-1",
         )
         .unwrap();
         let roi = page.roi.as_ref().unwrap();
+        assert_eq!(roi.finance_posted_revenue_minor, Some(150000));
+        assert_eq!(roi.linked_cost_minor, None);
         assert_eq!(roi_basis_points(roi), None);
         let lines = engagement_roi_lines(Some(roi));
-        assert!(lines[0].contains("150000 minor units"));
+        assert!(lines[0].contains("150000 minor units THB"));
         assert!(lines[1].contains("not reported yet (absent, not zero)"));
         assert!(lines[2].contains("not calculable"));
+    }
+
+    #[test]
+    fn linked_cost_only_roi_matches_rust_shape() {
+        let page = timeline_page_of(
+            &page_body(",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":50000,\"currency\":\"THB\"}"),
+            "cand-1",
+        )
+        .unwrap();
+        let roi = page.roi.as_ref().unwrap();
+        assert_eq!(roi.finance_posted_revenue_minor, None);
+        assert_eq!(roi.linked_cost_minor, Some(50000));
+        assert_eq!(roi.currency, "THB");
+        assert_eq!(roi_basis_points(roi), None);
     }
 
     fn capture_attribution() -> BTreeMap<String, String> {
@@ -1225,7 +1599,7 @@ mod tests {
         assert_ne!(key, capture_candidate_key(&edited));
     }
 
-    const CANDIDATES_BODY: &str = r##"{"data":{"candidates":[{"id":"cand-1","company_id":"co1","branch_id":"br1","department_id":null,"form_id":"form-1","form_version":2,"form_name":"Quote form","contact_name":"Som Chai","contact_detail":"som@test.example","consent_evidence":"consented on call","attribution_json":"{\"campaignId\":\"camp-1\",\"source\":\"form\"}","brief":"wants a quote","status":"pending","crm_lead_id":null,"version":1,"created_at":10,"updated_at":10}]}}"##;
+    const CANDIDATES_BODY: &str = r##"{"data":{"candidates":[{"id":"cand-1","company_id":"co1","branch_id":"br1","department_id":null,"form_id":"form-1","form_version":2,"form_name":"Quote form","contact_name":"Som Chai","contact_detail":"som@test.example","consent_evidence":"consented on call","attribution_json":"{\"campaignId\":\"camp-1\",\"source\":\"form\"}","brief":"wants a quote","status":"pending","crm_lead_id":null,"created_by":"creator-1","version":1,"created_at":10,"updated_at":10}]}}"##;
 
     #[test]
     fn candidates_of_parses_workspace_rows_and_preserves_attribution() {
@@ -1237,6 +1611,55 @@ mod tests {
         assert_eq!(rows[0].attribution.get("campaignId").map(String::as_str), Some("camp-1"));
         assert_eq!(rows[0].attribution.get("source").map(String::as_str), Some("form"));
         assert_eq!(rows[0].crm_lead_id, None);
+        assert_eq!(rows[0].created_by, "creator-1");
+        let camel = CANDIDATES_BODY.replace("\"created_by\":\"creator-1\"", "\"createdBy\":\"creator-1\"");
+        assert_eq!(candidates_of(&camel).expect("camel creator")[0].created_by, "creator-1");
+    }
+
+    #[test]
+    fn candidate_review_fails_closed_for_self_and_unknown_creator() {
+        let rows = candidates_of(CANDIDATES_BODY).expect("candidates");
+        let row = &rows[0];
+        assert!(matches!(
+            candidate_review_ready(row, Some("creator-1")),
+            Err(EngagementError::Denied(_))
+        ));
+        assert!(candidate_review_ready(row, Some("reviewer-1")).is_ok());
+        assert!(matches!(
+            candidate_review_ready(row, Some(" creator-1 ")),
+            Err(EngagementError::Denied(_))
+        ));
+        assert!(candidate_review_ready(row, Some(" reviewer-1 ")).is_ok());
+        let mut padded_creator = row.clone();
+        padded_creator.created_by = " creator-1 ".to_owned();
+        assert!(matches!(
+            candidate_review_ready(&padded_creator, Some("creator-1")),
+            Err(EngagementError::Denied(_))
+        ));
+        assert!(!independent_creator(Some("creator-1"), " creator-1 "));
+        assert!(independent_creator(Some(" reviewer-1 "), "creator-1"));
+        assert!(!independent_creator(None, "creator-1"));
+        assert!(!independent_creator(Some("reviewer-1"), "  "));
+        for actor in [None, Some(""), Some("  ")] {
+            assert!(
+                matches!(candidate_review_ready(row, actor), Err(EngagementError::Denied(_))),
+                "actor {actor:?}"
+            );
+        }
+        let mut unknown = row.clone();
+        unknown.created_by.clear();
+        assert!(matches!(
+            candidate_review_ready(&unknown, Some("reviewer-1")),
+            Err(EngagementError::Denied(_))
+        ));
+        for body in [
+            CANDIDATES_BODY.replace("\"created_by\":\"creator-1\",", ""),
+            CANDIDATES_BODY.replace("\"creator-1\"", "\"\""),
+            CANDIDATES_BODY.replace("\"creator-1\"", "null"),
+            CANDIDATES_BODY.replace("\"creator-1\"", "42"),
+        ] {
+            assert!(candidates_of(&body).is_err(), "unknown creator body: {body}");
+        }
     }
 
     #[test]
@@ -1441,6 +1864,17 @@ mod tests {
             ",\"roi\":{\"linkedCostMinor\":\"50000\"}",
             ",\"roi\":\"reported\"",
             ",\"roi\":{\"financePostedRevenueMinor\":1.5}",
+            ",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":null,\"currency\":\"THB\"}",
+            ",\"roi\":{}",
+            ",\"roi\":{\"financePostedRevenueMinor\":150000}",
+            ",\"roi\":{\"linkedCostMinor\":50000,\"currency\":\"THB\"}",
+            ",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":50000}",
+            ",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":50000,\"currency\":\"\"}",
+            ",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":50000,\"currency\":null}",
+            ",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":50000,\"currency\":\"THB1\"}",
+            ",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":50000,\"currency\":\" THB\"}",
+            ",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":50000,\"currency\":\"THB \"}",
+            ",\"roi\":{\"financePostedRevenueMinor\":null,\"linkedCostMinor\":50000,\"currency\":\"ABCDEFGHI\"}",
         ] {
             assert!(
                 timeline_page_of(&page_body(extra), "cand-1").is_err(),
@@ -1639,6 +2073,210 @@ mod tests {
         assert_eq!(after.items.len(), 2);
         assert_eq!(after.items[0].version, 2);
         assert_eq!(after.items[0].evidence, "Reviewed current candidate");
+    }
+
+    #[test]
+    fn link_cost_build_blocks_invalid_fields_and_keys_stably() {
+        assert!(matches!(
+            build_link_campaign_cost("", "journal-1", "Spring spend evidence"),
+            Err(EngagementError::Invalid(_))
+        ));
+        assert!(matches!(
+            build_link_campaign_cost("camp-1", "", "Spring spend evidence"),
+            Err(EngagementError::Invalid(_))
+        ));
+        assert!(matches!(
+            build_link_campaign_cost("camp-1", "journal-1", " no "),
+            Err(EngagementError::Invalid(_))
+        ));
+        assert!(matches!(
+            build_link_campaign_cost("camp-1", "journal-1", &"x".repeat(2001)),
+            Err(EngagementError::Invalid(_))
+        ));
+        let built = build_link_campaign_cost("camp-1", "journal-1", "  Spring spend evidence  ")
+            .expect("link build");
+        assert_eq!(built.evidence, "Spring spend evidence");
+        let port = scoped_engagement_port("acme", "co-1", 42);
+        let first = port.cost_link_key(&built).expect("scoped cost link key");
+        assert!(valid_command_key(&first), "scoped key must be valid: {first}");
+        assert_eq!(first, port.cost_link_key(&built).expect("scoped cost link key"));
+        let refreshed = scoped_engagement_port("acme", "co-1", 43);
+        assert_eq!(
+            first,
+            refreshed.cost_link_key(&built).expect("refreshed cost link key")
+        );
+        let other_company = scoped_engagement_port("acme", "co-2", 42);
+        assert_ne!(
+            first,
+            other_company
+                .cost_link_key(&built)
+                .expect("other company cost link key")
+        );
+        let other_slug = scoped_engagement_port("northstar", "co-1", 42);
+        assert_ne!(
+            first,
+            other_slug
+                .cost_link_key(&built)
+                .expect("other slug cost link key")
+        );
+        let edited = build_link_campaign_cost("camp-1", "journal-2", "Spring spend evidence")
+            .expect("edited link");
+        assert_ne!(
+            first,
+            port.cost_link_key(&edited).expect("edited cost link key")
+        );
+        let bare = HttpMarketingEngagementPort::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            HeaderTransport,
+        );
+        assert!(matches!(
+            bare.cost_link_key(&built),
+            Err(EngagementError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn campaign_cost_receipt_requires_exact_persisted_id_and_version_one() {
+        let receipt = campaign_cost_receipt_of(
+            r#"{"data":{"id":"campaign-cost-key-1","version":1}}"#,
+            "key-1",
+        )
+        .expect("receipt");
+        assert_eq!(receipt.id, "campaign-cost-key-1");
+        assert_eq!(receipt.version, 1);
+        for body in [
+            r#"{"data":{"id":"campaign-cost-other","version":1}}"#.to_owned(),
+            r#"{"data":{"id":"campaign-cost-key-1","version":2}}"#.to_owned(),
+            r#"{"data":{"id":"campaign-cost-key-1","version":1,"extra":true}}"#.to_owned(),
+            r#"{"error":{"code":"MARKETING_CAMPAIGN_NOT_FOUND","message":"missing"}}"#.to_owned(),
+        ] {
+            assert!(
+                campaign_cost_receipt_of(&body, "key-1").is_err(),
+                "blocked body must not read back: {body}"
+            );
+        }
+    }
+
+    struct CostLinkServer {
+        posts: std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+    }
+
+    impl Transport for CostLinkServer {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.posts
+                .lock()
+                .expect("posts lock")
+                .push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            let key = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.clone())
+                .expect("idempotency key");
+            Ok(TransportResponse {
+                status: 200,
+                body: serde_json::json!({
+                    "data": {
+                        "id": format!("campaign-cost-{key}"),
+                        "version": 1
+                    }
+                })
+                .to_string(),
+            })
+        }
+
+        fn patch(&self, _url: &str, _headers: &[(String, String)], _body: &str) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn link_campaign_cost_posts_exact_route_body_and_verified_receipt() {
+        let context = erpx_client::Context::new(
+            "co-1",
+            "as-7",
+            42,
+            3,
+            Some("main".to_owned()),
+            Some("sales".to_owned()),
+        )
+        .expect("context");
+        let port = HttpMarketingEngagementPort::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            CostLinkServer {
+                posts: std::sync::Mutex::new(Vec::new()),
+            },
+        )
+        .with_context(context);
+        let built = build_link_campaign_cost("camp-1", "journal-1", "  Spring spend evidence  ")
+            .expect("link build");
+        let receipt = run(port.link_campaign_cost(&built)).expect("link cost");
+        let key = port.cost_link_key(&built).expect("scoped cost link key");
+        assert_eq!(
+            receipt,
+            CampaignCostReceipt {
+                id: format!("campaign-cost-{key}"),
+                version: 1
+            }
+        );
+        let posts = port.transport.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 1);
+        let (url, headers, body) = &posts[0];
+        assert_eq!(
+            url,
+            "http://127.0.0.1:3100/api/v1/holdings/acme/marketing"
+        );
+        assert_eq!(
+            header_values(headers, "idempotency-key"),
+            vec![key.as_str()]
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(body).expect("sent body"),
+            serde_json::json!({
+                "entity": "campaign",
+                "action": "link-cost",
+                "campaignId": "camp-1",
+                "journalLineId": "journal-1",
+                "evidence": "Spring spend evidence"
+            })
+        );
+        drop(posts);
+        let replayed = run(port.link_campaign_cost(&built)).expect("replayed link cost");
+        assert_eq!(replayed, receipt);
+        let posts = port.transport.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(header_values(&posts[1].1, "idempotency-key"), vec![key.as_str()]);
+    }
+
+    #[test]
+    fn link_campaign_cost_without_company_context_fails_closed_without_posting() {
+        let port = HttpMarketingEngagementPort::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            CostLinkServer {
+                posts: std::sync::Mutex::new(Vec::new()),
+            },
+        );
+        let built = build_link_campaign_cost("camp-1", "journal-1", "Spring spend evidence")
+            .expect("link build");
+        assert!(matches!(
+            run(port.link_campaign_cost(&built)),
+            Err(EngagementError::Invalid(_))
+        ));
+        assert!(port.transport.posts.lock().expect("posts lock").is_empty());
     }
 
     #[test]
@@ -1854,6 +2492,162 @@ mod tests {
             Err(EngagementError::Invalid(_))
         ));
         assert!(port.transport.posts.lock().expect("posts lock").is_empty());
+    }
+
+    #[test]
+    fn handoff_build_blocks_stale_short_and_bad_date_and_keys_stably() {
+        for (version, reason, due) in [
+            (0, "Consent reviewed", Some("2028-02-29")),
+            (1, " no ", Some("2028-02-29")),
+            (1, "Consent reviewed", Some("2026-02-29")),
+            (1, "Consent reviewed", Some("2026-13-01")),
+            (1, "Consent reviewed", Some("2026-3-01")),
+            (1, "Consent reviewed", Some("")),
+        ] {
+            assert!(
+                matches!(
+                    build_handoff_candidate(version, reason, due),
+                    Err(EngagementError::Invalid(_))
+                ),
+                "blocked handoff build: {version} {due:?}"
+            );
+        }
+        let built = build_handoff_candidate(1, "  Consent reviewed  ", Some("2028-02-29"))
+            .expect("handoff build");
+        assert_eq!(built.reason, "Consent reviewed");
+        assert_eq!(built.due_date.as_deref(), Some("2028-02-29"));
+        let port = scoped_engagement_port("acme", "co-1", 42);
+        let first = port.handoff_key("cand-1", &built).expect("scoped handoff key");
+        assert!(valid_command_key(&first), "scoped key must be valid: {first}");
+        assert_eq!(first, port.handoff_key("cand-1", &built).expect("handoff key"));
+        let refreshed = scoped_engagement_port("acme", "co-1", 43);
+        assert_eq!(first, refreshed.handoff_key("cand-1", &built).expect("refreshed key"));
+        let other_company = scoped_engagement_port("acme", "co-2", 42);
+        assert_ne!(first, other_company.handoff_key("cand-1", &built).expect("other company key"));
+        let other_slug = scoped_engagement_port("northstar", "co-1", 42);
+        assert_ne!(first, other_slug.handoff_key("cand-1", &built).expect("other slug key"));
+        let no_date = build_handoff_candidate(1, "Consent reviewed", None).expect("no date build");
+        assert_ne!(first, port.handoff_key("cand-1", &no_date).expect("no date key"));
+        let bare = HttpMarketingEngagementPort::new("http://127.0.0.1:3100", "acme", Vec::new(), HeaderTransport);
+        assert!(matches!(bare.handoff_key("cand-1", &built), Err(EngagementError::Invalid(_))));
+    }
+
+    #[test]
+    fn handoff_receipt_requires_handed_off_readback_with_crm_lead() {
+        let receipt = handoff_receipt_of(
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-k1-crm","code":null,"name":null}}"#,
+            "cand-1",
+            1,
+            "k1",
+        )
+        .expect("receipt");
+        assert_eq!(receipt.id, "cand-1");
+        assert_eq!(receipt.status, "handed_off");
+        assert_eq!(receipt.version, 2);
+        assert_eq!(receipt.crm_lead_id, "lead-k1-crm");
+        for body in [
+            r#"{"data":{"id":"cand-9","status":"handed_off","version":2,"crmLeadId":"lead-k1-crm","code":null,"name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"pending","version":2,"crmLeadId":"lead-k1-crm","code":null,"name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":1,"crmLeadId":"lead-k1-crm","code":null,"name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":null,"code":null,"name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"","code":null,"name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-k1-crm","code":"X","name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-9","code":null,"name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-k2-crm","code":null,"name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-k1","code":null,"name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-k1-crm","name":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-k1-crm","code":null}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-k1-crm","code":null,"name":"X"}}"#.to_owned(),
+            r#"{"data":{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-k1-crm","code":null,"name":null,"extra":1}}"#.to_owned(),
+            r#"{"error":{"code":"CONFLICT","message":"changed"}}"#.to_owned(),
+        ] {
+            assert!(handoff_receipt_of(&body, "cand-1", 1, "k1").is_err(), "blocked body: {body}");
+        }
+    }
+
+    struct HandoffServer {
+        posts: std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+    }
+
+    impl Transport for HandoffServer {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+
+        fn post(&self, url: &str, headers: &[(String, String)], body: &str) -> Result<TransportResponse, String> {
+            self.posts.lock().expect("posts lock").push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            let command: Value = serde_json::from_str(body).expect("command body");
+            let candidate_id = command["id"].as_str().expect("candidate id").to_owned();
+            let expected = command["expectedVersion"].as_i64().expect("expected version");
+            let key = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.as_str())
+                .expect("idempotency key");
+            Ok(TransportResponse {
+                status: 200,
+                body: serde_json::json!({
+                    "data": {
+                        "id": candidate_id,
+                        "status": "handed_off",
+                        "version": expected + 1,
+                        "crmLeadId": format!("lead-{key}-crm"),
+                        "code": Value::Null,
+                        "name": Value::Null
+                    }
+                })
+                .to_string(),
+            })
+        }
+
+        fn patch(&self, _url: &str, _headers: &[(String, String)], _body: &str) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    fn scoped_handoff_port(transport: HandoffServer) -> HttpMarketingEngagementPort<HandoffServer> {
+        let context = erpx_client::Context::new("co-1", "as-7", 42, 3, Some("main".to_owned()), Some("sales".to_owned())).expect("context");
+        HttpMarketingEngagementPort::new("http://127.0.0.1:3100", "acme", Vec::new(), transport).with_context(context)
+    }
+
+    #[test]
+    fn handoff_posts_exact_route_body_and_verified_receipt() {
+        let port = scoped_handoff_port(HandoffServer { posts: std::sync::Mutex::new(Vec::new()) });
+        let built = build_handoff_candidate(1, "Consent reviewed", Some("2028-02-29")).expect("handoff build");
+        let receipt = run(port.handoff_candidate("cand-1", &built)).expect("handoff");
+        let key = port.handoff_key("cand-1", &built).expect("scoped handoff key");
+        assert_eq!(receipt, HandoffReceipt { id: "cand-1".to_owned(), status: "handed_off".to_owned(), version: 2, crm_lead_id: format!("lead-{key}-crm") });
+        let posts = port.transport.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 1);
+        let (url, headers, body) = &posts[0];
+        assert_eq!(url, "http://127.0.0.1:3100/api/v1/holdings/acme/marketing");
+        assert_eq!(header_values(headers, "idempotency-key"), vec![key.as_str()]);
+        assert_eq!(header_values(headers, "content-type"), vec!["application/json"]);
+        assert_eq!(
+            serde_json::from_str::<Value>(body).expect("sent body"),
+            serde_json::json!({"entity": "candidate", "id": "cand-1", "action": "handoff", "expectedVersion": 1, "reason": "Consent reviewed", "dueDate": "2028-02-29"})
+        );
+        drop(posts);
+        let replayed = run(port.handoff_candidate("cand-1", &built)).expect("replayed handoff");
+        assert_eq!(replayed, receipt);
+        let posts = port.transport.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(header_values(&posts[1].1, "idempotency-key"), vec![key.as_str()]);
+    }
+
+    #[test]
+    fn handoff_without_date_omits_due_date_and_without_context_fails_closed() {
+        let port = scoped_handoff_port(HandoffServer { posts: std::sync::Mutex::new(Vec::new()) });
+        let built = build_handoff_candidate(3, "Consent reviewed", None).expect("handoff build");
+        let receipt = run(port.handoff_candidate("cand-1", &built)).expect("handoff");
+        assert_eq!(receipt.version, 4);
+        let posts = port.transport.posts.lock().expect("posts lock");
+        let body: Value = serde_json::from_str(&posts[0].2).expect("sent body");
+        assert!(body.get("dueDate").is_none(), "dueDate must be omitted when absent: {body}");
+        drop(posts);
+        let bare = HttpMarketingEngagementPort::new("http://127.0.0.1:3100", "acme", Vec::new(), HandoffServer { posts: std::sync::Mutex::new(Vec::new()) });
+        assert!(matches!(run(bare.handoff_candidate("cand-1", &built)), Err(EngagementError::Invalid(_))));
+        assert!(bare.transport.posts.lock().expect("posts lock").is_empty());
     }
 
 }

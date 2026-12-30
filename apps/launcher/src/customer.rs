@@ -1,5 +1,10 @@
 use std::sync::Arc;
 
+use crate::role_choice::{
+    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleOption, RolePort, RoleWrap,
+    current_option, go, landing_path, launch_path, pick_still_valid, role_query, roles_revoked,
+    select_and_store_validated, visible_options,
+};
 use dioxus::prelude::*;
 use erpx_client::Transport as _;
 use erpx_customer_product_ui::{
@@ -228,6 +233,7 @@ enum Entry {
     PortalHome(String),
     Notes(String),
     Duplicate(String),
+    RoleChoice(RoleEntry),
     Unavailable,
 }
 
@@ -310,6 +316,9 @@ pub(crate) fn customer_entry_path(path: &str) -> bool {
         return true;
     }
     if customer_duplicate_entry_path(stripped) {
+        return true;
+    }
+    if staff_role_entry_path(stripped) || staff_launch_entry_path(stripped) {
         return true;
     }
     if matches!(
@@ -780,12 +789,348 @@ fn duplicate_deep_link(permitted: Option<&str>, stripped: &str) -> Option<Entry>
     Some(Entry::Duplicate(id.clone()))
 }
 
+fn launch_company_ok(company: &str) -> bool {
+    !company.is_empty()
+        && company.len() <= 128
+        && company.trim() == company
+        && !company
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+fn holdings_customers_rest(stripped: &str, permitted: Option<&str>) -> Option<Vec<String>> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let raw_segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    if raw_segments.first() != Some(&"holdings") || raw_segments.len() < 3 {
+        return None;
+    }
+    if raw_segments.iter().any(|segment| segment.contains('%')) {
+        return None;
+    }
+    let segments: Vec<String> = raw_segments.iter().map(|seg| decoded_segment(seg)).collect();
+    let slug = &segments[1];
+    if !erpx_client::slug(slug) || permitted.is_some_and(|permitted| permitted != slug.as_str()) {
+        return None;
+    }
+    let mut rest = &segments[2..];
+    if rest.first().map(String::as_str) == Some("branches") {
+        match rest.get(1) {
+            Some(branch) if erpx_client::slug(branch) => rest = &rest[2..],
+            _ => return None,
+        }
+        if rest.first().map(String::as_str) == Some("departments") {
+            match rest.get(1) {
+                Some(department) if erpx_client::slug(department) => rest = &rest[2..],
+                _ => return None,
+            }
+        }
+    } else if rest.first().map(String::as_str) == Some("departments") {
+        match rest.get(1) {
+            Some(department) if erpx_client::slug(department) => rest = &rest[2..],
+            _ => return None,
+        }
+    }
+    if rest.first().map(String::as_str) == Some("@record") {
+        rest = &rest[1..];
+    }
+    Some(rest.to_vec())
+}
+
+fn holdings_customers_target(next: &str, permitted: Option<&str>) -> bool {
+    let stripped = strip_base(next);
+    if matches!(notes_deep_link(permitted, stripped), Some(Entry::Notes(_))) {
+        return true;
+    }
+    if stripped.split('/').nth(1) == Some("holdings")
+        && matches!(
+            duplicate_deep_link(permitted, stripped),
+            Some(Entry::Duplicate(_))
+        )
+    {
+        return true;
+    }
+    if stripped.contains('?') || stripped.contains('#') {
+        return false;
+    }
+    holdings_customers_rest(stripped, permitted).is_some_and(|rest| rest == ["customers"])
+}
+
+fn role_path_slug(stripped: &str) -> Option<Option<String>> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let raw_segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    if raw_segments.iter().any(|segment| segment.contains('%')) {
+        return None;
+    }
+    let decoded: Vec<String> = raw_segments.iter().map(|seg| decoded_segment(seg)).collect();
+    let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
+    match segments.as_slice() {
+        ["choose-work-role"] => Some(None),
+        ["holdings", slug, "choose-work-role"] if erpx_client::slug(slug) => {
+            Some(Some(slug.to_string()))
+        }
+        ["holdings", slug, "branches", branch, "choose-work-role"]
+            if erpx_client::slug(slug) && erpx_client::slug(branch) =>
+        {
+            Some(Some(slug.to_string()))
+        }
+        ["holdings", slug, "departments", department, "choose-work-role"]
+            if erpx_client::slug(slug) && erpx_client::slug(department) =>
+        {
+            Some(Some(slug.to_string()))
+        }
+        ["holdings", slug, "branches", branch, "departments", department, "choose-work-role"]
+            if erpx_client::slug(slug)
+                && erpx_client::slug(branch)
+                && erpx_client::slug(department) =>
+        {
+            Some(Some(slug.to_string()))
+        }
+        _ => None,
+    }
+}
+
+fn role_entry_for(slug: &str, query: Option<&str>) -> Entry {
+    let Some(query) = query else {
+        return Entry::Unavailable;
+    };
+    let Some(role) = role_query(&format!("?{query}")) else {
+        return Entry::Unavailable;
+    };
+    if !holdings_customers_target(&role.next, Some(slug)) {
+        return Entry::Unavailable;
+    }
+    Entry::RoleChoice(role)
+}
+
+fn staff_role_entry(slug: &str, stripped: &str) -> Option<Entry> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    if path.starts_with("/choose-work-role/") {
+        return Some(Entry::Unavailable);
+    }
+    match role_path_slug(stripped) {
+        Some(None) => {
+            let query = stripped.split_once('?').map(|(_, query)| query);
+            Some(role_entry_for(slug, query))
+        }
+        Some(Some(found)) => {
+            if found != slug {
+                return Some(Entry::Unavailable);
+            }
+            let query = stripped.split_once('?').map(|(_, query)| query);
+            Some(role_entry_for(slug, query))
+        }
+        None => {
+            let segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+            let scoped_role_extra = matches!(
+                segments.as_slice(),
+                ["holdings", _, "choose-work-role", ..]
+                    | ["holdings", _, "branches", _, "choose-work-role", ..]
+                    | ["holdings", _, "departments", _, "choose-work-role", ..]
+                    | ["holdings", _, "branches", _, "departments", _, "choose-work-role", ..]
+            );
+            if scoped_role_extra {
+                return Some(Entry::Unavailable);
+            }
+            None
+        }
+    }
+}
+
+fn staff_role_entry_path(stripped: &str) -> bool {
+    match role_path_slug(stripped) {
+        Some(Some(_)) => true,
+        Some(None) => {
+            let Some(query) = stripped.split_once('?').map(|(_, query)| query) else {
+                return false;
+            };
+            role_query(&format!("?{query}"))
+                .is_some_and(|role| holdings_customers_target(&role.next, None))
+        }
+        None => false,
+    }
+}
+
+fn launch_path_slug(stripped: &str) -> Option<Option<String>> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let raw_segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    if raw_segments.iter().any(|segment| segment.contains('%')) {
+        return None;
+    }
+    let decoded: Vec<String> = raw_segments.iter().map(|seg| decoded_segment(seg)).collect();
+    let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
+    match segments.as_slice() {
+        ["launch"] => Some(None),
+        ["holdings", slug, "launch"] if erpx_client::slug(slug) => Some(Some(slug.to_string())),
+        ["holdings", slug, "branches", branch, "launch"]
+            if erpx_client::slug(slug) && erpx_client::slug(branch) =>
+        {
+            Some(Some(slug.to_string()))
+        }
+        ["holdings", slug, "departments", department, "launch"]
+            if erpx_client::slug(slug) && erpx_client::slug(department) =>
+        {
+            Some(Some(slug.to_string()))
+        }
+        ["holdings", slug, "branches", branch, "departments", department, "launch"]
+            if erpx_client::slug(slug)
+                && erpx_client::slug(branch)
+                && erpx_client::slug(department) =>
+        {
+            Some(Some(slug.to_string()))
+        }
+        _ => None,
+    }
+}
+
+fn staff_launch_params(stripped: &str) -> Option<(String, String)> {
+    if stripped.contains('#') || launch_path_slug(stripped).is_none() {
+        return None;
+    }
+    let query = stripped.split_once('?').map(|(_, query)| query)?;
+    let mut company: Option<String> = None;
+    let mut next: Option<String> = None;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=')?;
+        let key = launch_decode(key)?;
+        let value = launch_decode(value)?;
+        match key.as_str() {
+            "companyId" if company.is_none() => company = Some(value),
+            "next" if next.is_none() => next = Some(value),
+            _ => return None,
+        }
+    }
+    let (company, next) = (company?, next?);
+    if !launch_company_ok(&company)
+        || next.chars().count() > 2000
+        || !erpx_ui::valid_return_path(&next)
+    {
+        return None;
+    }
+    Some((company, next))
+}
+
+fn staff_target_entry(slug: &str, next: &str) -> Option<Entry> {
+    let stripped = strip_base(next);
+    if let Some(entry) = staff_role_entry(slug, stripped) {
+        return Some(entry);
+    }
+    if let Some(Entry::Notes(id)) = notes_deep_link(Some(slug), stripped) {
+        return Some(Entry::Notes(id));
+    }
+    if stripped.split('/').nth(1) == Some("holdings") {
+        if let Some(Entry::Duplicate(id)) = duplicate_deep_link(Some(slug), stripped) {
+            return Some(Entry::Duplicate(id));
+        }
+    }
+    if holdings_customers_target(next, Some(slug)) {
+        return Some(Entry::Nav);
+    }
+    None
+}
+
+fn staff_launch_entry(slug: &str, stripped: &str) -> Option<Entry> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    if path.starts_with("/launch/") {
+        return Some(Entry::Unavailable);
+    }
+    match launch_path_slug(stripped) {
+        Some(None) => {}
+        Some(Some(found)) => {
+            if found != slug {
+                return Some(Entry::Unavailable);
+            }
+        }
+        None => {
+            let segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+            let scoped_launch_extra = matches!(
+                segments.as_slice(),
+                ["holdings", _, "launch", ..]
+                    | ["holdings", _, "branches", _, "launch", ..]
+                    | ["holdings", _, "departments", _, "launch", ..]
+                    | ["holdings", _, "branches", _, "departments", _, "launch", ..]
+            );
+            if scoped_launch_extra {
+                return Some(Entry::Unavailable);
+            }
+            return None;
+        }
+    }
+    let Some((_, next)) = staff_launch_params(stripped) else {
+        return Some(Entry::Unavailable);
+    };
+    Some(staff_target_entry(slug, &next).unwrap_or(Entry::Unavailable))
+}
+
+fn staff_launch_entry_path(stripped: &str) -> bool {
+    let Some((_, next)) = staff_launch_params(stripped) else {
+        return false;
+    };
+    let target = strip_base(&next);
+    if role_path_slug(target).is_some() {
+        return match role_path_slug(target) {
+            Some(Some(_)) => true,
+            _ => {
+                let query = target.split_once('?').map(|(_, query)| query);
+                query.is_some_and(|query| {
+                    role_query(&format!("?{query}"))
+                        .is_some_and(|role| holdings_customers_target(&role.next, None))
+                })
+            }
+        };
+    }
+    holdings_customers_target(&next, None)
+}
+
+fn pending_role_entry(
+    entry: &Entry,
+    raw: &str,
+    opened: Option<&erpx_client::Context>,
+    sign_in_required: bool,
+    denied: bool,
+    selector: Option<&str>,
+) -> Option<RoleEntry> {
+    match entry {
+        Entry::RoleChoice(role) if !denied => opened
+            .is_none_or(|context| context.company() == role.company)
+            .then(|| role.clone()),
+        Entry::Notes(_) | Entry::Duplicate(_) if sign_in_required && !denied => {
+            if let Some((company, next)) = staff_launch_params(raw) {
+                return Some(RoleEntry {
+                    company,
+                    next,
+                    changed: false,
+                });
+            }
+            selector
+                .filter(|company| launch_company_ok(company))
+                .map(|company| RoleEntry {
+                    company: company.to_owned(),
+                    next: raw.to_owned(),
+                    changed: false,
+                })
+        }
+        Entry::Nav
+        | Entry::Public(_)
+        | Entry::PortalHome(_)
+        | Entry::Notes(_)
+        | Entry::Duplicate(_)
+        | Entry::RoleChoice(_)
+        | Entry::Unavailable => None,
+    }
+}
+
 fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
     };
     let stripped = strip_base(&raw);
     if let Some(entry) = launch_entry(&stand.slug, stripped) {
+        return entry;
+    }
+    if let Some(entry) = staff_launch_entry(&stand.slug, stripped) {
+        return entry;
+    }
+    if let Some(entry) = staff_role_entry(&stand.slug, stripped) {
         return entry;
     }
     if let Some(entry) = ticket_fragment_entry(&stand.slug, stripped) {
@@ -1095,6 +1440,158 @@ fn LookupPanel(
     }
 }
 
+fn role_row_key(company: &str, option: &RoleOption) -> String {
+    format!(
+        "{company}\u{1f}{}\u{1f}{}\u{1f}{}",
+        option.id, option.version, option.href
+    )
+}
+
+#[component]
+fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) -> Element {
+    let first = port.0.clone();
+    let confirm_port = port.0.clone();
+    let confirm_company = company.clone();
+    let confirm_next = next.clone();
+    let mut epoch = use_signal(|| 0u64);
+    let mut pick = use_signal(|| None::<RoleOption>);
+    let mut failure = use_signal(String::new);
+    let mut done = use_signal(|| None::<String>);
+    let list = use_resource(move || {
+        let p = first.clone();
+        let _seen = epoch.read();
+        async move { p.list() }
+    });
+    let got = list.read().clone();
+    let company_key = company.clone();
+    let next_key = confirm_next.clone();
+    let mut sent = use_signal(|| None::<String>);
+    use_effect(move || {
+        if let Some(Ok(list)) = &*list.read() {
+            let held_pick = pick.read().clone();
+            if held_pick.is_some() && !pick_still_valid(list, &company_key, held_pick.as_ref()) {
+                pick.set(None);
+            }
+            if held_pick.is_none() && sent.read().is_none() {
+                let next = next_key.clone();
+                if let Some(option) = current_option(list, &company_key) {
+                    if landing_path(&company_key, &next, &option.href)
+                        == launch_path(&company_key, &next)
+                    {
+                        let path = launch_path(&company_key, &next);
+                        sent.set(Some(path.clone()));
+                        go(&path);
+                    }
+                }
+            }
+        }
+    });
+    let shown_options = match &got {
+        Some(Ok(list)) => visible_options(list, &company),
+        _ => Vec::new(),
+    };
+    let revoked = match &got {
+        Some(Ok(list)) => roles_revoked(list, &company),
+        _ => false,
+    };
+    let selected = pick.read().clone();
+    let pick_valid = match &got {
+        Some(Ok(list)) => pick_still_valid(list, &company, selected.as_ref()),
+        _ => false,
+    };
+    rsx! {
+        div { class: "cus-root",
+            section { class: "cus-card", aria_label: "Choose a work role",
+                h2 { class: "cus-h2", "Choose a work role" }
+                p { class: "cus-muted", "Choose the role to use in this workspace." }
+                if changed || revoked {
+                    p { class: "cus-muted", role: "alert", "{CHANGED}" }
+                }
+                if !failure.read().is_empty() {
+                    p { class: "cus-muted", role: "alert", "{failure.read().clone()}" }
+                }
+                match got {
+                    None => rsx! { p { class: "cus-muted", "Loading…" } },
+                    Some(Err(error)) => rsx! {
+                        p { class: "cus-muted", role: "alert", "{error}" }
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| {
+                                let next = *epoch.read();
+                                epoch.set(next.wrapping_add(1));
+                            },
+                            "Check again"
+                        }
+                    },
+                    Some(Ok(_)) if shown_options.is_empty() => rsx! {
+                        p { class: "cus-muted", role: "alert", "{NO_ROLE}" }
+                    },
+                    Some(Ok(_)) => rsx! {
+                        for option in shown_options.clone() {
+                            div { key: "{role_row_key(&company, &option)}",
+                                strong { "{option.label}" }
+                                button {
+                                    class: "cus-btn cus-btn-ghost",
+                                    type: "button",
+                                    aria_label: "Choose {option.label}",
+                                    onclick: move |_| {
+                                        pick.set(Some(option.clone()));
+                                        failure.set(String::new());
+                                        done.set(None);
+                                    },
+                                    "Choose"
+                                }
+                            }
+                        }
+                    },
+                }
+                if let Some(option) = &selected {
+                    strong { "{option.label}" }
+                    if let Some(path) = done.read().clone() {
+                        a { class: "cus-btn", href: "{path}", "Open workspace" }
+                    } else {
+                        button {
+                            class: "cus-btn",
+                            type: "button",
+                            onclick: move |_| {
+                                let picked = match pick.read().clone() {
+                                    Some(picked) => picked,
+                                    None => return,
+                                };
+                                if !pick_valid {
+                                    failure.set(CHANGED.to_owned());
+                                    let next = *epoch.read();
+                                    epoch.set(next.wrapping_add(1));
+                                    pick.set(None);
+                                    return;
+                                }
+                                failure.set(String::new());
+                                match select_and_store_validated(&*confirm_port, &confirm_company, &picked) {
+                                    Ok(selected) => {
+                                        let path =
+                                            landing_path(&confirm_company, &confirm_next, &selected.href);
+                                        go(&path);
+                                        done.set(Some(path));
+                                    }
+                                    Err(RoleError::Conflict(_)) => {
+                                        failure.set(CHANGED.to_owned());
+                                        let next = *epoch.read();
+                                        epoch.set(next.wrapping_add(1));
+                                        pick.set(None);
+                                    }
+                                    Err(_) => failure.set(FAIL.to_owned()),
+                                }
+                            },
+                            "Use this role"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn CustomerStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
@@ -1140,6 +1637,17 @@ pub fn CustomerStandalone() -> Element {
         Gate::Portal | Gate::SignInRequired => None,
     };
     let portal_only = matches!(&decided_value, Gate::Portal);
+    let sign_in_required = matches!(&decided_value, Gate::SignInRequired);
+    let raw_stripped = raw_route(&stand).map(|raw| strip_base(&raw).to_owned());
+    let pending_role = raw_stripped.as_deref().and_then(|raw| {
+        pending_role_entry(&entry, raw, opened.as_ref(), sign_in_required, denied, boot_selector.as_deref())
+    });
+    let launch_mismatch = raw_stripped
+        .as_deref()
+        .and_then(staff_launch_params)
+        .is_some_and(|(company, _)| {
+            opened.as_ref().is_some_and(|context| context.company() != company)
+        });
     let transport = format!(
         "{}\u{1f}{}\u{1f}{}",
         std::any::type_name::<erpx_ui::Live>(),
@@ -1185,11 +1693,39 @@ pub fn CustomerStandalone() -> Element {
     let booking_memo = use_signal(|| (String::new(), None::<Arc<dyn BookingPort>>));
     let enroll_memo = use_signal(|| (String::new(), None::<Arc<dyn LegalPortalPort>>));
     let home_portal_memo = use_signal(|| (String::new(), None::<Arc<dyn PortalPort>>));
+    let mut role_memo = use_signal(|| (String::new(), None::<Arc<dyn RolePort>>));
     let route_memo = use_signal(|| (String::new(), None::<PublicRoute>, HomePorts::none()));
     let seen_key = use_signal({
         let key = port_key_now.clone();
         move || key
     });
+    if launch_mismatch {
+        return rsx! {
+            div { class: "cus-root",
+                { CustomerRouteUnavailable() }
+            }
+        };
+    }
+    if let Some(role) = &pending_role {
+        let role_key = format!("{port_key_now}\u{1f}{}", role.company);
+        if role_memo.read().0 != role_key || role_memo.read().1.is_none() {
+            let built: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
+                stand.base.clone(),
+                stand.slug.clone(),
+                stand.headers.clone(),
+                role.company.clone(),
+                erpx_ui::live_transport(),
+            ));
+            role_memo.set((role_key.clone(), Some(built)));
+        }
+        let role_port: Arc<dyn RolePort> =
+            role_memo.read().clone().1.expect("memoized role port");
+        return rsx! {
+            div { key: "{role_key}-{role.next}-{role.changed}",
+                RoleChoiceView { port: RoleWrap(role_port), company: role.company.clone(), next: role.next.clone(), changed: role.changed }
+            }
+        };
+    }
     if (nav_entry || portal_entry || notes_entry || duplicate_entry)
         && matches!(&decided_value, Gate::SignInRequired)
     {
@@ -1259,7 +1795,12 @@ pub fn CustomerStandalone() -> Element {
     let mut route_memo = route_memo;
     let wanted_route = match &entry {
         Entry::Public(route) => Some(route.clone()),
-        _ => None,
+        Entry::Nav
+        | Entry::PortalHome(_)
+        | Entry::Notes(_)
+        | Entry::Duplicate(_)
+        | Entry::RoleChoice(_)
+        | Entry::Unavailable => None,
     };
     if route_memo.read().0 != port_key_now || route_memo.read().1 != wanted_route {
         let ports = match &wanted_route {
@@ -1319,7 +1860,12 @@ pub fn CustomerStandalone() -> Element {
     }
     let deep_notes = match &entry {
         Entry::Notes(id) => Some(id.clone()),
-        _ => None,
+        Entry::Nav
+        | Entry::Public(_)
+        | Entry::PortalHome(_)
+        | Entry::Duplicate(_)
+        | Entry::RoleChoice(_)
+        | Entry::Unavailable => None,
     };
     let mut notes_entry_memo = notes_entry_memo;
     if let Some(id) = &deep_notes {
@@ -1345,7 +1891,12 @@ pub fn CustomerStandalone() -> Element {
     }
     let deep_dup = match &entry {
         Entry::Duplicate(id) => Some(id.clone()),
-        _ => None,
+        Entry::Nav
+        | Entry::Public(_)
+        | Entry::PortalHome(_)
+        | Entry::Notes(_)
+        | Entry::RoleChoice(_)
+        | Entry::Unavailable => None,
     };
     let mut dup_entry_memo = dup_entry_memo;
     if let Some(id) = &deep_dup {
@@ -1624,6 +2175,11 @@ pub fn CustomerStandalone() -> Element {
                     HomePortalView { port: HomePortal(portal.clone()), slug: slug.clone() }
                     HomePortalTicketsView { port: HomePortal(portal.clone()), customer: view.clone(), slug: slug.clone() }
                 }
+            }
+        },
+        Entry::RoleChoice(_) => rsx! {
+            div { class: "cus-root",
+                { CustomerRouteUnavailable() }
             }
         },
         Entry::Unavailable => {
@@ -2072,8 +2628,8 @@ mod screen_tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        Entry, Gate, Screen, boot_key, customer_entry_path, customer_notes_entry_path, entry_for,
-        gate, lookup_ready, port_key, portal_headers,
+        Entry, Gate, RoleEntry, Screen, boot_key, customer_entry_path, customer_notes_entry_path,
+        entry_for, gate, lookup_ready, pending_role_entry, port_key, portal_headers,
         portal_home_slug, portal_open, public_headers, route_ports, synthesized_form_route,
         token_ready,
     };
@@ -2285,6 +2841,88 @@ mod screen_tests {
     }
 
     #[test]
+    fn duplicate_detail_entry_bridges_launch_and_role_only_for_scoped_holdings() {
+        let stand = stand("acme");
+        let dup_next = "/holdings/acme/customer-duplicates/dup-1";
+        let launch = format!(
+            "/launch?companyId=co-acme&next={}",
+            erpx_client::wire::escape(dup_next)
+        );
+        assert_eq!(
+            entry_for(&stand, Some(launch.clone())),
+            Entry::Duplicate("dup-1".to_owned())
+        );
+        assert!(customer_entry_path(&launch), "{launch}");
+        let role_next = format!(
+            "/choose-work-role?companyId=co-acme&next={}",
+            erpx_client::wire::escape(dup_next)
+        );
+        assert_eq!(
+            entry_for(&stand, Some(role_next.clone())),
+            Entry::RoleChoice(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: dup_next.to_owned(),
+                changed: false,
+            })
+        );
+        assert!(customer_entry_path(&role_next), "{role_next}");
+        for scoped_launch in [
+            format!(
+                "/holdings/acme/launch?companyId=co-acme&next={}",
+                erpx_client::wire::escape(dup_next)
+            ),
+            format!(
+                "/holdings/acme/branches/main/departments/sales/launch?companyId=co-acme&next={}",
+                erpx_client::wire::escape(dup_next)
+            ),
+            format!(
+                "/dom/holdings/acme/launch?companyId=co-acme&next={}",
+                erpx_client::wire::escape(dup_next)
+            ),
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(scoped_launch.clone())),
+                Entry::Duplicate("dup-1".to_owned()),
+                "{scoped_launch}"
+            );
+            assert!(customer_entry_path(&scoped_launch), "{scoped_launch}");
+        }
+        for raw in [
+            format!(
+                "/holdings/other/launch?companyId=co-acme&next={}",
+                erpx_client::wire::escape(dup_next)
+            ),
+            format!(
+                "/holdings/acme/launch/extra?companyId=co-acme&next={}",
+                erpx_client::wire::escape(dup_next)
+            ),
+            "/launch?companyId=co-acme&next=%2Fcustomer-duplicates%2Fdup-1".to_owned(),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Fother%2Fcustomer-duplicates%2Fdup-1"
+                .to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fcustomer-duplicates%2Fdup-1".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.clone())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let dup_entry = Entry::Duplicate("dup-1".to_owned());
+        assert_eq!(
+            pending_role_entry(&dup_entry, dup_next, None, true, false, Some("co-acme")),
+            Some(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: dup_next.to_owned(),
+                changed: false,
+            })
+        );
+        assert_eq!(
+            pending_role_entry(&dup_entry, dup_next, None, true, true, Some("co-acme")),
+            None
+        );
+    }
+
+    #[test]
     fn duplicate_detail_preselects_once_per_scope() {
         let source = include_str!("customer.rs");
         assert!(source.contains("let mut dup_entry_memo = dup_entry_memo;"));
@@ -2316,6 +2954,194 @@ mod screen_tests {
             .find("restored_id.set(Some(id.clone()))")
             .expect("selection restore");
         assert!(reset_flag < restore && restore < preselect);
+    }
+
+    #[test]
+    fn staff_launch_and_role_entries_bridge_to_notes_only_for_scoped_customers() {
+        let stand = stand("acme");
+        let notes_next = "/holdings/acme/customers/c1?section=history";
+        let launch = format!(
+            "/launch?companyId=co-acme&next={}",
+            erpx_client::wire::escape(notes_next)
+        );
+        assert_eq!(
+            entry_for(&stand, Some(launch.clone())),
+            Entry::Notes("c1".to_owned())
+        );
+        assert!(customer_entry_path(&launch), "{launch}");
+        let role_next = format!(
+            "/choose-work-role?companyId=co-acme&next={}",
+            erpx_client::wire::escape(notes_next)
+        );
+        assert_eq!(
+            entry_for(&stand, Some(role_next.clone())),
+            Entry::RoleChoice(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: notes_next.to_owned(),
+                changed: false,
+            })
+        );
+        assert!(customer_entry_path(&role_next), "{role_next}");
+        let launch_role = format!(
+            "/launch?companyId=co-acme&next={}",
+            erpx_client::wire::escape(&role_next)
+        );
+        assert_eq!(
+            entry_for(&stand, Some(launch_role)),
+            Entry::RoleChoice(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: notes_next.to_owned(),
+                changed: false,
+            })
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some(format!(
+                    "/holdings/acme/choose-work-role?companyId=co-acme&next={}",
+                    erpx_client::wire::escape(notes_next)
+                ))
+            ),
+            Entry::RoleChoice(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: notes_next.to_owned(),
+                changed: false,
+            })
+        );
+        assert!(customer_entry_path("/holdings/acme/choose-work-role"));
+        assert!(customer_entry_path(
+            "/holdings/acme/branches/main/departments/sales/choose-work-role"
+        ));
+        for raw in [
+            "/holdings/other/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fcustomers%2Fc1".to_owned(),
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fcustomers%2Fc1".to_owned(),
+            "/choose-work-role/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers%2Fc1".to_owned(),
+            "/holdings/acme/choose-work-role/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers%2Fc1".to_owned(),
+            "/holdings/acme/branches/main/departments/sales/choose-work-role/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers%2Fc1".to_owned(),
+            "/holdings/acme/choose-work-role/?companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers%2Fc1".to_owned(),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Ffinance%2Fhome".to_owned(),
+            "/launch?companyId=co-acme&companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers%2Fc1".to_owned(),
+            "/launch?companyId=co-acme&next=https%3A%2F%2Fevil.example%2Fholdings%2Facme%2Fcustomers%2Fc1".to_owned(),
+            "/launch?companyId=co-acme".to_owned(),
+            "/launch/extra?companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers%2Fc1".to_owned(),
+        ] {
+            assert_eq!(entry_for(&stand, Some(raw.clone())), Entry::Unavailable, "{raw}");
+        }
+        assert!(!customer_entry_path("/launch"));
+        assert!(!customer_entry_path("/choose-work-role"));
+        assert!(!customer_entry_path(
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Ffinance%2Fhome"
+        ));
+    }
+
+    #[test]
+    fn pending_role_offers_choice_only_on_the_supported_sign_in_path() {
+        let notes = Entry::Notes("c1".to_owned());
+        let direct = "/holdings/acme/customers/c1?section=history";
+        assert_eq!(
+            pending_role_entry(&notes, direct, None, true, false, Some("co-acme")),
+            Some(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: direct.to_owned(),
+                changed: false,
+            })
+        );
+        assert_eq!(pending_role_entry(&notes, direct, None, true, true, Some("co-acme")), None);
+        assert_eq!(pending_role_entry(&notes, direct, None, false, false, Some("co-acme")), None);
+        assert_eq!(pending_role_entry(&notes, direct, None, true, false, None), None);
+        let launch = format!(
+            "/launch?companyId=co-acme&next={}",
+            erpx_client::wire::escape(direct)
+        );
+        assert_eq!(
+            pending_role_entry(&notes, &launch, None, true, false, None),
+            Some(RoleEntry {
+                company: "co-acme".to_owned(),
+                next: direct.to_owned(),
+                changed: false,
+            })
+        );
+        let role = Entry::RoleChoice(RoleEntry {
+            company: "co-acme".to_owned(),
+            next: direct.to_owned(),
+            changed: true,
+        });
+        let opened =
+            erpx_client::Context::new("co-acme", "as-7", 4, 2, None, None).expect("context");
+        assert!(pending_role_entry(&role, direct, Some(&opened), false, false, None).is_some());
+        assert_eq!(
+            pending_role_entry(&role, direct, Some(&opened), false, true, None),
+            None
+        );
+        assert_eq!(pending_role_entry(&role, direct, None, true, true, None), None);
+        let other =
+            erpx_client::Context::new("co-other", "as-7", 4, 2, None, None).expect("context");
+        assert_eq!(pending_role_entry(&role, direct, Some(&other), false, false, None), None);
+        assert_eq!(
+            pending_role_entry(&Entry::Nav, direct, None, true, false, Some("co-acme")),
+            None
+        );
+    }
+
+    #[test]
+    fn mount_renders_role_choice_before_sign_in_gate_and_notes() {
+        let source = include_str!("customer.rs");
+        let start = source.find("pub fn CustomerStandalone").expect("mount");
+        let rest = &source[start..];
+        let mount = &rest[..rest.find("#[cfg(test)]").expect("tests")];
+        assert!(mount.contains("pending_role_entry(&entry, raw, opened.as_ref(), sign_in_required, denied, boot_selector.as_deref())"));
+        assert!(mount.contains("RoleChoiceView { port: RoleWrap(role_port), company: role.company.clone(), next: role.next.clone(), changed: role.changed }"));
+        assert!(mount.contains("div { key: \"{role_key}-{role.next}-{role.changed}\""));
+        assert!(mount.contains("HttpRolePort::new"));
+        let pending_at = mount.find("if let Some(role) = &pending_role").expect("pending");
+        let gate_at = mount.find("Sign in required").expect("sign in gate");
+        assert!(pending_at < gate_at);
+    }
+
+    #[test]
+    fn role_confirm_delegates_selection_and_storage_before_navigation() {
+        let source = include_str!("customer.rs");
+        let start = source.find("fn RoleChoiceView").expect("role choice view");
+        let view = &source[start..source[start..].find("pub fn CustomerStandalone").expect("mount") + start];
+        let select_at = view.find("select_and_store_validated(&*confirm_port, &confirm_company, &picked)").expect("store validated");
+        let ok_at = view.find("Ok(selected) => {").expect("selected branch");
+        assert!(view.contains("landing_path(&confirm_company, &confirm_next, &selected.href)"));
+        assert!(!view.contains("launch_path(&confirm_company, &confirm_next)"));
+        let landing_at = view[ok_at..]
+            .find("landing_path(&confirm_company, &confirm_next, &selected.href)")
+            .expect("confirm landing")
+            + ok_at;
+        let go_at = view[ok_at..].find("go(&path);").expect("confirm navigate") + ok_at;
+        let done_at = view[go_at..]
+            .find("done.set(Some(path));")
+            .expect("confirm done")
+            + go_at;
+        let first_go_at = view.find("go(&path);").expect("navigate");
+        assert!(first_go_at < select_at);
+        assert!(select_at < ok_at && ok_at < landing_at && landing_at < go_at && go_at < done_at);
+        assert_eq!(view.matches("go(&path);").count(), 2);
+        assert_eq!(view.matches("select_and_store_validated(&*confirm_port, &confirm_company, &picked)").count(), 1);
+        assert!(!view.contains("confirm_port.select("));
+        assert!(!view.contains("confirmed_company("));
+        assert!(!view.contains("store_confirmed_company("));
+        assert!(view.contains("if !pick_valid {"));
+        assert!(view.contains("Err(RoleError::Conflict(_)) => {"));
+    }
+
+    #[test]
+    fn role_choice_reads_back_current_option_before_manual_pick() {
+        let source = include_str!("customer.rs");
+        let start = source.find("fn RoleChoiceView").expect("role choice view");
+        let view = &source[start..source[start..].find("pub fn CustomerStandalone").expect("mount") + start];
+        let readback_at = view.find("current_option(list, &company_key)").expect("readback");
+        let manual_at = view
+            .find("select_and_store_validated(&*confirm_port, &confirm_company, &picked)")
+            .expect("manual confirm");
+        assert!(readback_at < manual_at);
+        assert!(view.contains("landing_path(&company_key, &next, &option.href)"));
+        assert!(view.contains("launch_path(&company_key, &next)"));
+        assert!(view.contains("held_pick.is_none() && sent.read().is_none()"));
+        assert_eq!(view.matches("go(&path);").count(), 2);
     }
 
     #[test]
@@ -3426,8 +4252,27 @@ mod screen_tests {
         let end = rest.find("#[cfg(test)]").expect("tests");
         let mount = &rest[..end];
         let gate_at = mount
-            .find("Gate::SignInRequired) {")
+            .find("&& matches!(&decided_value, Gate::SignInRequired)")
             .expect("gate return");
+        assert_eq!(
+            mount
+                .matches("&& matches!(&decided_value, Gate::SignInRequired)")
+                .count(),
+            1
+        );
+        let gate_guard = &mount[gate_at.saturating_sub(120)..gate_at];
+        assert!(
+            gate_guard.contains("(nav_entry || portal_entry || notes_entry || duplicate_entry)")
+        );
+        let gate_return_at = mount[gate_at..].find("return rsx!").expect("gate body") + gate_at;
+        let gate_text_at = mount[gate_at..]
+            .find("\"Sign in required\"")
+            .expect("gate text")
+            + gate_at;
+        let port_at = mount.find("HttpCustomerPort::new").expect("port build");
+        assert!(
+            gate_at < gate_return_at && gate_return_at < gate_text_at && gate_text_at < port_at
+        );
         for hook in [
             "let mut port_memo = use_signal",
             "let mut screen = use_signal",

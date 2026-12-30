@@ -3586,18 +3586,13 @@ pub struct UploadFile {
 }
 
 pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<String> {
-    const MEDIA: [&str; 11] = [
-        "application/pdf",
+    const MEDIA: [&str; 6] = [
         "image/jpeg",
         "image/png",
-        "image/gif",
         "image/webp",
-        "text/plain",
-        "application/zip",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        "application/msword",
+        "image/heic",
+        "image/heif",
+        "application/pdf",
     ];
     if let Some(content_type) = content_type {
         let lowered = content_type.trim().to_lowercase();
@@ -3612,22 +3607,12 @@ pub fn upload_media_type(name: &str, content_type: Option<&str>) -> Option<Strin
         "image/jpeg"
     } else if lowered.ends_with(".png") {
         "image/png"
-    } else if lowered.ends_with(".gif") {
-        "image/gif"
     } else if lowered.ends_with(".webp") {
         "image/webp"
-    } else if lowered.ends_with(".txt") {
-        "text/plain"
-    } else if lowered.ends_with(".zip") {
-        "application/zip"
-    } else if lowered.ends_with(".docx") {
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    } else if lowered.ends_with(".xlsx") {
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    } else if lowered.ends_with(".pptx") {
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    } else if lowered.ends_with(".doc") {
-        "application/msword"
+    } else if lowered.ends_with(".heic") {
+        "image/heic"
+    } else if lowered.ends_with(".heif") {
+        "image/heif"
     } else {
         return None;
     };
@@ -3658,7 +3643,7 @@ pub fn reserve_file_draft(
         return Err("Reload the attachment sets and try again.".to_owned());
     }
     if !upload_file_ok(file) {
-        return Err("Select a PDF, image, or document between 1 byte and 10 MB.".to_owned());
+        return Err("Select a PDF or image between 1 byte and 10 MB.".to_owned());
     }
     let trimmed_caption = js_trim(caption);
     if trimmed_caption.encode_utf16().count() > 1000 {
@@ -11749,7 +11734,7 @@ fn AttachmentStage(
                             }
                         }
                         _ => {
-                            Err("Select a PDF, image, or document between 1 byte and 10 MB."
+                            Err("Select a PDF or image between 1 byte and 10 MB."
                                 .to_owned())
                         }
                     }
@@ -11927,12 +11912,12 @@ fn AttachmentStage(
                 p { class: "proj-muted", role: "status", "Reserved upload {done.upload_id} for link {done.link_id}." }
             }
             div { class: "proj-form",
-                label { class: "proj-label", r#for: "proj-attach-file", "Photo or document (up to 10 MB)" }
+                label { class: "proj-label", r#for: "proj-attach-file", "Photo or PDF (up to 10 MB)" }
                 input {
                     id: "proj-attach-file",
                     class: "proj-input",
                     r#type: "file",
-                    accept: ".pdf,.jpg,.jpeg,.png,.gif,.webp,.txt,.doc,.docx,.xlsx,.pptx,.zip",
+                    accept: ".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif",
                     disabled: fields_blocked,
                     onchange: move |event| {
                         if let Some(data) = event.files().into_iter().next() {
@@ -13954,14 +13939,14 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
     });
     let reload_stamp = bound.read().scope_stamp();
     let reread_port = port.clone();
-    let reload_project_members = Callback::new(move |_: Option<SaveReceipt>| {
+    let reload_project_members = Callback::new(move |saved: Option<SaveReceipt>| {
         if bound.read().scope_stamp() != reread_port.scope_stamp() {
             bound.set(reread_port.clone());
             picked.set(None);
             picked_milestone.set(None);
             picked_member.set(None);
         }
-        if detail_reload_bind_ok(&reload_stamp, &bound.read().scope_stamp()) {
+        if saved.is_some() && detail_reload_bind_ok(&reload_stamp, &bound.read().scope_stamp()) {
             if let Some(next) = members_tab_after_saved_reload(picked.read().is_some()) {
                 tab.set(next.to_owned());
             }

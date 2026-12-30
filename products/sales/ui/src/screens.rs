@@ -11971,6 +11971,28 @@ pub fn mc_landing_campaigns<'a>(view: &'a RepView) -> Option<Vec<&'a RepOption>>
     Some(view.campaigns.iter().collect())
 }
 
+pub fn mc_intake_count(view: &RepView, campaign_id: &str) -> Option<(i64, String, String)> {
+    if !view.access.marketing
+        || view.campaign_id.as_deref() != Some(campaign_id)
+        || !valid_date(&view.from)
+        || !valid_date(&view.to)
+        || view.from > view.to
+    {
+        return None;
+    }
+    let mut found: Option<i64> = None;
+    for metric in view.metrics.iter().filter(|held| held.id == "received") {
+        let RepValue::Int(count) = metric.value else {
+            return None;
+        };
+        if count < 0 || found.is_some() {
+            return None;
+        }
+        found = Some(count);
+    }
+    found.map(|count| (count, view.from.clone(), view.to.clone()))
+}
+
 pub fn mc_campaign_href(holding_slug: &str, campaign_id: &str) -> Option<String> {
     if holding_slug.is_empty()
         || holding_slug.trim() != holding_slug
@@ -11989,6 +12011,23 @@ pub fn mc_campaign_href(holding_slug: &str, campaign_id: &str) -> Option<String>
     ))
 }
 
+pub fn mc_open_campaign_id(campaign_id: &str, has_handler: bool) -> Option<String> {
+    (has_handler && mkc_record_ok(campaign_id, "overview")).then(|| campaign_id.to_owned())
+}
+
+fn mc_campaign_open_button(campaign_id: String, on_open_campaign: Callback<String>) -> Element {
+    let open_id = campaign_id.clone();
+    rsx! {
+        button {
+            class: "sal-btn sal-btn-ghost",
+            type: "button",
+            aria_label: "Open campaign sources for {campaign_id}",
+            onclick: move |_| on_open_campaign.call(open_id.clone()),
+            "Campaign sources"
+        }
+    }
+}
+
 fn mc_denied_landing_card() -> Element {
     rsx! {
         section { class: "sal-card", aria_label: "Marketing unavailable",
@@ -11999,20 +12038,32 @@ fn mc_denied_landing_card() -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn SalesMarketing(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+pub fn SalesMarketing(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    on_open_campaign: Option<Callback<String>>,
+) -> Element {
     let scope = format!("{}\u{1f}marketing", scope_key(&holding_slug, &port));
     rsx! {
-        SalesMarketingBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug }
+        SalesMarketingBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug, on_open_campaign: on_open_campaign }
     }
 }
 
 #[component]
-fn SalesMarketingBodyView(port: SalPort, holding_slug: String) -> Element {
-    sales_marketing_body(port.0, holding_slug)
+fn SalesMarketingBodyView(
+    port: SalPort,
+    holding_slug: String,
+    on_open_campaign: Option<Callback<String>>,
+) -> Element {
+    sales_marketing_body(port.0, holding_slug, on_open_campaign)
 }
 
 #[allow(non_snake_case)]
-fn sales_marketing_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+fn sales_marketing_body(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    on_open_campaign: Option<Callback<String>>,
+) -> Element {
     let first = port.clone();
     let report = use_resource(move || {
         let p = first.clone();
@@ -12025,7 +12076,22 @@ fn sales_marketing_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Eleme
                 campaign_id: None,
                 owner_id: None,
             };
-            p.sales_report(&landing_filters).await
+            let landing_view = p.sales_report(&landing_filters).await?;
+            let mut intakes: Vec<Option<RepView>> = Vec::new();
+            if landing_view.access.marketing {
+                for campaign in landing_view.campaigns.iter() {
+                    let filters = RepFilters {
+                        from: None,
+                        to: None,
+                        branch_id: None,
+                        property_id: None,
+                        campaign_id: Some(campaign.id.clone()),
+                        owner_id: None,
+                    };
+                    intakes.push(p.sales_report(&filters).await.ok());
+                }
+            }
+            Ok((landing_view, intakes))
         }
     });
     let retry_view = Callback::new(move |_: ()| {
@@ -12033,32 +12099,55 @@ fn sales_marketing_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Eleme
         r.restart();
     });
     let got = report.read();
-    let (ready_view, waiting, view_error) = match view((*got).as_ref()) {
+    let (ready_pair, waiting, view_error) = match view((*got).as_ref()) {
         View::Ready(held) => (Some(held.clone()), false, None),
         View::Fail(error) => (None, false, Some(error.clone())),
         View::Wait => (None, true, None),
     };
-    let landing = ready_view.as_ref().and_then(mc_landing_campaigns);
+    let ready_view = ready_pair.as_ref().map(|held| &held.0);
+    let landing = ready_view.and_then(mc_landing_campaigns);
     let denied = ready_view.is_some() && landing.is_none();
-    let rows: Vec<(String, String, Option<String>)> = landing
+    let period = ready_view.and_then(|held| {
+        if valid_date(&held.from) && valid_date(&held.to) && held.from <= held.to {
+            Some((held.from.clone(), held.to.clone()))
+        } else {
+            None
+        }
+    });
+    let rows: Vec<(String, String, Option<String>, Option<i64>, Option<String>)> = landing
         .as_ref()
         .map(|held| {
             held.iter()
-                .map(|campaign| {
+                .enumerate()
+                .map(|(index, campaign)| {
                     let title = if campaign.name.trim().is_empty() {
                         campaign.id.clone()
                     } else {
                         campaign.name.clone()
                     };
+                    let count = ready_pair
+                        .as_ref()
+                        .and_then(|pair| pair.1.get(index))
+                        .and_then(|intake| intake.as_ref())
+                        .and_then(|intake| mc_intake_count(intake, &campaign.id))
+                        .filter(|(_, from, to)| {
+                            period
+                                .as_ref()
+                                .is_some_and(|held| held.0 == *from && held.1 == *to)
+                        })
+                        .map(|(count, _, _)| count);
                     (
                         campaign.id.clone(),
                         title,
                         mc_campaign_href(&holding_slug, &campaign.id),
+                        count,
+                        mc_open_campaign_id(&campaign.id, on_open_campaign.is_some()),
                     )
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let intake_shown = rows.iter().any(|held| held.3.is_some());
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -12076,7 +12165,7 @@ fn sales_marketing_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Eleme
                 }
                 if let Some(campaigns) = &landing {
                     if campaigns.is_empty() {
-                        p { class: "sal-muted", "No campaigns in this scope." }
+                        p { class: "sal-muted", "No campaigns in this scope yet. When a campaign appears here, select it to view its sources." }
                     }
                     div { class: "sal-rows",
                         for row in rows.iter() {
@@ -12087,8 +12176,33 @@ fn sales_marketing_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Eleme
                                     span { class: "sal-row-title", "{row.1}" }
                                     span { class: "sal-row-sub", "{row.0}" }
                                 }
-                                if let Some(href) = row.2.as_ref() {
+                                if let Some(open_id) = row.4.as_ref() {
+                                    if let Some(handler) = on_open_campaign.clone() {
+                                        { mc_campaign_open_button(open_id.clone(), handler) }
+                                    }
+                                } else if let Some(href) = row.2.as_ref() {
                                     a { class: "sal-btn sal-btn-ghost", href: "{href}", "Campaign sources" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if intake_shown {
+                    if let Some(period) = &period {
+                        h3 { class: "sal-h3", "Lead intake by campaign" }
+                        p { class: "sal-hint", "Distinct leads created {period.0} to {period.1} with a recorded campaign touch, in this work scope." }
+                    }
+                    div { class: "sal-rows",
+                        for row in rows.iter() {
+                            if let Some(count) = row.3 {
+                                div {
+                                    key: "intake-{row.0}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{row.1}" }
+                                        span { class: "sal-row-sub", "{row.0}" }
+                                    }
+                                    span { class: "sal-row-amount", "{count} received" }
                                 }
                             }
                         }
@@ -23745,6 +23859,7 @@ fn EcommerceCartRecordBodyView(port: SalPort, holding_slug: String, id: String) 
 
 #[allow(non_snake_case)]
 fn ec_cart_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: String) -> Element {
+    let checkout_port = SalPort(port.clone());
     let held_id = id.clone();
     let viewrun = use_resource(move || {
         let p = port.clone();
@@ -23767,8 +23882,6 @@ fn ec_cart_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: Strin
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let record_row = ready_cart.as_ref().map(ec_cart_row);
-    let line_rows = ready_cart.as_ref().map(ec_cart_line_rows).unwrap_or_default();
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -23784,28 +23897,149 @@ fn ec_cart_record_body(port: Arc<dyn SalesPort>, holding_slug: String, id: Strin
                 if missing {
                     { not_found("Ecommerce cart") }
                 }
-                if let Some(row) = &record_row {
-                    div { class: "sal-line",
+                if let Some(cart) = ready_cart {
+                    CartSummary {
+                        key: "{cart.company_id}/{cart.id}/{cart.version}",
+                        port: checkout_port,
+                        cart: cart,
+                        on_refresh: retry_view,
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn CartSummary(port: SalPort, cart: EcCart, on_refresh: Callback<()>) -> Element {
+    let mut submitted = use_signal(|| None::<(EcCart, String)>);
+    let confirmed = submitted.read();
+    let current = confirmed.as_ref().map(|(saved, _)| saved).unwrap_or(&cart);
+    let row = ec_cart_row(current);
+    let lines = ec_cart_line_rows(current);
+    rsx! {
+        div { class: "sal-line",
+            span {
+                span { class: "sal-row-title", "{row.title}" }
+                span { class: "sal-row-sub", "{row.sub}" }
+            }
+            span { class: "sal-row-amount", "{row.amount}" }
+        }
+        if !lines.is_empty() {
+            div { class: "sal-rows",
+                for line in lines {
+                    div { key: "{line.id}", class: "sal-line",
                         span {
-                            span { class: "sal-row-title", "{row.title}" }
-                            span { class: "sal-row-sub", "{row.sub}" }
+                            span { class: "sal-row-title", "{line.title}" }
+                            span { class: "sal-row-sub", "{line.sub}" }
                         }
-                        span { class: "sal-row-amount", "{row.amount}" }
+                        span { class: "sal-row-amount", "{line.amount}" }
                     }
                 }
-                if !line_rows.is_empty() {
-                    div { class: "sal-rows",
-                        for row in line_rows {
-                            div { key: "{row.id}", class: "sal-line",
-                                span {
-                                    span { class: "sal-row-title", "{row.title}" }
-                                    span { class: "sal-row-sub", "{row.sub}" }
-                                }
-                                span { class: "sal-row-amount", "{row.amount}" }
+            }
+        }
+        if let Some((_, number)) = confirmed.as_ref() {
+            p { role: "status", "Sales order {number} submitted." }
+        } else if cart.status == "checked_out" {
+            CheckedOutCartOrder { port: port.clone(), cart: cart.clone() }
+        } else if cart.status == "open" && !cart.lines.is_empty() {
+            CartCheckout {
+                port: port,
+                cart: cart,
+                on_done: move |result| submitted.set(Some(result)),
+                on_refresh: on_refresh,
+            }
+        }
+    }
+}
+
+#[component]
+fn CheckedOutCartOrder(port: SalPort, cart: EcCart) -> Element {
+    let order = use_resource(move || {
+        let client = port.0.clone();
+        let selected = cart.clone();
+        async move { client.checked_out_cart_order(&selected).await }
+    });
+    let refresh = Callback::new(move |_: ()| {
+        let mut read = order;
+        read.restart();
+    });
+    let result = order.read();
+    match &*result {
+        Some(Ok(checkout)) => rsx! {
+            p { role: "status", "Sales order {checkout.number} · {checkout.order_state}" }
+        },
+        Some(Err(reason)) => fail_block(reason, refresh),
+        None => rsx! { p { class: "sal-muted", "Checking sales order…" } },
+    }
+}
+
+#[component]
+fn CartCheckout(
+    port: SalPort,
+    cart: EcCart,
+    on_done: Callback<(EcCart, String)>,
+    on_refresh: Callback<()>,
+) -> Element {
+    let mut order_date = use_signal(String::new);
+    let mut due_date = use_signal(String::new);
+    let mut pending = use_signal(|| false);
+    let mut error = use_signal(|| None::<SalesError>);
+    let busy = pending();
+    let locked = busy || matches!(error(), Some(reason) if !matches!(reason, SalesError::Invalid(_)));
+    let valid = valid_date(&order_date()) && valid_date(&due_date()) && due_date() >= order_date();
+    rsx! {
+        section { aria_label: "Checkout",
+            h3 { "Checkout" }
+            div { style: "display:flex;flex-wrap:wrap;gap:12px;align-items:end",
+                label { "Order date"
+                    input {
+                        class: "sal-input", r#type: "date", disabled: locked, value: order_date(),
+                        oninput: move |event| {
+                            order_date.set(event.value());
+                            error.set(None);
+                        },
+                    }
+                }
+                label { "Due date"
+                    input {
+                        class: "sal-input", r#type: "date", disabled: locked, value: due_date(),
+                        min: order_date(),
+                        oninput: move |event| {
+                            due_date.set(event.value());
+                            error.set(None);
+                        },
+                    }
+                }
+                button {
+                    class: "sal-btn", disabled: locked || !valid,
+                    onclick: move |_| {
+                        if pending() || locked || !valid {
+                            return;
+                        }
+                        pending.set(true);
+                        error.set(None);
+                        let client = port.0.clone();
+                        let selected = cart.clone();
+                        let order = order_date();
+                        let due = due_date();
+                        spawn(async move {
+                            let result = client.submit_ecommerce_cart(&selected, &order, &due).await;
+                            pending.set(false);
+                            match result {
+                                Ok((saved, checkout)) => on_done.call((saved, checkout.number)),
+                                Err(reason) => error.set(Some(reason)),
                             }
-                        }
-                    }
+                        });
+                    },
+                    if busy { "Submitting…" } else { "Submit sales order" }
                 }
+            }
+            if !due_date().is_empty() && !order_date().is_empty() && !valid {
+                p { role: "alert", "Enter valid dates with the due date on or after the order date." }
+            }
+            if let Some(reason) = error() {
+                { fail_block(&reason, on_refresh) }
             }
         }
     }
@@ -23883,8 +24117,6 @@ fn ecommerce_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
         _ => None,
     };
     let waiting = picked_now.is_some() && ready_cart.is_none() && !missing && view_error.is_none();
-    let record_row = ready_cart.as_ref().map(ec_cart_row);
-    let line_rows = ready_cart.as_ref().map(ec_cart_line_rows).unwrap_or_default();
     let opened_now = opened.read().clone();
     let pick_message = pick_error.read().clone();
     let cart_text_now = cart_text.read().clone();
@@ -23950,26 +24182,12 @@ fn ecommerce_list_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Elemen
                 if missing {
                     { not_found("Ecommerce cart") }
                 }
-                if let Some(row) = &record_row {
-                    div { class: "sal-line",
-                        span {
-                            span { class: "sal-row-title", "{row.title}" }
-                            span { class: "sal-row-sub", "{row.sub}" }
-                        }
-                        span { class: "sal-row-amount", "{row.amount}" }
-                    }
-                }
-                if !line_rows.is_empty() {
-                    div { class: "sal-rows",
-                        for row in line_rows {
-                            div { key: "{row.id}", class: "sal-line",
-                                span {
-                                    span { class: "sal-row-title", "{row.title}" }
-                                    span { class: "sal-row-sub", "{row.sub}" }
-                                }
-                                span { class: "sal-row-amount", "{row.amount}" }
-                            }
-                        }
+                if let Some(cart) = ready_cart {
+                    CartSummary {
+                        key: "{cart.company_id}/{cart.id}/{cart.version}",
+                        port: SalPort(port),
+                        cart: cart,
+                        on_refresh: retry_detail,
                     }
                 }
             }
@@ -30164,10 +30382,80 @@ mod mc_landing_tests {
             assert_eq!(mc_campaign_href(slug, id), None, "{slug:?} {id:?}");
         }
         assert_eq!(mc_campaign_href("acme", &"c".repeat(201)), None);
+        assert_eq!(
+            mc_open_campaign_id("camp-1", true).as_deref(),
+            Some("camp-1")
+        );
+        assert_eq!(mc_open_campaign_id("camp-1", false), None);
+        assert_eq!(mc_open_campaign_id("a/b", true), None);
+        assert_eq!(mc_open_campaign_id("a b", true), None);
+        assert_eq!(mc_open_campaign_id("", true), None);
+        assert_eq!(mc_open_campaign_id(&"c".repeat(201), true), None);
         let source = include_str!("screens.rs");
-        assert!(source.contains("pub fn SalesMarketing(port: Arc<dyn SalesPort>, holding_slug: String)"));
+        assert!(source.contains("pub fn SalesMarketing("));
+        assert!(source.contains("on_open_campaign: Option<Callback<String>>"));
+        assert!(source.contains("mc_open_campaign_id(&campaign.id, on_open_campaign.is_some())"));
+        assert!(source.contains("mc_campaign_open_button(open_id.clone(), handler)"));
+        assert!(source.contains("type: \"button\""));
+        assert!(source.contains("on_open_campaign.call(open_id.clone())"));
+        assert!(source.contains("select it to view its sources"));
         assert!(source.contains("p.sales_report(&landing_filters).await"));
         assert!(source.contains("mc_landing_campaigns"));
         assert!(source.contains("mc_campaign_href(&holding_slug, &campaign.id)"));
+        assert!(source.contains("Lead intake by campaign"));
+        assert!(source.contains("mc_intake_count(intake, &campaign.id)"));
+    }
+
+    fn received(value: RepValue) -> RepMetric {
+        RepMetric {
+            id: "received".to_owned(),
+            label: "Leads received".to_owned(),
+            value,
+            unit: "count".to_owned(),
+            formula: "Distinct leads created in the selected dates".to_owned(),
+            source: "crm_leads".to_owned(),
+            drilldown: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn mc_intake_count_proves_campaign_period_and_value() {
+        let mut proven = rep_view(true);
+        proven.metrics = vec![received(RepValue::Int(7))];
+        assert_eq!(
+            mc_intake_count(&proven, "camp-1"),
+            Some((7, "2026-01-01".to_owned(), "2026-01-31".to_owned()))
+        );
+        assert_eq!(mc_intake_count(&proven, "camp-other"), None);
+        let mut denied = rep_view(false);
+        denied.metrics = vec![received(RepValue::Int(7))];
+        assert_eq!(mc_intake_count(&denied, "camp-1"), None);
+        let mut unfiltered = rep_view(true);
+        unfiltered.campaign_id = None;
+        unfiltered.metrics = vec![received(RepValue::Int(7))];
+        assert_eq!(mc_intake_count(&unfiltered, "camp-1"), None);
+        for value in [RepValue::None, RepValue::Float(7.0), RepValue::Int(-1)] {
+            let mut held = rep_view(true);
+            held.metrics = vec![received(value)];
+            assert_eq!(mc_intake_count(&held, "camp-1"), None);
+        }
+        let mut duplicate = rep_view(true);
+        duplicate.metrics = vec![received(RepValue::Int(7)), received(RepValue::Int(7))];
+        assert_eq!(mc_intake_count(&duplicate, "camp-1"), None);
+        let mut bad_period = rep_view(true);
+        bad_period.to = "2025-12-31".to_owned();
+        bad_period.metrics = vec![received(RepValue::Int(7))];
+        assert_eq!(mc_intake_count(&bad_period, "camp-1"), None);
+        let mut bad_date = rep_view(true);
+        bad_date.from = "2026-13-01".to_owned();
+        bad_date.metrics = vec![received(RepValue::Int(7))];
+        assert_eq!(mc_intake_count(&bad_date, "camp-1"), None);
+        let mut missing = rep_view(true);
+        assert_eq!(mc_intake_count(&missing, "camp-1"), None);
+        missing.metrics = vec![RepMetric {
+            id: "qualified".to_owned(),
+            ..received(RepValue::Int(3))
+        }];
+        assert_eq!(mc_intake_count(&missing, "camp-1"), None);
     }
 }

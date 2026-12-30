@@ -1928,3 +1928,50 @@ body {
     box-shadow: var(--fx-shadow-sm);
   }
 }
+.fx-btn,
+.fx-row,
+.fx-tile,
+.fx-choice label {
+  touch-action: manipulation;
+}
+.fx-row,
+.fx-tile,
+.fx-root .workspace-nav-item a {
+  scroll-margin-top: 12px;
+}
+@media (max-width: 640px) {
+  .fx-top { gap: 10px; }
+  .fx-user { flex: 1 1 100%; }
+  .fx-top .fx-btn { flex: 1 1 100%; }
+  .fx-actions .fx-btn { flex: 1 1 100%; }
+  .fx-choice { padding: 6px 12px 12px; }
+  .fx-choice label {
+    align-items: flex-start;
+    padding: 4px 0;
+  }
+  .fx-choice input[type="radio"] {
+    width: 24px;
+    height: 24px;
+    margin-top: 2px;
+  }
+  .fx-choice .fx-btn { align-self: stretch; }
+  .fx-drawer-head,
+  .fx-drawer-body,
+  .fx-drawer-foot {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
+@media (pointer: coarse) {
+  .fx-btn,
+  .fx-input,
+  .fx-row,
+  .fx-tile,
+  .fx-close,
+  .fx-choice label,
+  .fx-root .workspace-nav-item a,
+  .fx-root .workspace-nav-item .fx-btn {
+    min-height: 48px;
+  }
+  .fx-close { min-width: 48px; }
+}

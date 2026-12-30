@@ -15,7 +15,12 @@ mod workspace_grid;
 mod workspace_navigation;
 mod workspace_renderer;
 mod workspace_host;
-pub use workspace_host::{SupplementaryHostError, SupplementaryPageHost, SupplementaryPageHostView};
+pub use workspace_host::{
+    HttpWorkspaceQueryPort, QUERY_READ_PERMISSION, QueryAgg, QueryAggKind, QueryCell,
+    QueryFilter, QueryOp, QueryRow, QuerySort, QueryTarget, QueryVal, SupplementaryHostError,
+    SupplementaryPageHost, SupplementaryPageHostView, WorkspaceQueryAnswer, WorkspaceQueryPort,
+    WorkspaceQueryPortHandle, WorkspaceQueryRequest,
+};
 
 pub use account_recovery::{
     AccountRecoveryPort, DEFAULT_FORGOT_HREF, DEFAULT_RESET_RETURN, DEFAULT_SIGN_IN_HREF,
@@ -25,8 +30,8 @@ pub use account_recovery::{
 };
 pub use aurora::{EmptyState, LoadingState, RetryState};
 pub use foundation::{
-    CompanySelector, FoundationScreen, Live, account_transport, company_selector, live_transport,
-    provide_company_selector, standalone_finance_port,
+    CompanySelector, FoundationScreen, Live, SessionHandle, account_transport, company_selector,
+    live_transport, provide_company_selector, provide_live_session, standalone_finance_port,
 };
 pub use front_access::{
     AccessError, FrontAccessPort, FrontLayout, FrontMode, FrontPort, FrontScope, HttpFrontAccess,
@@ -58,7 +63,7 @@ pub use workspace_renderer::{
     ApprovedHostError, ApprovedWidget, ApprovedWidgetEvent, ApprovedWidgetHost, ApprovedWidgetHostView,
     ApprovedWidgetView, approved_grid_widget, page_widgets_with_approved,
     FieldValueView, ProjectedParseError, WorkspaceDocumentView, WorkspaceNode, WorkspaceNodeView,
-    WorkspacePageRenderer, WorkspacePageView, WorkspaceRenderer, node_widget, page_widgets,
+    WorkspacePageRenderer, WorkspacePageView, WorkspaceDraftPreview, WorkspaceRenderer, node_widget, page_widgets,
     parse_projected_document, safe_href, status_text,
 };
 pub mod graph_debugger;

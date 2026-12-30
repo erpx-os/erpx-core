@@ -192,12 +192,12 @@ fn citation_link(id: String, raw: &str) -> Entry {
     }
 }
 
-fn new_request(raw: &str) -> Result<bool, ()> {
+fn new_kind(raw: &str) -> Result<Option<&'static str>, ()> {
     let bare = raw.split('#').next().unwrap_or_default();
     let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
-        return Ok(false);
+        return Ok(None);
     };
-    let mut found = false;
+    let mut found: Option<&'static str> = None;
     for pair in query.split('&') {
         if pair.is_empty() {
             continue;
@@ -207,28 +207,37 @@ fn new_request(raw: &str) -> Result<bool, ()> {
         if name != "new" {
             continue;
         }
-        if found {
+        if found.is_some() {
             return Err(());
         }
         let value = pct_part(value).ok_or(())?;
-        if value != "request" {
-            return Err(());
-        }
-        found = true;
+        found = Some(match value.as_str() {
+            "request" => "request",
+            "contract" => "contract",
+            _ => return Err(()),
+        });
     }
     Ok(found)
 }
 
 fn kind_list_entry(kind: &'static str, raw: &str) -> Entry {
-    match new_request(raw) {
-        Ok(false) => Entry::KindList(kind),
-        Ok(true) if kind == "request" => Entry::Screen(Screen::Create),
+    match new_kind(raw) {
+        Ok(None) => Entry::KindList(kind),
+        Ok(Some(create)) if create == kind => Entry::CreateKind(kind),
+        _ => Entry::Unavailable,
+    }
+}
+
+fn contracts_entry(raw: &str) -> Entry {
+    match new_kind(raw) {
+        Ok(None) => Entry::Screen(Screen::Contracts),
+        Ok(Some("contract")) => Entry::CreateKind("contract"),
         _ => Entry::Unavailable,
     }
 }
 
 fn record_query_entry(kind: &'static str, id: String, raw: &str) -> Entry {
-    if !matches!(new_request(raw), Ok(false)) {
+    if !matches!(new_kind(raw), Ok(None)) {
         return Entry::Unavailable;
     }
     let section = match section_query_raw(raw) {
@@ -245,7 +254,7 @@ fn record_query_entry(kind: &'static str, id: String, raw: &str) -> Entry {
 }
 
 fn section_path_entry(kind: &'static str, id: String, section: String, raw: &str) -> Entry {
-    if !matches!(new_request(raw), Ok(false)) {
+    if !matches!(new_kind(raw), Ok(None)) {
         return Entry::Unavailable;
     }
     if section.is_empty() {
@@ -388,6 +397,7 @@ enum Entry {
     Link(Link),
     Screen(Screen),
     KindList(&'static str),
+    CreateKind(&'static str),
     Unavailable,
 }
 
@@ -438,6 +448,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             return kind_list_entry(kind, &raw);
         }
         return match tail.as_str() {
+            "contracts" => contracts_entry(&raw),
             "deadlines" => Entry::Screen(Screen::Deadlines),
             "mine" => Entry::Screen(Screen::Mine),
             "citations" => Entry::Screen(Screen::Citations),
@@ -544,6 +555,7 @@ fn canonical_entry(path: &str, slug: &str, raw: &str) -> Entry {
             return kind_list_entry(kind, raw);
         }
         return match tail.as_str() {
+            "contracts" => contracts_entry(raw),
             "deadlines" => Entry::Screen(Screen::Deadlines),
             "mine" => Entry::Screen(Screen::Mine),
             "citations" => Entry::Screen(Screen::Citations),
@@ -606,7 +618,7 @@ pub(crate) fn entry_path(raw: &str) -> bool {
     }
     matches!(
         entry_for(slug, Some(raw.to_owned())),
-        Entry::Link(Link::Section(_, _, "documents" | "activity"))
+        Entry::Link(Link::Section(_, _, "documents" | "activity" | "holds"))
     )
 }
 
@@ -761,7 +773,7 @@ fn pct_part(value: &str) -> Option<String> {
 }
 
 fn query_entry(raw: &str) -> Entry {
-    let create = match new_request(raw) {
+    let create = match new_kind(raw) {
         Ok(create) => create,
         Err(()) => return Entry::Unavailable,
     };
@@ -795,13 +807,13 @@ fn query_entry(raw: &str) -> Entry {
             _ => {}
         }
     }
-    if create {
+    if let Some(create) = create {
         let exact = record.is_none()
             && kind
                 .as_ref()
-                .is_some_and(|value| value.as_deref() == Some("request"));
+                .is_some_and(|value| value.as_deref() == Some(create));
         return if exact {
-            Entry::Screen(Screen::Create)
+            Entry::CreateKind(create)
         } else {
             Entry::Unavailable
         };
@@ -853,6 +865,13 @@ fn follow(prev: &Entry, next: &Entry) -> Option<FollowNav> {
         Entry::Screen(Screen::Create) => Some(FollowNav {
             screen: Screen::Create,
             kind: Some("request"),
+            record: None,
+            citation: None,
+            section: None,
+        }),
+        Entry::CreateKind(kind) => Some(FollowNav {
+            screen: Screen::Create,
+            kind: Some(*kind),
             record: None,
             citation: None,
             section: None,
@@ -1408,18 +1427,19 @@ pub fn LegalStandalone() -> Element {
         Entry::Link(Link::Section(kind, _, _)) => *kind,
         Entry::Link(Link::BadSection(kind, _, _)) => *kind,
         Entry::KindList(kind) => *kind,
+        Entry::CreateKind(kind) => *kind,
         Entry::Nav | Entry::Screen(_) | Entry::Unavailable => "request",
     };
     let linked_citation = match &entry {
         Entry::Link(Link::Citation(id, as_of)) => Some((id.clone(), as_of.clone())),
-        Entry::Nav | Entry::Link(_) | Entry::Screen(_) | Entry::KindList(_) | Entry::Unavailable => {
+        Entry::Nav | Entry::Link(_) | Entry::Screen(_) | Entry::KindList(_) | Entry::CreateKind(_) | Entry::Unavailable => {
             None
         }
     };
     let linked_section = match &entry {
         Entry::Link(Link::Section(_, _, section)) => Some((*section).to_owned()),
         Entry::Link(Link::BadSection(_, _, section)) => Some(section.clone()),
-        Entry::Nav | Entry::Link(_) | Entry::Screen(_) | Entry::KindList(_) | Entry::Unavailable => {
+        Entry::Nav | Entry::Link(_) | Entry::Screen(_) | Entry::KindList(_) | Entry::CreateKind(_) | Entry::Unavailable => {
             None
         }
     };
@@ -1439,6 +1459,7 @@ pub fn LegalStandalone() -> Element {
         | Entry::Nav
         | Entry::Screen(_)
         | Entry::KindList(_)
+        | Entry::CreateKind(_)
         | Entry::Unavailable => None,
     };
     let linked_screen = match &entry {
@@ -1446,6 +1467,7 @@ pub fn LegalStandalone() -> Element {
         Entry::Link(_) => Screen::Record,
         Entry::Screen(tab) => *tab,
         Entry::KindList(_) => Screen::Kinds,
+        Entry::CreateKind(_) => Screen::Create,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let mut screen = use_signal(|| linked_screen);
@@ -3181,7 +3203,7 @@ mod tests {
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
-                Entry::Screen(Screen::Create),
+                Entry::CreateKind("request"),
                 "{raw}"
             );
         }
@@ -3190,7 +3212,7 @@ mod tests {
             Entry::KindList("request")
         );
         assert_eq!(
-            follow(&Entry::Nav, &Entry::Screen(Screen::Create)),
+            follow(&Entry::Nav, &Entry::CreateKind("request")),
             Some(FollowNav {
                 screen: Screen::Create,
                 kind: Some("request"),
@@ -3218,6 +3240,136 @@ mod tests {
             "/holdings/acme/services/legal/request/r1?new=request",
             "/holdings/acme/services/legal/request/r1/holds?new=request",
             "/holdings/other/services/legal/request?new=request",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn new_contract_link_opens_create_only_for_the_exact_contract_pair() {
+        for raw in [
+            "/legal/acme?kind=contract&new=contract",
+            "/legal/acme?new=contract&kind=contract",
+            "/legal/acme/contract?new=contract",
+            "/legal/acme/contract?new=con%74ract",
+            "/legal/acme/contract?new=contract#top",
+            "/legal/acme/contracts?new=contract",
+            "/holdings/acme/services/legal?kind=contract&new=contract",
+            "/holdings/acme/services/legal/contract?new=contract",
+            "/holdings/acme/services/legal/contracts?new=contract",
+            "/holdings/acme/@record/services/legal/contracts?new=contract",
+            "/holdings/acme/@record/services/legal?kind=contract&new=contract",
+            "/holdings/acme/branches/main/departments/ops/services/legal/contract?new=contract",
+            "/holdings/acme/branches/main/departments/ops/services/legal/contracts?new=contract",
+            "/holdings/acme/services/legal/contracts?new=contract#top",
+            "/legal/acme/contracts?new=con%74ract",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal%2Fcontracts%3Fnew%3Dcontract",
+            "/launch?product=legal&companyId=co-acme&next=%2Fholdings%2Facme%2Fservices%2Flegal%3Fkind%3Dcontract%26new%3Dcontract",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::CreateKind("contract"),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some("/legal/acme/contracts".to_owned())),
+            Entry::Screen(Screen::Contracts)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/services/legal/contracts".to_owned())
+            ),
+            Entry::Screen(Screen::Contracts)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/legal/acme/contract#?new=contract".to_owned())
+            ),
+            Entry::KindList("contract")
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &Entry::CreateKind("contract")),
+            Some(FollowNav {
+                screen: Screen::Create,
+                kind: Some("contract"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            follow(
+                &Entry::Screen(Screen::Contracts),
+                &Entry::CreateKind("contract")
+            ),
+            Some(FollowNav {
+                screen: Screen::Create,
+                kind: Some("contract"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            follow(
+                &Entry::CreateKind("contract"),
+                &Entry::Link(Link::Contract("c1".to_owned()))
+            ),
+            Some(FollowNav {
+                screen: Screen::Record,
+                kind: Some("contract"),
+                record: Some("c1".to_owned()),
+                citation: None,
+                section: None,
+            })
+        );
+        assert_eq!(
+            drawer_screen(
+                Screen::Contracts,
+                "request",
+                &Entry::Link(Link::Contract("c1".to_owned()))
+            ),
+            Some(FollowNav {
+                screen: Screen::Contracts,
+                kind: Some("contract"),
+                record: None,
+                citation: None,
+                section: None,
+            })
+        );
+        for raw in [
+            "/legal/acme?new=contract",
+            "/legal/acme?kind=request&new=contract",
+            "/legal/acme?kind=contract&new=request",
+            "/legal/acme?kind=bogus&new=contract",
+            "/legal/acme?kind=contract&new=",
+            "/legal/acme?kind=contract&new",
+            "/legal/acme?kind=contract&new=contract&new=contract",
+            "/legal/acme?kind=contract&new=contract&new=request",
+            "/legal/acme?kind=contract&new=%zz",
+            "/legal/other?kind=contract&new=contract",
+            "/legal/acme/matter?new=contract",
+            "/legal/acme/request?new=contract",
+            "/legal/acme/contracts?new=request",
+            "/legal/acme/contracts?new=bogus",
+            "/legal/acme/contracts?new=contract&new=contract",
+            "/holdings/acme/services/legal/contracts?new=contract&new=request",
+            "/launch?product=legal&companyId=co-acme&next=%2Flegal%2Facme%3Fkind%3Dcontract%26new%3Dcontract",
+            "/legal/acme?record=c1&kind=contract&new=contract",
+            "/legal/acme/contract/c1?new=contract",
+            "/legal/acme/contract/c1/documents?new=contract",
+            "/holdings/acme/services/legal/matter?new=contract",
+            "/holdings/acme/services/legal?kind=request&new=contract",
+            "/holdings/acme/services/legal/contracts?new=request",
+            "/holdings/acme/services/legal/contract/c1?new=contract",
+            "/holdings/other/services/legal/contracts?new=contract",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -5794,7 +5946,6 @@ mod tests {
         for raw in [
             "/legal/acme/contract/c1",
             "/legal/acme/contract/c1/overview",
-            "/legal/acme/contract/c1/holds",
             "/legal/acme/contract/c1/bogus",
             "/legal/acme/contract/c1/documents/extra",
             "/legal/acme/contract/has%20space/documents",
@@ -5805,7 +5956,6 @@ mod tests {
             "/legal/acme?record=c1&kind=contract&section=overview",
             "/legal/acme?record=c1&kind=bogus&section=documents",
             "/holdings/acme/services/legal/contract/c1",
-            "/holdings/acme/services/legal/contract/c1/holds",
             "/holdings/acme/bogus/services/legal/contract/c1/documents",
             "/legal/acme/contract/c1/documents?recordSection=%zz",
         ] {
@@ -5824,6 +5974,62 @@ mod tests {
                 Some("/legal/acme/contract/c1/documents".to_owned())
             ),
             Entry::Link(Link::Section("contract", "c1".to_owned(), "documents"))
+        );
+    }
+
+    #[test]
+    fn legal_holds_entry_path_selects_holds_deep_links_only() {
+        for raw in [
+            "/legal/acme/contract/c1/holds",
+            "/legal/acme/request/r1/holds",
+            "/legal/acme/matter/m1/holds",
+            "/legal/acme/contract/c1?section=holds",
+            "/legal/acme/contract/c1?recordSection=holds",
+            "/legal/acme?record=c1&kind=contract&section=holds",
+            "/legal/acme?record=r1&kind=request&recordSection=holds",
+            "/holdings/acme/services/legal/contract/c1/holds",
+            "/holdings/acme/@record/services/legal/license/l1/holds",
+            "/holdings/acme/branches/main/departments/ops/services/legal/matter/m1/holds?section=holds",
+            "/holdings/acme/departments/ops/services/legal/template/t1/holds",
+            "/holdings/acme/services/legal?record=c1&kind=contract&recordSection=holds",
+            "/legal/acme/con%74ract/c1/h%6Flds",
+            "/legal/acme/contract/c1/holds#top",
+            "/holdings/other/services/legal/contract/c1/holds",
+        ] {
+            assert!(entry_path(raw), "{raw}");
+        }
+        for raw in [
+            "/legal/acme/contract/c1",
+            "/legal/acme/contract/c1/overview",
+            "/legal/acme/contract/c1/bogus",
+            "/legal/acme/contract/c1/holds/extra",
+            "/legal/acme/contract/has%20space/holds",
+            "/legal/acme/bogus/c1/holds",
+            "/legal/acme/citations/c9/holds",
+            "/legal/acme/contract/c1/holds?section=documents",
+            "/legal/acme/contract/c1?section=holds&section=holds",
+            "/legal/acme/contract/c1?recordSection=%zz",
+            "/legal/acme?record=c1&kind=bogus&section=holds",
+            "/legal/acme/contract/c1/holds?new=contract",
+            "/legal/acme?record=c1&kind=contract&section=holds&new=contract",
+            "/holdings/acme/bogus/services/legal/contract/c1/holds",
+            "/holdings/acme/services/legal/contract/c1/holds?recordSection=documents",
+        ] {
+            assert!(!entry_path(raw), "{raw}");
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/other/services/legal/contract/c1/holds".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/legal/acme/contract/c1/holds".to_owned())
+            ),
+            Entry::Link(Link::Section("contract", "c1".to_owned(), "holds"))
         );
     }
 

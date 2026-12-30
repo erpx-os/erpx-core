@@ -3,8 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_client::wire::escape;
 
-use crate::port::MarketingEngagementPort;
-use crate::screens::EngagementTimelinePanel;
+use crate::port::{MarketingCampaignCostPort, MarketingEngagementPort};
+use crate::screens::{CostPort, EngagementTimelinePanel};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngagementAccess {
@@ -80,6 +80,35 @@ fn valid_id(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+fn valid_campaign_id(value: &str) -> bool {
+    value.trim() == value && valid_id(value) && !value.trim().is_empty()
+}
+
+fn engagement_cost_link(
+    port: &EngagementPort,
+    access: &EngagementAccess,
+    journey: EngagementJourney,
+    campaign_cost_port: Option<CostPort>,
+    campaign_id: Option<String>,
+) -> (Option<CostPort>, Option<String>) {
+    let (Some(cost), Some(campaign_id)) = (campaign_cost_port, campaign_id) else {
+        return (None, None);
+    };
+    if !access.visible()
+        || !access.can_write
+        || !engagement_journey_record_enabled(journey)
+        || !valid_campaign_id(&campaign_id)
+    {
+        return (None, None);
+    }
+    let stamp = port.0.scope_stamp();
+    let cost_stamp = cost.0.scope_stamp();
+    if stamp.is_empty() || cost_stamp.is_empty() || stamp != cost_stamp {
+        return (None, None);
+    }
+    (Some(cost), Some(campaign_id))
+}
+
 fn valid_slug(slug: &str) -> bool {
     !slug.is_empty()
         && slug.chars().count() <= 128
@@ -108,6 +137,8 @@ pub fn EngagementReportEntry(
     revoked: bool,
     journey: EngagementJourney,
     on_recorded_version: Option<Callback<i64>>,
+    campaign_cost_port: Option<CostPort>,
+    campaign_id: Option<String>,
 ) -> Element {
     match engagement_entry_state(&access, revoked) {
         EngagementEntryState::Hidden => rsx! {},
@@ -119,6 +150,13 @@ pub fn EngagementReportEntry(
         EngagementEntryState::Ready => {
             let href = engagement_journey_route(journey, &holding_slug, &candidate_id);
             let record_enabled = engagement_journey_record_enabled(journey);
+            let (campaign_cost_port, campaign_id) = engagement_cost_link(
+                &port,
+                &access,
+                journey,
+                campaign_cost_port,
+                campaign_id,
+            );
             rsx! {
                 nav { class: "marketing-nav", aria_label: "Marketing",
                     if let Some(href) = href {
@@ -133,6 +171,8 @@ pub fn EngagementReportEntry(
                     can_write: access.can_write,
                     record_enabled,
                     on_recorded_version,
+                    campaign_cost_port,
+                    campaign_id,
                 }
             }
         }
@@ -259,6 +299,178 @@ mod tests {
     }
 
     #[test]
+    fn cost_link_forwards_only_a_validated_pair_in_the_engagement_scope() {
+        fn cost_port(slug: &str, company: &str) -> crate::screens::CostPort {
+            let http: std::sync::Arc<dyn crate::port::MarketingCampaignCostPort> =
+                std::sync::Arc::new(HttpMarketingEngagementPort::new(
+                    "http://127.0.0.1:3100",
+                    slug,
+                    vec![("x-company".to_owned(), company.to_owned())],
+                    FakeTransport,
+                ));
+            crate::screens::CostPort(http)
+        }
+        let headers = vec![("x-company".to_owned(), "co-1".to_owned())];
+        let engagement_port: std::sync::Arc<dyn crate::port::MarketingEngagementPort> =
+            std::sync::Arc::new(HttpMarketingEngagementPort::new(
+                "http://127.0.0.1:3100",
+                "acme",
+                headers,
+                FakeTransport,
+            ));
+        let engagement = EngagementPort(engagement_port);
+        let write = access("co-1", true);
+        let (port, campaign) = engagement_cost_link(
+            &engagement,
+            &write,
+            EngagementJourney::MarketingPanel,
+            Some(cost_port("acme", "co-1")),
+            Some("camp-1".to_owned()),
+        );
+        assert!(port.is_some());
+        assert_eq!(campaign.as_deref(), Some("camp-1"));
+        let read_only = EngagementAccess {
+            company_id: "co-1".to_owned(),
+            can_read: true,
+            can_write: false,
+        };
+        let dropped = |held_access: &EngagementAccess,
+                       journey: EngagementJourney,
+                       held_port: Option<crate::screens::CostPort>,
+                       held_campaign: Option<String>| {
+            engagement_cost_link(&engagement, held_access, journey, held_port, held_campaign)
+                == (None, None)
+        };
+        assert!(dropped(
+            &read_only,
+            EngagementJourney::MarketingPanel,
+            Some(cost_port("acme", "co-1")),
+            Some("camp-1".to_owned())
+        ));
+        assert!(dropped(
+            &write,
+            EngagementJourney::CrmQualify,
+            Some(cost_port("acme", "co-1")),
+            Some("camp-1".to_owned())
+        ));
+        assert!(dropped(
+            &access("co-1", false),
+            EngagementJourney::MarketingPanel,
+            Some(cost_port("acme", "co-1")),
+            Some("camp-1".to_owned())
+        ));
+        assert!(dropped(
+            &write,
+            EngagementJourney::MarketingPanel,
+            Some(cost_port("north", "co-1")),
+            Some("camp-1".to_owned())
+        ));
+        assert!(dropped(
+            &write,
+            EngagementJourney::MarketingPanel,
+            None,
+            Some("camp-1".to_owned())
+        ));
+        assert!(dropped(
+            &write,
+            EngagementJourney::MarketingPanel,
+            Some(cost_port("acme", "co-1")),
+            None
+        ));
+        for held in ["", " camp-1", "camp-1 ", "camp\n1"] {
+            assert!(dropped(
+                &write,
+                EngagementJourney::MarketingPanel,
+                Some(cost_port("acme", "co-1")),
+                Some(held.to_owned())
+            ));
+        }
+        assert!(dropped(
+            &write,
+            EngagementJourney::MarketingPanel,
+            Some(cost_port("acme", "co-1")),
+            Some("c".repeat(201))
+        ));
+    }
+
+    struct StubEngagement {
+        stamp: &'static str,
+    }
+
+    impl crate::port::MarketingEngagementPort for StubEngagement {
+        fn scope_stamp(&self) -> String {
+            self.stamp.to_owned()
+        }
+
+        fn get_timeline<'a>(
+            &'a self,
+            _candidate_id: &'a str,
+            _limit: usize,
+            _cursor_version: Option<i64>,
+        ) -> crate::port::Fut<'a, crate::port::TimelinePage> {
+            Box::pin(async {
+                Err(crate::port::EngagementError::Unavailable("stub".into()))
+            })
+        }
+
+        fn record_engagement<'a>(
+            &'a self,
+            _candidate_id: &'a str,
+            _input: &'a crate::port::RecordEngagement,
+        ) -> crate::port::Fut<'a, crate::port::EngagementReceipt> {
+            Box::pin(async {
+                Err(crate::port::EngagementError::Unavailable("stub".into()))
+            })
+        }
+    }
+
+    struct StubCost {
+        stamp: &'static str,
+    }
+
+    impl crate::port::MarketingCampaignCostPort for StubCost {
+        fn scope_stamp(&self) -> String {
+            self.stamp.to_owned()
+        }
+
+        fn link_campaign_cost<'a>(
+            &'a self,
+            _input: &'a crate::port::LinkCampaignCost,
+        ) -> crate::port::Fut<'a, crate::port::CampaignCostReceipt> {
+            Box::pin(async {
+                Err(crate::port::EngagementError::Unavailable("stub".into()))
+            })
+        }
+    }
+
+    #[test]
+    fn cost_link_drops_on_empty_stamp_and_forwards_on_match() {
+        fn link(
+            eng: &'static str,
+            cost: &'static str,
+        ) -> (Option<crate::screens::CostPort>, Option<String>) {
+            let eng_port: std::sync::Arc<dyn crate::port::MarketingEngagementPort> =
+                std::sync::Arc::new(StubEngagement { stamp: eng });
+            let cost_port: std::sync::Arc<dyn crate::port::MarketingCampaignCostPort> =
+                std::sync::Arc::new(StubCost { stamp: cost });
+            engagement_cost_link(
+                &EngagementPort(eng_port),
+                &access("co-1", true),
+                EngagementJourney::MarketingPanel,
+                Some(crate::screens::CostPort(cost_port)),
+                Some("camp-1".to_owned()),
+            )
+        }
+        assert!(link("", "scope-a") == (None, None));
+        assert!(link("scope-a", "") == (None, None));
+        assert!(link("", "") == (None, None));
+        assert!(link("scope-a", "scope-b") == (None, None));
+        let (port, campaign) = link("scope-a", "scope-a");
+        assert!(port.is_some());
+        assert_eq!(campaign.as_deref(), Some("camp-1"));
+    }
+
+    #[test]
     fn http_scope_stamp_tracks_slug_and_context_headers() {
         let headers = vec![("x-company".to_owned(), "co-1".to_owned())];
         let first = HttpMarketingEngagementPort::new("http://127.0.0.1:3100", "acme", headers.clone(), FakeTransport);
@@ -270,9 +482,18 @@ mod tests {
             FakeTransport,
         );
         let other_slug = HttpMarketingEngagementPort::new("http://127.0.0.1:3100", "north", headers, FakeTransport);
-        assert_eq!(first.scope_stamp(), same.scope_stamp());
-        assert_ne!(first.scope_stamp(), other_company.scope_stamp());
-        assert_ne!(first.scope_stamp(), other_slug.scope_stamp());
-        assert!(!first.scope_stamp().is_empty());
+        assert_eq!(
+            crate::port::MarketingEngagementPort::scope_stamp(&first),
+            crate::port::MarketingEngagementPort::scope_stamp(&same)
+        );
+        assert_ne!(
+            crate::port::MarketingEngagementPort::scope_stamp(&first),
+            crate::port::MarketingEngagementPort::scope_stamp(&other_company)
+        );
+        assert_ne!(
+            crate::port::MarketingEngagementPort::scope_stamp(&first),
+            crate::port::MarketingEngagementPort::scope_stamp(&other_slug)
+        );
+        assert!(!crate::port::MarketingEngagementPort::scope_stamp(&first).is_empty());
     }
 }

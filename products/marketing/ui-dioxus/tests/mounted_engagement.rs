@@ -183,6 +183,8 @@ fn root(props: RootProps) -> Element {
             candidate_status: "pending".to_owned(),
             revoked: false,
             journey: EngagementJourney::MarketingPanel,
+            campaign_cost_port: None,
+            campaign_id: None,
         }
     }
 }

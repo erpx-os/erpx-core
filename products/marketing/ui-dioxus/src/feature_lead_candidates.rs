@@ -5,10 +5,11 @@ use dioxus::prelude::*;
 
 use crate::feature_engagement::{engagement_entry_visible, engagement_shell_route};
 use crate::port::{
-    CaptureCandidate, CandidateRow, EngagementError, MarketingLeadCandidatePort,
-    build_capture_candidate,
+    CaptureCandidate, CandidateRow, EngagementError, HandoffCandidate, HandoffReceipt,
+    MarketingCandidateHandoffPort, MarketingLeadCandidatePort, build_capture_candidate,
+    build_handoff_candidate as build_port_handoff_candidate, independent_creator,
 };
-use crate::screens::engagement_cleared;
+use crate::screens::{CSS, engagement_cleared};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CandidateAccess {
@@ -68,6 +69,62 @@ pub fn handoff_href(holding_slug: &str, row: &CandidateRow) -> Option<String> {
     }
 }
 
+pub fn handoff_ready(
+    access: &CandidateAccess,
+    can_handoff: bool,
+    actor_id: Option<&str>,
+    row: &CandidateRow,
+) -> bool {
+    access.visible()
+        && access.can_write
+        && can_handoff
+        && independent_creator(actor_id, &row.created_by)
+        && matches!(candidate_handoff(row), CandidateHandoff::Open(_))
+}
+
+pub fn build_handoff_candidate(
+    row: &CandidateRow,
+    consent_confirmed: bool,
+    reason: &str,
+    due_date: &str,
+) -> Result<HandoffCandidate, String> {
+    if !matches!(candidate_handoff(row), CandidateHandoff::Open(_)) {
+        return Err("Candidate is not available for CRM handoff.".to_owned());
+    }
+    if !consent_confirmed || row.consent_evidence.trim().chars().count() < 3 {
+        return Err("Confirm the recorded consent before handing off to CRM.".to_owned());
+    }
+    let due = due_date.trim();
+    build_port_handoff_candidate(
+        row.version,
+        reason,
+        if due.is_empty() { None } else { Some(due) },
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn same_handoff(left: &HandoffCandidate, right: &HandoffCandidate) -> bool {
+    left.expected_version == right.expected_version
+        && left.reason == right.reason
+        && left.due_date == right.due_date
+}
+
+fn handoff_verified(
+    candidate_id: &str,
+    built: &HandoffCandidate,
+    receipt: &HandoffReceipt,
+) -> Option<String> {
+    let lead = receipt.crm_lead_id.trim();
+    if receipt.id != candidate_id
+        || receipt.status != "handed_off"
+        || receipt.version != built.expected_version + 1
+        || lead.is_empty()
+    {
+        return None;
+    }
+    Some(lead.to_owned())
+}
+
 pub fn candidate_first_touch_line(candidate: &CandidateRow) -> String {
     let campaign = candidate.attribution.get("campaignId").map(String::as_str);
     let source = candidate.attribution.get("source").map(String::as_str);
@@ -84,6 +141,29 @@ pub fn candidate_first_touch_line(candidate: &CandidateRow) -> String {
     }
 }
 
+fn attribution_with_campaign(
+    key: &str,
+    value: &str,
+    campaign: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let key = key.trim();
+    let value = value.trim();
+    let campaign = campaign.trim();
+    if !campaign.is_empty() && key == "campaignId" && !value.is_empty() && value != campaign {
+        return Err(
+            "Conflicting campaignId values. Clear one before capturing.".to_owned(),
+        );
+    }
+    let mut attribution = BTreeMap::new();
+    if !key.is_empty() || !value.is_empty() {
+        attribution.insert(key.to_owned(), value.to_owned());
+    }
+    if !campaign.is_empty() {
+        attribution.insert("campaignId".to_owned(), campaign.to_owned());
+    }
+    Ok(attribution)
+}
+
 fn same_capture(left: &CaptureCandidate, right: &CaptureCandidate) -> bool {
     left.form_id == right.form_id
         && left.form_version == right.form_version
@@ -95,13 +175,34 @@ fn same_capture(left: &CaptureCandidate, right: &CaptureCandidate) -> bool {
         && left.brief == right.brief
 }
 
-fn panel_scope(port: &Arc<dyn MarketingLeadCandidatePort>, access: &CandidateAccess) -> String {
+fn panel_scope(
+    port: &Arc<dyn MarketingLeadCandidatePort>,
+    access: &CandidateAccess,
+    can_handoff: bool,
+    actor_id: Option<&str>,
+) -> String {
     format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         port.scope_stamp(),
         access.company_id,
         access.can_read,
-        access.can_write
+        access.can_write,
+        can_handoff,
+        actor_id.map(str::trim).unwrap_or("")
+    )
+}
+
+fn full_scope(
+    port: &Arc<dyn MarketingLeadCandidatePort>,
+    handoff_port: &Arc<dyn MarketingCandidateHandoffPort>,
+    access: &CandidateAccess,
+    can_handoff: bool,
+    actor_id: Option<&str>,
+) -> String {
+    format!(
+        "{}|{}",
+        panel_scope(port, access, can_handoff, actor_id),
+        handoff_port.scope_stamp()
     )
 }
 
@@ -114,13 +215,26 @@ impl PartialEq for LeadCandidatePort {
     }
 }
 
+#[derive(Clone)]
+pub struct LeadCandidateHandoffPort(pub Arc<dyn MarketingCandidateHandoffPort>);
+
+impl PartialEq for LeadCandidateHandoffPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 #[component]
 pub fn LeadCandidatesPanel(
     port: LeadCandidatePort,
+    handoff_port: LeadCandidateHandoffPort,
     access: CandidateAccess,
+    can_handoff: bool,
+    actor_id: Option<String>,
     holding_slug: String,
 ) -> Element {
     let port = port.0;
+    let handoff_port = handoff_port.0;
     let mut stamp = use_signal(|| 0_i64);
     let mut f_form_id = use_signal(String::new);
     let mut f_form_version = use_signal(String::new);
@@ -128,18 +242,36 @@ pub fn LeadCandidatesPanel(
     let mut f_contact_name = use_signal(String::new);
     let mut f_contact_detail = use_signal(String::new);
     let mut f_consent = use_signal(String::new);
+    let mut f_campaign_id = use_signal(String::new);
     let mut f_attr_key = use_signal(String::new);
     let mut f_attr_value = use_signal(String::new);
     let mut f_brief = use_signal(String::new);
     let mut form_error = use_signal(|| None::<String>);
     let mut recording = use_signal(|| false);
     let mut pending_retry = use_signal(|| None::<CaptureCandidate>);
-    let scope_now = panel_scope(&port, &access);
-    let mut scope_sig = use_signal(|| panel_scope(&port, &access));
+    let mut handoff_target = use_signal(|| None::<String>);
+    let mut handoff_consent = use_signal(|| false);
+    let mut handoff_reason = use_signal(String::new);
+    let mut handoff_due = use_signal(String::new);
+    let mut handoff_error = use_signal(|| None::<String>);
+    let mut handoff_outcome = use_signal(|| None::<String>);
+    let mut handoff_busy = use_signal(|| false);
+    let mut pending_handoff = use_signal(|| None::<(String, HandoffCandidate)>);
+    let scope_now = full_scope(&port, &handoff_port, &access, can_handoff, actor_id.as_deref());
+    let mut scope_sig =
+        use_signal(|| full_scope(&port, &handoff_port, &access, can_handoff, actor_id.as_deref()));
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now.clone());
         form_error.set(None);
         pending_retry.set(None);
+        handoff_target.set(None);
+        handoff_consent.set(false);
+        handoff_reason.set(String::new());
+        handoff_due.set(String::new());
+        handoff_error.set(None);
+        handoff_outcome.set(None);
+        handoff_busy.set(false);
+        pending_handoff.set(None);
     }
     let visible = access.visible();
     let can_capture = visible && capture_ready(access.can_write);
@@ -177,18 +309,24 @@ pub fn LeadCandidatesPanel(
     };
     let port_submit = port.clone();
     let scope_submit = scope_now.clone();
-    let access_submit = access.clone();
+    let live_scope_submit = scope_sig;
     let submit = move |_: MouseEvent| {
         if recording.read().clone() {
             return;
         }
         let form_version = f_form_version.read().trim().parse::<i64>().unwrap_or(0);
-        let mut attribution = BTreeMap::new();
-        let attr_key = f_attr_key.read().trim().to_owned();
-        let attr_value = f_attr_value.read().trim().to_owned();
-        if !attr_key.is_empty() || !attr_value.is_empty() {
-            attribution.insert(attr_key, attr_value);
-        }
+        let attribution = match attribution_with_campaign(
+            &f_attr_key.read(),
+            &f_attr_value.read(),
+            &f_campaign_id.read(),
+        ) {
+            Ok(attribution) => attribution,
+            Err(error) => {
+                let mut held_error = form_error;
+                held_error.set(Some(error));
+                return;
+            }
+        };
         let fresh = build_capture_candidate(
             &f_form_id.read().clone(),
             form_version,
@@ -218,17 +356,24 @@ pub fn LeadCandidatesPanel(
         held_pending.set(Some(built.clone()));
         let p = port_submit.clone();
         let scope_at = scope_submit.clone();
-        let access_at = access_submit.clone();
+        let live_scope = live_scope_submit;
         spawn(async move {
             let captured = p.capture_candidate(&built).await;
-            if panel_scope(&p, &access_at) != scope_at {
+            if live_scope.peek().clone() != scope_at {
                 let mut busy = recording;
                 busy.set(false);
                 return;
             }
             match captured {
-                Ok(_receipt) => match p.list_candidates().await {
-                    Ok(_) => {
+                Ok(_receipt) => {
+                    let listed = p.list_candidates().await;
+                    if live_scope.peek().clone() != scope_at {
+                        let mut busy = recording;
+                        busy.set(false);
+                        return;
+                    }
+                    match listed {
+                        Ok(_) => {
                         let mut held = f_form_id;
                         held.set(String::new());
                         let mut held = f_form_version;
@@ -240,6 +385,8 @@ pub fn LeadCandidatesPanel(
                         let mut held = f_contact_detail;
                         held.set(String::new());
                         let mut held = f_consent;
+                        held.set(String::new());
+                        let mut held = f_campaign_id;
                         held.set(String::new());
                         let mut held = f_attr_key;
                         held.set(String::new());
@@ -262,6 +409,7 @@ pub fn LeadCandidatesPanel(
                         let next = held_stamp.read().clone() + 1;
                         held_stamp.set(next);
                     }
+                    }
                 },
                 Err(error) => {
                     let mut held_error = form_error;
@@ -272,10 +420,143 @@ pub fn LeadCandidatesPanel(
             busy.set(false);
         });
     };
+    let port_handoff = handoff_port.clone();
+    let port_list_handoff = port.clone();
+    let scope_handoff = scope_now.clone();
+    let access_handoff = access.clone();
+    let can_handoff_submit = can_handoff;
+    let actor_handoff = actor_id.clone();
+    let live_scope_handoff = scope_sig;
+    let handoff_rows = rows.clone();
+    let handoff_submit = use_callback(move |_: MouseEvent| {
+        if handoff_busy.read().clone() {
+            return;
+        }
+        let Some(target) = handoff_target.read().clone() else {
+            return;
+        };
+        let Some(row) = handoff_rows.iter().find(|row| row.id == target) else {
+            let mut held_error = handoff_error;
+            held_error.set(Some("Reload the candidate before handing off to CRM.".to_owned()));
+            return;
+        };
+        if !handoff_ready(
+            &access_handoff,
+            can_handoff_submit,
+            actor_handoff.as_deref(),
+            row,
+        ) {
+            let mut held_error = handoff_error;
+            held_error.set(Some("Reload the candidate before handing off to CRM.".to_owned()));
+            return;
+        };
+        let fresh = match build_handoff_candidate(
+            row,
+            handoff_consent.read().clone(),
+            &handoff_reason.read().clone(),
+            &handoff_due.read().clone(),
+        ) {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                let mut held_error = handoff_error;
+                held_error.set(Some(error));
+                return;
+            }
+        };
+        let held = pending_handoff.read().clone();
+        let built = match held {
+            Some((held_id, held)) if held_id == row.id && same_handoff(&held, &fresh) => held,
+            _ => fresh,
+        };
+        let target_id = row.id.clone();
+        let mut busy = handoff_busy;
+        busy.set(true);
+        let mut held_pending = pending_handoff;
+        held_pending.set(Some((target_id.clone(), built.clone())));
+        let mut held_error = handoff_error;
+        held_error.set(None);
+        let mut held_outcome = handoff_outcome;
+        held_outcome.set(None);
+        let p = port_handoff.clone();
+        let list_p = port_list_handoff.clone();
+        let scope_at = scope_handoff.clone();
+        let live_scope = live_scope_handoff;
+        spawn(async move {
+            let handed = p.handoff_candidate(&target_id, &built).await;
+            if live_scope.peek().clone() != scope_at {
+                let mut busy = handoff_busy;
+                busy.set(false);
+                return;
+            }
+            match handed {
+                Ok(receipt) => {
+                    let lead = handoff_verified(&target_id, &built, &receipt);
+                    let listed = list_p.list_candidates().await;
+                    if live_scope.peek().clone() != scope_at {
+                        let mut busy = handoff_busy;
+                        busy.set(false);
+                        return;
+                    }
+                    match listed {
+                        Ok(readback) => {
+                            let persisted = lead.as_ref().and_then(|lead| {
+                                readback
+                                    .iter()
+                                    .find(|row| row.id == target_id)
+                                    .filter(|row| {
+                                        candidate_handoff(row)
+                                            == CandidateHandoff::Done(lead.clone())
+                                    })
+                                    .map(|_| lead.clone())
+                            });
+                            match persisted {
+                                Some(lead) => {
+                                    let mut held_outcome = handoff_outcome;
+                                    held_outcome.set(Some(format!(
+                                        "Handed off as CRM lead {lead}."
+                                    )));
+                                    let mut held_consent = handoff_consent;
+                                    held_consent.set(false);
+                                    let mut held_pending = pending_handoff;
+                                    held_pending.set(None);
+                                }
+                                None => {
+                                    let mut held_error = handoff_error;
+                                    held_error.set(Some(
+                                        "CRM handoff could not be verified. Reload candidates before retrying."
+                                            .to_owned(),
+                                    ));
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            let mut held_error = handoff_error;
+                            held_error.set(Some(error.to_string()));
+                        }
+                    }
+                    let mut held_stamp = stamp;
+                    let next = held_stamp.read().clone() + 1;
+                    held_stamp.set(next);
+                }
+                Err(error) => {
+                    let mut held_error = handoff_error;
+                    held_error.set(Some(error.to_string()));
+                }
+            }
+            let mut busy = handoff_busy;
+            busy.set(false);
+        });
+    });
     let form_error_now = form_error.read().clone();
     let busy_now = recording.read().clone();
+    let handoff_target_now = handoff_target.read().clone();
+    let handoff_consent_now = handoff_consent.read().clone();
+    let handoff_error_now = handoff_error.read().clone();
+    let handoff_outcome_now = handoff_outcome.read().clone();
+    let handoff_busy_now = handoff_busy.read().clone();
     rsx! {
     div { class: "marketing-root",
+        style { "{CSS}" }
         section { class: "marketing-card", aria_label: "Lead candidates",
             h2 { class: "marketing-h2", "Lead candidates" }
             p { class: "marketing-muted", "Candidates captured in your current workspace scope. Newest workspace activity is shown by the server order." }
@@ -318,6 +599,92 @@ pub fn LeadCandidatesPanel(
                         div { class: "marketing-muted", "{handoff_line(candidate)}" }
                         if let Some(href) = handoff_href(&holding_slug, candidate) {
                             a { class: "marketing-button", href: "{href}", "Open candidate to hand off to CRM" }
+                        }
+                        if handoff_ready(&access, can_handoff, actor_id.as_deref(), candidate) {
+                            button {
+                                class: "marketing-button",
+                                r#type: "button",
+                                disabled: handoff_busy_now,
+                                onclick: {
+                                    let id = candidate.id.clone();
+                                    move |_| {
+                                        let switching =
+                                            handoff_target.read().clone().as_deref() != Some(id.as_str());
+                                        let mut held = handoff_target;
+                                        held.set(Some(id.clone()));
+                                        if switching {
+                                            let mut held_consent = handoff_consent;
+                                            held_consent.set(false);
+                                            let mut held_reason = handoff_reason;
+                                            held_reason.set(String::new());
+                                            let mut held_due = handoff_due;
+                                            held_due.set(String::new());
+                                        }
+                                        let mut held_error = handoff_error;
+                                        held_error.set(None);
+                                        let mut held_outcome = handoff_outcome;
+                                        held_outcome.set(None);
+                                    }
+                                },
+                                "Hand off to CRM"
+                            }
+                        }
+                        if handoff_target_now.as_deref() == Some(candidate.id.as_str()) {
+                            div { class: "marketing-muted",
+                                "Recorded consent: {candidate.consent_evidence}"
+                            }
+                            if handoff_ready(&access, can_handoff, actor_id.as_deref(), candidate) {
+                                label { class: "marketing-form-label",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: handoff_consent_now,
+                                        disabled: handoff_busy_now,
+                                        onchange: move |_| {
+                                            let now = handoff_consent.read().clone();
+                                            handoff_consent.set(!now);
+                                        },
+                                    }
+                                    " I confirm this candidate consented to CRM handoff."
+                                }
+                                label { class: "marketing-form-label",
+                                    "Handoff reason"
+                                    input {
+                                        class: "marketing-input",
+                                        r#type: "text",
+                                        value: "{handoff_reason.read().clone()}",
+                                        maxlength: "3000",
+                                        disabled: handoff_busy_now,
+                                        oninput: move |event| handoff_reason.set(event.value()),
+                                    }
+                                }
+                                label { class: "marketing-form-label",
+                                    "CRM follow-up due date (optional, YYYY-MM-DD)"
+                                    input {
+                                        class: "marketing-input",
+                                        r#type: "text",
+                                        value: "{handoff_due.read().clone()}",
+                                        maxlength: "10",
+                                        disabled: handoff_busy_now,
+                                        oninput: move |event| handoff_due.set(event.value()),
+                                    }
+                                }
+                                button {
+                                    class: "marketing-button",
+                                    r#type: "button",
+                                    disabled: handoff_busy_now,
+                                    onclick: {
+                                        let submit = handoff_submit;
+                                        move |event| submit.call(event)
+                                    },
+                                    if handoff_busy_now { "Handing off…" } else { "Submit CRM handoff" }
+                                }
+                            }
+                            if let Some(message) = &handoff_error_now {
+                                p { class: "marketing-error", role: "alert", "{message}" }
+                            }
+                            if let Some(outcome) = &handoff_outcome_now {
+                                p { class: "marketing-muted", "{outcome}" }
+                            }
                         }
                     }
                 }
@@ -386,7 +753,17 @@ pub fn LeadCandidatesPanel(
                     }
                 }
                 label { class: "marketing-form-label",
-                    "First-touch attribution key (for example campaignId)"
+                    "Campaign ID"
+                    input {
+                        class: "marketing-input",
+                        r#type: "text",
+                        value: "{f_campaign_id.read().clone()}",
+                        maxlength: "200",
+                        oninput: move |event| f_campaign_id.set(event.value()),
+                    }
+                }
+                label { class: "marketing-form-label",
+                    "First-touch attribution key (for example source)"
                     input {
                         class: "marketing-input",
                         r#type: "text",
@@ -447,6 +824,7 @@ fn candidate(attribution: BTreeMap<String, String>) -> CandidateRow {
         brief: "wants a quote".to_owned(),
         created_at: 10,
         updated_at: 10,
+        created_by: "creator-1".to_owned(),
         crm_lead_id: None,
     }
 }
@@ -454,6 +832,42 @@ fn candidate(attribution: BTreeMap<String, String>) -> CandidateRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attribution_carries_campaign_and_source_together() {
+        assert_eq!(
+            attribution_with_campaign("source", " form ", " camp-1 ").unwrap(),
+            BTreeMap::from([
+                ("campaignId".to_owned(), "camp-1".to_owned()),
+                ("source".to_owned(), "form".to_owned()),
+            ])
+        );
+        assert_eq!(
+            attribution_with_campaign("", "", "camp-2").unwrap(),
+            BTreeMap::from([("campaignId".to_owned(), "camp-2".to_owned())])
+        );
+        assert_eq!(
+            attribution_with_campaign("campaignId", "camp-3", "").unwrap(),
+            BTreeMap::from([("campaignId".to_owned(), "camp-3".to_owned())])
+        );
+        assert!(attribution_with_campaign("source", "form", "  ")
+            .unwrap()
+            .get("campaignId")
+            .is_none());
+    }
+
+    #[test]
+    fn attribution_rejects_conflicting_campaign_duplicates() {
+        assert!(attribution_with_campaign("campaignId", "camp-1", "camp-2").is_err());
+        assert_eq!(
+            attribution_with_campaign("campaignId", " camp-1 ", "camp-1").unwrap(),
+            BTreeMap::from([("campaignId".to_owned(), "camp-1".to_owned())])
+        );
+        assert_eq!(
+            attribution_with_campaign("campaignId", "", "camp-1").unwrap(),
+            BTreeMap::from([("campaignId".to_owned(), "camp-1".to_owned())])
+        );
+    }
 
     #[test]
     fn candidate_visibility_requires_company_and_read() {
@@ -535,5 +949,99 @@ mod tests {
         );
         assert_eq!(candidate_href("Acme", "cand-1"), None);
         assert_eq!(candidate_href("acme", ""), None);
+    }
+
+    #[test]
+    fn handoff_ready_requires_visible_write_and_open_candidate() {
+        let access = CandidateAccess {
+            company_id: "co1".to_owned(),
+            can_read: true,
+            can_write: true,
+        };
+        let pending = candidate(BTreeMap::new());
+        assert!(handoff_ready(&access, true, Some("actor-2"), &pending));
+        assert!(!handoff_ready(
+            &CandidateAccess {
+                can_write: false,
+                ..access.clone()
+            },
+            true,
+            Some("actor-2"),
+            &pending
+        ));
+        assert!(!handoff_ready(&access, false, Some("actor-2"), &pending));
+        assert!(!handoff_ready(&access, true, Some("creator-1"), &pending));
+        assert!(!handoff_ready(&access, true, Some(" creator-1 "), &pending));
+        assert!(!handoff_ready(&access, true, None, &pending));
+        assert!(!handoff_ready(&access, true, Some("  "), &pending));
+        let mut unowned = pending.clone();
+        unowned.created_by = String::new();
+        assert!(!handoff_ready(&access, true, Some("actor-2"), &unowned));
+        assert!(!handoff_ready(
+            &CandidateAccess {
+                can_read: false,
+                ..access.clone()
+            },
+            true,
+            Some("actor-2"),
+            &pending
+        ));
+        let mut handed = pending.clone();
+        handed.status = "handed_off".to_owned();
+        handed.crm_lead_id = Some("lead-9".to_owned());
+        assert!(!handoff_ready(&access, true, Some("actor-2"), &handed));
+    }
+
+    #[test]
+    fn handoff_build_requires_explicit_consent_and_versions_the_row() {
+        let pending = candidate(BTreeMap::new());
+        assert!(build_handoff_candidate(&pending, false, "Consent reviewed", "").is_err());
+        let built = build_handoff_candidate(&pending, true, " Consent reviewed ", "").unwrap();
+        assert_eq!(built.expected_version, 1);
+        assert_eq!(built.reason, "Consent reviewed");
+        assert_eq!(built.due_date, None);
+        let mut no_consent = pending.clone();
+        no_consent.consent_evidence = " x ".to_owned();
+        assert!(build_handoff_candidate(&no_consent, true, "Consent reviewed", "").is_err());
+        let mut handed = pending.clone();
+        handed.status = "handed_off".to_owned();
+        assert!(build_handoff_candidate(&handed, true, "Consent reviewed", "").is_err());
+        assert!(build_handoff_candidate(&pending, true, "ab", "").is_err());
+        assert!(build_handoff_candidate(&pending, true, "Consent reviewed", "2026-02-29").is_err());
+        assert!(build_handoff_candidate(&pending, true, "Consent reviewed", "2026-3-08").is_err());
+        let dated =
+            build_handoff_candidate(&pending, true, "Consent reviewed", " 2028-02-29 ").unwrap();
+        assert_eq!(dated.due_date, Some("2028-02-29".to_owned()));
+    }
+
+    #[test]
+    fn handoff_receipt_must_match_versioned_submit() {
+        let pending = candidate(BTreeMap::new());
+        let built = build_handoff_candidate(&pending, true, "Consent reviewed", "").unwrap();
+        let receipt = HandoffReceipt {
+            id: "cand-1".to_owned(),
+            status: "handed_off".to_owned(),
+            version: 2,
+            crm_lead_id: "lead-9".to_owned(),
+        };
+        assert_eq!(
+            handoff_verified("cand-1", &built, &receipt),
+            Some("lead-9".to_owned())
+        );
+        let stale = HandoffReceipt {
+            version: 1,
+            ..receipt.clone()
+        };
+        assert_eq!(handoff_verified("cand-1", &built, &stale), None);
+        let pending_receipt = HandoffReceipt {
+            status: "pending".to_owned(),
+            ..receipt.clone()
+        };
+        assert_eq!(handoff_verified("cand-1", &built, &pending_receipt), None);
+        let leadless = HandoffReceipt {
+            crm_lead_id: String::new(),
+            ..receipt
+        };
+        assert_eq!(handoff_verified("cand-1", &built, &leadless), None);
     }
 }

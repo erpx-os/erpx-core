@@ -199,6 +199,7 @@ pub fn build_home_tab(value: &str) -> Result<String, String> {
         value,
         "overview"
             | "leads"
+            | "opportunities"
             | "work"
             | "activity-work"
             | "identities"
@@ -211,7 +212,7 @@ pub fn build_home_tab(value: &str) -> Result<String, String> {
         Ok(value.to_owned())
     } else {
         Err(
-            "Choose Overview, Leads, Work, Activity work, Identities, Reports, Marketing, Projection, Calendar or File access for CRM home."
+            "Choose Overview, Leads, Opportunities, Work, Activity work, Identities, Reports, Marketing, Projection, Calendar or File access for CRM home."
                 .to_owned(),
         )
     }
@@ -221,6 +222,7 @@ pub fn home_tab_label(tab: &str) -> String {
     match tab {
         "overview" => "Overview".to_owned(),
         "leads" => "Leads".to_owned(),
+        "opportunities" => "Opportunities".to_owned(),
         "work" => "Work".to_owned(),
         "activity-work" => "Activity work".to_owned(),
         "identities" => "Identities".to_owned(),
@@ -234,6 +236,10 @@ pub fn home_tab_label(tab: &str) -> String {
 }
 
 pub fn money(minor: i64, currency: &str) -> String {
+    money_wide(i128::from(minor), currency)
+}
+
+fn money_wide(minor: i128, currency: &str) -> String {
     let sign = if minor < 0 { "-" } else { "" };
     let abs = minor.unsigned_abs();
     let whole = grouped(abs / 100);
@@ -245,7 +251,7 @@ pub fn money(minor: i64, currency: &str) -> String {
     }
 }
 
-fn grouped(value: u64) -> String {
+fn grouped(value: u128) -> String {
     let digits = value.to_string();
     let mut out = String::new();
     for (index, ch) in digits.chars().enumerate() {
@@ -1166,6 +1172,43 @@ pub fn open_opportunity_count(page: &LeadPage) -> usize {
         .count()
 }
 
+pub const OPPORTUNITY_STAGES: [&str; 5] = ["discovery", "proposal", "negotiation", "won", "lost"];
+
+pub fn forecast_totals(leads: &[Lead]) -> Vec<(String, i128)> {
+    let mut totals: Vec<(String, i128)> = Vec::new();
+    for lead in leads {
+        let Some(minor) = lead.expected_minor else {
+            continue;
+        };
+        let currency = lead.currency.trim().to_owned();
+        match totals.iter_mut().find(|(known, _)| *known == currency) {
+            Some((_, total)) => *total += i128::from(minor),
+            None => totals.push((currency, i128::from(minor))),
+        }
+    }
+    totals.sort_by(|left, right| left.0.cmp(&right.0));
+    totals
+}
+
+pub fn forecast_line(leads: &[Lead]) -> String {
+    let totals = forecast_totals(leads);
+    if totals.is_empty() {
+        return "No expected value yet".to_owned();
+    }
+    totals
+        .iter()
+        .map(|(currency, minor)| money_wide(*minor, currency))
+        .collect::<Vec<String>>()
+        .join(" · ")
+}
+
+pub fn opportunity_stage_leads<'a>(page: &'a LeadPage, stage: &str) -> Vec<&'a Lead> {
+    page.items
+        .iter()
+        .filter(|lead| lead.state == stage)
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StageAction {
     pub action: String,
@@ -2006,6 +2049,25 @@ pub fn candidate_engagement_access(
         can_read: detail.is_some() || revoked,
         can_write: !revoked && detail.is_some_and(|held| held.can_write == Some(true)),
         company_id,
+    }
+}
+
+pub fn candidate_cost_link(
+    port: Option<erpx_marketing_product_ui::CostPort>,
+    campaign_id: Option<String>,
+) -> (
+    Option<erpx_marketing_product_ui::CostPort>,
+    Option<String>,
+) {
+    let valid = campaign_id.as_ref().is_some_and(|held| {
+        !held.trim().is_empty()
+            && held.trim() == held.as_str()
+            && held.chars().count() <= 200
+            && !held.chars().any(char::is_control)
+    });
+    match (port, campaign_id) {
+        (Some(port), Some(campaign_id)) if valid => (Some(port), Some(campaign_id)),
+        _ => (None, None),
     }
 }
 
@@ -3108,9 +3170,9 @@ pub fn attachment_opportunity_row(
 
 pub fn report_count_text(value: i64) -> String {
     if value < 0 {
-        format!("-{}", grouped(value.unsigned_abs()))
+        format!("-{}", grouped(u128::from(value.unsigned_abs())))
     } else {
-        grouped(value as u64)
+        grouped(u128::from(value as u64))
     }
 }
 
@@ -8097,6 +8159,8 @@ pub fn MarketingCandidatePanel(
     holding_slug: String,
     candidate_id: String,
     engagement_port: Option<Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>>,
+    campaign_cost_port: Option<erpx_marketing_product_ui::CostPort>,
+    campaign_id: Option<String>,
 ) -> Element {
     let stamp_now = source_fingerprint(&[
         tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
@@ -8257,6 +8321,7 @@ pub fn MarketingCandidatePanel(
         detail_error,
     );
     let engagement_revoked = candidate_engagement_revoked(detail_error);
+    let (campaign_cost_port, campaign_id) = candidate_cost_link(campaign_cost_port, campaign_id);
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -8304,6 +8369,8 @@ pub fn MarketingCandidatePanel(
                         }),
                         revoked: engagement_revoked,
                         on_recorded_version: engaged_reported,
+                        campaign_cost_port: campaign_cost_port,
+                        campaign_id: campaign_id,
                     }
                 }
             }
@@ -8968,6 +9035,7 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let tab_now = tab.read().clone();
     let overview_label = home_tab_label("overview");
     let leads_label = home_tab_label("leads");
+    let opportunities_label = home_tab_label("opportunities");
     let work_label = home_tab_label("work");
     let activity_work_label = home_tab_label("activity-work");
     let identities_label = home_tab_label("identities");
@@ -9004,6 +9072,18 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                         }
                     },
                     "{leads_label}"
+                }
+                button {
+                    class: if tab_now == "opportunities" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
+                    r#type: "button",
+                    aria_pressed: if tab_now == "opportunities" { "true" } else { "false" },
+                    aria_label: "Open CRM opportunities",
+                    onclick: move |_| {
+                        if let Ok(found) = build_home_tab("opportunities") {
+                            tab.set(found);
+                        }
+                    },
+                    "{opportunities_label}"
                 }
                 button {
                     class: if tab_now == "work" { "crm-btn" } else { "crm-btn crm-btn-ghost" },
@@ -9109,6 +9189,13 @@ pub fn CrmHome(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
                     holding_slug: holding_slug.clone(),
                 }
             }
+            if tab_now == "opportunities" {
+                HomeOpportunities {
+                    key: "home-opportunities-{tenant}",
+                    port: HomePort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                }
+            }
             if tab_now == "work" {
                 HomeWork {
                     key: "home-work-{tenant}",
@@ -9207,6 +9294,11 @@ impl PartialEq for HomePort {
 #[component]
 fn HomeLeads(port: HomePort, holding_slug: String) -> Element {
     LeadList(port.0, holding_slug)
+}
+
+#[component]
+fn HomeOpportunities(port: HomePort, holding_slug: String) -> Element {
+    OpportunitiesPanel(port.0, holding_slug)
 }
 
 #[component]
@@ -10396,6 +10488,150 @@ fn ScopedLeadList(port: HomePort, holding_slug: String) -> Element {
                 LeadActivities {
                     key: "{stamp_now}-{id}",
                     port: ActivitiesPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: id.clone(),
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn OpportunitiesPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    let mut picked = use_signal(|| None::<String>);
+    if *live_stamp.read() != stamp_now {
+        let held_pick = picked.read().clone();
+        let held_stamp = live_stamp.read().clone();
+        let next_pick = pick_for_stamp(&held_pick, &held_stamp, &stamp_now);
+        picked.set(next_pick);
+        live_stamp.set(stamp_now.clone());
+    }
+    let first = port.clone();
+    let stages = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let stamp = live_stamp.read().clone();
+            let mut loaded: Vec<(String, Result<LeadPage, CrmError>)> = Vec::new();
+            for stage in OPPORTUNITY_STAGES {
+                let mut merged: Vec<Lead> = Vec::new();
+                let mut cursor: Option<String> = None;
+                let mut seen_cursors: Vec<Option<String>> = Vec::new();
+                let mut failed: Option<CrmError> = None;
+                loop {
+                    seen_cursors.push(cursor.clone());
+                    match p
+                        .list_leads_filtered(cursor.as_deref(), "", Some(stage))
+                        .await
+                    {
+                        Ok(page) => {
+                            let next_cursor = page.next_cursor.clone();
+                            append_leads(&mut merged, &page);
+                            if next_cursor.is_none() || seen_cursors.contains(&next_cursor) {
+                                break;
+                            }
+                            cursor = next_cursor;
+                        }
+                        Err(error) => {
+                            failed = Some(error);
+                            break;
+                        }
+                    }
+                }
+                let page = match failed {
+                    Some(error) => Err(error),
+                    None => Ok(LeadPage {
+                        items: merged,
+                        next_cursor: None,
+                    }),
+                };
+                loaded.push((stage.to_owned(), page));
+            }
+            (stamp, loaded)
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = stages;
+        r.restart();
+    });
+    let got_raw = stages.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &stamp_now);
+    let waiting = got.is_none();
+    let sections: Vec<(String, String, Vec<Row>, String, Option<CrmError>)> = match got {
+        Some(loaded) => loaded
+            .iter()
+            .map(|(stage, result)| {
+                let label = stage_filter_label(stage);
+                match result {
+                    Ok(page) => {
+                        let staged: Vec<Lead> = opportunity_stage_leads(page, stage)
+                            .iter()
+                            .map(|lead| (*lead).clone())
+                            .collect();
+                        let rows = lead_rows(&LeadPage {
+                            items: staged.clone(),
+                            next_cursor: None,
+                        });
+                        (stage.clone(), label, rows, forecast_line(&staged), None)
+                    }
+                    Err(error) => (stage.clone(), label, Vec::new(), String::new(), Some(error.clone())),
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let want = picked.read().clone();
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Opportunities", &holding_slug)}
+            section { class: "crm-card", aria_label: "Opportunities by stage",
+                h2 { class: "crm-h2", "Opportunities" }
+                p { class: "crm-muted",
+                    "Qualified opportunities by pipeline stage. Choose one to link a quote, move its stage, or record a win or loss."
+                }
+                if waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                for (stage, label, rows, forecast, error) in sections {
+                    section { class: "crm-card", key: "{stage}", aria_label: "{label} opportunities",
+                        h3 { class: "crm-h2", "{label}" }
+                        if let Some(error) = &error {
+                            {fail_block(error, retry.clone())}
+                        }
+                        if error.is_none() {
+                            p { class: "crm-muted", "{rows.len()} opportunities · Forecast {forecast}" }
+                            if rows.is_empty() {
+                                p { class: "crm-muted", "No opportunities in this stage yet." }
+                            }
+                            div { class: "crm-rows",
+                                for row in rows {
+                                    button {
+                                        key: "{row.id}",
+                                        class: if want.as_ref() == Some(&row.id) { "crm-row crm-row-active" } else { "crm-row" },
+                                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                        onclick: move |_| picked.set(Some(row.id.clone())),
+                                        span {
+                                            span { class: "crm-row-title", "{row.title}" }
+                                            span { class: "crm-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "crm-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                LeadOpportunity {
+                    key: "opp-{stamp_now}-{id}",
+                    port: OppPort(port.clone()),
                     holding_slug: holding_slug.clone(),
                     lead_id: id.clone(),
                 }
@@ -12334,6 +12570,7 @@ mod tests {
         attachment_account_block, attachment_account_row, attachment_opportunity_block,
         attachment_opportunity_row, build_attachment_account_query,
         build_attachment_opportunity_query, build_open_opportunities_query,
+        OPPORTUNITY_STAGES, forecast_line, forecast_totals, opportunity_stage_leads,
         build_opportunity_counts_query, open_opportunity_row,
         open_opportunity_rows, opportunity_count_row, opportunity_count_rows, opportunity_source,
         report_rows, marketing_report_rows, marketing_report_filters_from_search,
@@ -14696,6 +14933,82 @@ mod tests {
         assert_eq!(single.amount, "7");
     }
 
+    #[test]
+    fn opportunities_tab_and_stages_cover_progression() {
+        assert_eq!(
+            build_home_tab("opportunities").expect("opportunities tab"),
+            "opportunities"
+        );
+        assert_eq!(home_tab_label("opportunities"), "Opportunities");
+        assert_eq!(
+            OPPORTUNITY_STAGES,
+            ["discovery", "proposal", "negotiation", "won", "lost"]
+        );
+    }
+
+    #[test]
+    fn forecast_totals_group_by_currency_sorted_and_skip_missing() {
+        let mut second = sample_lead("lead-2");
+        second.expected_minor = Some(50_000);
+        let mut usd = sample_lead("lead-3");
+        usd.currency = "USD".to_owned();
+        usd.expected_minor = Some(10_000);
+        let mut unpriced = sample_lead("lead-4");
+        unpriced.expected_minor = None;
+        let leads = vec![sample_lead("lead-1"), second, usd, unpriced];
+        assert_eq!(
+            forecast_totals(&leads),
+            vec![
+                ("THB".to_owned(), 300_000),
+                ("USD".to_owned(), 10_000)
+            ]
+        );
+        assert_eq!(forecast_line(&leads), "3,000.00 THB · 100.00 USD");
+        assert_eq!(forecast_line(&[]), "No expected value yet");
+    }
+
+    #[test]
+    fn forecast_totals_keep_i64_boundary_sums_lossless_and_signed() {
+        let mut max_first = sample_lead("lead-max-1");
+        max_first.expected_minor = Some(i64::MAX);
+        let mut max_second = sample_lead("lead-max-2");
+        max_second.expected_minor = Some(i64::MAX);
+        let mut min_first = sample_lead("lead-min-1");
+        min_first.expected_minor = Some(i64::MIN);
+        let mut min_second = sample_lead("lead-min-2");
+        min_second.expected_minor = Some(i64::MIN);
+        assert_eq!(
+            forecast_totals(&[max_first.clone(), max_second.clone()]),
+            vec![("THB".to_owned(), 18_446_744_073_709_551_614_i128)]
+        );
+        assert_eq!(
+            forecast_line(&[max_first, max_second]),
+            "184,467,440,737,095,516.14 THB"
+        );
+        assert_eq!(
+            forecast_totals(&[min_first.clone(), min_second.clone()]),
+            vec![("THB".to_owned(), -18_446_744_073_709_551_616_i128)]
+        );
+        assert_eq!(
+            forecast_line(&[min_first, min_second]),
+            "-184,467,440,737,095,516.16 THB"
+        );
+    }
+
+    #[test]
+    fn opportunity_stage_leads_keep_only_the_named_stage() {
+        let mut proposal = sample_lead("lead-2");
+        proposal.state = "proposal".to_owned();
+        let page = LeadPage {
+            items: vec![sample_lead("lead-1"), proposal],
+            next_cursor: None,
+        };
+        let found = opportunity_stage_leads(&page, "proposal");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "lead-2");
+        assert!(opportunity_stage_leads(&page, "won").is_empty());
+    }
+
     fn open_opportunity() -> OpenOpportunity {
         OpenOpportunity {
             id: "lead-1".to_owned(),
@@ -15604,6 +15917,49 @@ mod tests {
             erpx_marketing_product_ui::engagement_entry_state(&transient, false),
             erpx_marketing_product_ui::EngagementEntryState::Hidden
         );
+    }
+
+    #[test]
+    fn candidate_cost_link_forwards_only_a_validated_pair() {
+        use std::sync::Arc;
+
+        struct StubCostPort;
+
+        impl erpx_marketing_product_ui::MarketingCampaignCostPort for StubCostPort {
+            fn link_campaign_cost<'a>(
+                &'a self,
+                input: &'a erpx_marketing_product_ui::LinkCampaignCost,
+            ) -> erpx_marketing_product_ui::Fut<'a, erpx_marketing_product_ui::CampaignCostReceipt>
+            {
+                let _ = input;
+                Box::pin(async {
+                    Ok(erpx_marketing_product_ui::CampaignCostReceipt {
+                        id: "cost-1".to_owned(),
+                        version: 1,
+                    })
+                })
+            }
+        }
+
+        let port = || {
+            Some(erpx_marketing_product_ui::CostPort(Arc::new(
+                StubCostPort,
+            )))
+        };
+        let (fwd_port, fwd_id) = super::candidate_cost_link(port(), Some("camp-1".to_owned()));
+        assert!(fwd_port.is_some());
+        assert_eq!(fwd_id.as_deref(), Some("camp-1"));
+        for (held_port, held_id) in [
+            super::candidate_cost_link(None, Some("camp-1".to_owned())),
+            super::candidate_cost_link(port(), None),
+            super::candidate_cost_link(port(), Some(" camp-1".to_owned())),
+            super::candidate_cost_link(port(), Some("camp\n1".to_owned())),
+            super::candidate_cost_link(port(), Some("c".repeat(201))),
+            super::candidate_cost_link(None, None),
+        ] {
+            assert!(held_port.is_none());
+            assert!(held_id.is_none());
+        }
     }
 
 }

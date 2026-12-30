@@ -1477,7 +1477,7 @@ fn http_post(transport: PostRec) -> HttpSalesPort<PostRec> {
 #[test]
 fn http_reservation_reason_counts_scalars() {
     let receipt = r#"{"data":{"id":"o1","version":3},"context":{}}"#;
-    let rec = PostRec::new(200, receipt);
+    let rec = PostRec::with_readback(receipt, &order_readback("confirmed", 3));
     let port = http_post(rec.clone());
     let reason = "é".repeat(500);
     let got = run(port.change_reservation(
@@ -1493,7 +1493,12 @@ fn http_reservation_reason_counts_scalars() {
     .expect("reservation");
     assert_eq!(got.version, 3);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert!(
+        calls[1].1.ends_with("/commerce/orders/o1"),
+        "reservation readback calls: {calls:?}"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/reservations"
@@ -3950,6 +3955,20 @@ fn order_readback(state: &str, version: i64) -> String {
         .replace("\"version\":3", &format!("\"version\":{version}"))
 }
 
+fn created_quote_readback(id: &str, version: i64) -> String {
+    QUOTE_DETAIL
+        .replace("\"id\":\"q1\"", &format!("\"id\":\"{id}\""))
+        .replace("\"order_id\":\"q1\"", &format!("\"order_id\":\"{id}\""))
+        .replace("\"version\":2", &format!("\"version\":{version}"))
+}
+
+fn updated_order_readback(id: &str, version: i64) -> String {
+    ORDER_DETAIL
+        .replace("\"id\":\"o1\"", &format!("\"id\":\"{id}\""))
+        .replace("\"order_id\":\"o1\"", &format!("\"order_id\":\"{id}\""))
+        .replace("\"version\":3", &format!("\"version\":{version}"))
+}
+
 #[test]
 fn http_transition_shape_and_receipts() {
     let rec = PostRec::with_readback(
@@ -4594,7 +4613,10 @@ fn http_invoice_fulfillment_forbidden_and_unknown_lock() {
 
 #[test]
 fn http_reservation_release_forbidden_and_unknown_lock() {
-    let rec = PostRec::new(200, r#"{"data":{"id":"o1","version":3},"context":{}}"#);
+    let rec = PostRec::with_readback(
+        r#"{"data":{"id":"o1","version":3},"context":{}}"#,
+        &order_readback("confirmed", 3),
+    );
     let port = http_post(rec.clone());
     let receipt = run(port.change_reservation(
         "o1",
@@ -4610,7 +4632,12 @@ fn http_reservation_release_forbidden_and_unknown_lock() {
     assert_eq!(receipt.id, "o1");
     assert_eq!(receipt.version, 3);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert!(
+        calls[1].1.ends_with("/commerce/orders/o1"),
+        "release readback calls: {calls:?}"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/reservations"
@@ -4701,6 +4728,58 @@ fn http_reservation_release_forbidden_and_unknown_lock() {
         SalesError::Unavailable("The Commerce workspace is unavailable.".to_owned())
     );
     assert!(held_retry(&err));
+}
+
+#[test]
+fn http_reservation_readback_failure_is_unknown_outcome() {
+    let ack = r#"{"data":{"id":"o1","version":3},"context":{}}"#;
+    let assert_unknown = |err: SalesError| {
+        assert!(
+            matches!(&err, SalesError::Unavailable(message)
+                if message.contains("readback outcome unknown")
+                    && message.contains("same idempotency key")),
+            "{err:?}"
+        );
+        assert!(held_retry(&err));
+    };
+    let rec = PostRec::new(200, ack);
+    let port = http_post(rec.clone());
+    assert_unknown(
+        run(port.change_reservation(
+            "o1",
+            ReserveAction::Reserve,
+            2,
+            "l1",
+            1000,
+            Some(1_767_225_600_000),
+            "Hold stock for delivery",
+            "sales-stock-o1-reserve-v2-abcdef0123456789",
+        ))
+        .expect_err("failed readback must fail"),
+    );
+    assert_eq!(
+        rec.calls().iter().filter(|call| call.0.starts_with("POST ")).count(),
+        1
+    );
+    let rec = PostRec::with_readback(ack, &order_readback("confirmed", 2));
+    let port = http_post(rec.clone());
+    assert_unknown(
+        run(port.change_reservation(
+            "o1",
+            ReserveAction::Reserve,
+            2,
+            "l1",
+            1000,
+            Some(1_767_225_600_000),
+            "Hold stock for delivery",
+            "sales-stock-o1-reserve-v2-abcdef0123456789",
+        ))
+        .expect_err("stale readback must fail"),
+    );
+    assert_eq!(
+        rec.calls().iter().filter(|call| call.0.starts_with("POST ")).count(),
+        1
+    );
 }
 
 #[test]
@@ -7700,9 +7779,9 @@ fn rendered_posting_settings_goods_configured() {
 
 #[test]
 fn http_create_document_shape_and_receipt() {
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r#"{"data":{"id":"order-test-key-1","version":1},"context":{}}"#,
+        &created_quote_readback("order-test-key-1", 1),
     );
     let port = post_http(rec.clone());
     let mut input = doc_input();
@@ -7713,7 +7792,12 @@ fn http_create_document_shape_and_receipt() {
     assert_eq!(receipt.id, "order-test-key-1");
     assert_eq!(receipt.version, 1);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert!(
+        calls[1].1.ends_with("/commerce/orders/order-test-key-1"),
+        "create readback calls: {calls:?}"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders"
@@ -7738,17 +7822,75 @@ fn http_create_document_shape_and_receipt() {
 
 #[test]
 fn http_create_document_replay_same_key_same_body() {
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r#"{"data":{"id":"order-test-key-1","version":1}}"#,
+        &created_quote_readback("order-test-key-1", 1),
     );
     let port = post_http(rec.clone());
     let first = run(port.create_document(&doc_input(), "test-key-1")).expect("first create");
     let second = run(port.create_document(&doc_input(), "test-key-1")).expect("replay create");
     assert_eq!(first, second);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0], calls[1]);
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0], calls[2]);
+    assert_eq!(calls[1], calls[3]);
+}
+
+#[test]
+fn http_document_readback_failure_is_unknown_outcome() {
+    let assert_unknown = |err: SalesError| {
+        assert!(
+            matches!(&err, SalesError::Unavailable(message)
+                if message.contains("document acknowledged but readback outcome unknown")
+                    && message.contains("same idempotency key")),
+            "{err:?}"
+        );
+        assert!(held_retry(&err));
+    };
+    let create_ack = r#"{"data":{"id":"order-test-key-1","version":1},"context":{}}"#;
+    let rec = PostRec::new(200, create_ack);
+    let port = post_http(rec.clone());
+    assert_unknown(
+        run(port.create_document(&doc_input(), "test-key-1"))
+            .expect_err("failed create readback must fail"),
+    );
+    assert_eq!(
+        rec.calls().iter().filter(|call| call.0.starts_with("POST ")).count(),
+        1
+    );
+    let rec = PostRec::with_readback(create_ack, &created_quote_readback("order-test-key-1", 2));
+    let port = post_http(rec.clone());
+    assert_unknown(
+        run(port.create_document(&doc_input(), "test-key-1"))
+            .expect_err("stale create readback must fail"),
+    );
+    assert_eq!(
+        rec.calls().iter().filter(|call| call.0.starts_with("POST ")).count(),
+        1
+    );
+    let mut sales_input = doc_input();
+    sales_input.kind = "sales".to_owned();
+    let update_ack = r#"{"data":{"id":"order-9","version":4},"context":{}}"#;
+    let rec = PostRec::new(200, update_ack);
+    let port = post_http(rec.clone());
+    assert_unknown(
+        run(port.update_document("order-9", &sales_input, 3, "test-key-9"))
+            .expect_err("failed update readback must fail"),
+    );
+    assert_eq!(
+        rec.calls().iter().filter(|call| call.0.starts_with("POST ")).count(),
+        1
+    );
+    let rec = PostRec::with_readback(update_ack, &updated_order_readback("order-9", 3));
+    let port = post_http(rec.clone());
+    assert_unknown(
+        run(port.update_document("order-9", &sales_input, 3, "test-key-9"))
+            .expect_err("stale update readback must fail"),
+    );
+    assert_eq!(
+        rec.calls().iter().filter(|call| call.0.starts_with("POST ")).count(),
+        1
+    );
 }
 
 #[test]
@@ -7868,9 +8010,9 @@ fn http_create_document_forbidden_and_receipt_mismatch() {
 
 #[test]
 fn http_update_document_shape_and_receipt() {
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r#"{"data":{"id":"order-9","version":4},"context":{}}"#,
+        &updated_order_readback("order-9", 4),
     );
     let port = post_http(rec.clone());
     let mut input = doc_input();
@@ -7879,7 +8021,12 @@ fn http_update_document_shape_and_receipt() {
     assert_eq!(receipt.id, "order-9");
     assert_eq!(receipt.version, 4);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert!(
+        calls[1].1.ends_with("/commerce/orders/order-9"),
+        "update readback calls: {calls:?}"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/order-9"
@@ -8779,9 +8926,9 @@ fn rendered_initial_record_actions_follow_flags() {
 
 #[test]
 fn http_cancel_confirmed_shape_and_receipt() {
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r#"{"data":{"id":"o1","state":"cancelled","version":4,"salesId":null},"context":{}}"#,
+        &order_readback("cancelled", 4),
     );
     let port = http_post(rec.clone());
     let receipt = run(port.cancel_confirmed_order("o1", 3, "sales-cancel-confirmed-1"))
@@ -8791,7 +8938,12 @@ fn http_cancel_confirmed_shape_and_receipt() {
     assert_eq!(receipt.version, 4);
     assert_eq!(receipt.sales_id, None);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert!(
+        calls[1].1.ends_with("/commerce/orders/o1"),
+        "cancel readback calls: {calls:?}"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/sales/orders/o1/cancel"
@@ -8905,9 +9057,9 @@ fn http_cancel_confirmed_receipts_fail_closed() {
 
 #[test]
 fn http_cancel_confirmed_replay_same_key_same_body() {
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r#"{"data":{"id":"o1","state":"cancelled","version":4,"salesId":null},"context":{}}"#,
+        &order_readback("cancelled", 4),
     );
     let port = http_post(rec.clone());
     let first = run(port.cancel_confirmed_order("o1", 3, "sales-cancel-confirmed-1"))
@@ -8916,10 +9068,46 @@ fn http_cancel_confirmed_replay_same_key_same_body() {
         .expect("replay cancel");
     assert_eq!(first, second);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].0, calls[1].0);
-    assert_eq!(calls[0].1, calls[1].1);
-    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[1].2, "idempotency-key"));
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].0, calls[2].0);
+    assert_eq!(calls[0].1, calls[2].1);
+    assert_eq!(header(&calls[0].2, "idempotency-key"), header(&calls[2].2, "idempotency-key"));
+}
+
+#[test]
+fn http_cancel_confirmed_readback_failure_is_unknown_outcome() {
+    let ack = r#"{"data":{"id":"o1","state":"cancelled","version":4,"salesId":null},"context":{}}"#;
+    let assert_unknown = |err: SalesError| {
+        assert!(
+            matches!(&err, SalesError::Unavailable(message)
+                if message.contains("readback outcome unknown")
+                    && message.contains("same idempotency key")),
+            "{err:?}"
+        );
+        assert!(held_retry(&err));
+    };
+    let rec = PostRec::new(200, ack);
+    let port = http_post(rec.clone());
+    assert_unknown(
+        run(port.cancel_confirmed_order("o1", 3, "sales-cancel-confirmed-1"))
+            .expect_err("failed readback must fail"),
+    );
+    assert_eq!(
+        rec.calls().iter().filter(|call| call.0.starts_with("POST ")).count(),
+        1
+    );
+    for readback in [order_readback("confirmed", 4), order_readback("cancelled", 3)] {
+        let rec = PostRec::with_readback(ack, &readback);
+        let port = http_post(rec.clone());
+        assert_unknown(
+            run(port.cancel_confirmed_order("o1", 3, "sales-cancel-confirmed-1"))
+                .expect_err("mismatched readback must fail"),
+        );
+        assert_eq!(
+            rec.calls().iter().filter(|call| call.0.starts_with("POST ")).count(),
+            1
+        );
+    }
 }
 
 #[test]
@@ -11935,6 +12123,7 @@ struct FakeState {
     transitions: HashMap<String, String>,
     docs_created: usize,
     docs: HashMap<String, String>,
+    doc_kind: String,
     products: Vec<SvcProduct>,
     svc_keys: HashMap<String, String>,
     svc_statuses: Vec<u16>,
@@ -11963,6 +12152,7 @@ impl FakeServer {
                 transitions: HashMap::new(),
                 docs_created: 0,
                 docs: HashMap::new(),
+                doc_kind: "sales".to_owned(),
                 products: Vec::new(),
                 svc_keys: HashMap::new(),
                 svc_statuses: Vec::new(),
@@ -12117,6 +12307,20 @@ impl Transport for FakeServer {
                 .replace("\"version\":2", &format!("\"version\":{}", st.quote_version));
             return reply(200, body);
         }
+        if let Some(id) = url.rsplit("/commerce/orders/").next().filter(|id| {
+            !id.is_empty() && !id.contains('/') && !id.contains('?')
+        }) {
+            let st = self.state.lock().expect("state lock");
+            let wanted = format!("\"id\":\"{id}\"");
+            if st.docs.values().any(|stored| stored.contains(&wanted)) {
+                let body = QUOTE_DETAIL
+                    .replace("\"id\":\"q1\"", &format!("\"id\":\"{id}\""))
+                    .replace("\"order_id\":\"q1\"", &format!("\"order_id\":\"{id}\""))
+                    .replace("\"kind\":\"quote\"", &format!("\"kind\":\"{}\"", st.doc_kind))
+                    .replace("\"version\":2", "\"version\":1");
+                return reply(200, body);
+            }
+        }
         error_reply(404, "NOT_FOUND", "not found")
     }
 
@@ -12229,6 +12433,10 @@ impl Transport for FakeServer {
                 return reply(200, stored);
             }
             st.docs_created += 1;
+            let kind = json_text(body, "kind");
+            if !kind.is_empty() {
+                st.doc_kind = kind;
+            }
             let stored = serde_json::json!({
                 "data": {"id": format!("order-{key}"), "version": 1},
                 "context": {},

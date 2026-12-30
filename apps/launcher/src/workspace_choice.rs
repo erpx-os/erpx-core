@@ -239,10 +239,7 @@ fn choice_of(row: &Value) -> WorkspaceChoice {
         holding: text_of(row, "holding"),
         company: text_of(row, "company"),
         workspace: text_of(row, "workspace"),
-        branch: row
-            .get("branch")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        branch: row.get("branch").and_then(Value::as_str).map(str::to_owned),
         product: text_of(row, "productId"),
         company_id: text_of(row, "companyId"),
         target: text_of(row, "target"),
@@ -328,7 +325,9 @@ fn parse_entry(data: &Value) -> Result<Entry, ChoiceError> {
         Some(row) => {
             let picked = choice_of(row);
             if picked.key.is_empty() {
-                return Err(ChoiceError::Malformed("selected workspace is malformed".into()));
+                return Err(ChoiceError::Malformed(
+                    "selected workspace is malformed".into(),
+                ));
             }
             Some(picked)
         }
@@ -361,9 +360,8 @@ pub fn provider_entry(audience: &str, entry: &Entry, next: &str) -> Option<Strin
     if next.is_empty() {
         return Some("/provider".to_owned());
     }
-    let owned = next == "/provider"
-        || next.starts_with("/provider/")
-        || next.starts_with("/provider?");
+    let owned =
+        next == "/provider" || next.starts_with("/provider/") || next.starts_with("/provider?");
     if owned && erpx_ui::safe_nav_href(next) && erpx_ui::valid_return_path(next) {
         return Some(next.to_owned());
     }
@@ -448,6 +446,25 @@ pub fn go_to(choice: &WorkspaceChoice) -> bool {
         return false;
     }
     go(&open_path(choice))
+}
+
+pub fn native_target(
+    choices: &[WorkspaceChoice],
+    stale: &WorkspaceChoice,
+    slug: &str,
+) -> Option<(crate::select::Product, String)> {
+    let fresh = kept_raw(choices, stale)?;
+    if slug.trim().is_empty()
+        || fresh.scope.split(':').nth(1) != Some(slug)
+        || fresh.company_id.trim().is_empty()
+        || fresh.company_id.trim() != fresh.company_id
+        || fresh.company_id.chars().any(|c| c.is_control())
+        || choice_item(fresh).is_none()
+    {
+        return None;
+    }
+    let product = crate::select::Product::from_slug(&fresh.product)?;
+    Some((product, fresh.company_id.clone()))
 }
 
 fn product_ok(product: &str) -> bool {
@@ -603,18 +620,13 @@ fn twin_keys(choices: &[WorkspaceChoice]) -> Vec<(String, String, String)> {
 
 fn has_twin(groups: &[(String, String, String)], choice: &WorkspaceChoice) -> bool {
     groups.iter().any(|group| {
-        group.0 == choice.key
-            && group.1 == choice.company_id
-            && group.2 == branch_seg(choice)
+        group.0 == choice.key && group.1 == choice.company_id && group.2 == branch_seg(choice)
     })
 }
 
 pub fn choice_ui_key(choice: &WorkspaceChoice) -> String {
     let branch = branch_seg(choice);
-    let raw = format!(
-        "{}\u{1f}{}\u{1f}{}",
-        choice.key, choice.company_id, branch
-    );
+    let raw = format!("{}\u{1f}{}\u{1f}{}", choice.key, choice.company_id, branch);
     if raw.chars().count() <= erpx_ui::MAX_NAV_TEXT {
         return raw;
     }
@@ -690,9 +702,7 @@ pub fn recovery_choices(choices: &[WorkspaceChoice]) -> Vec<WorkspaceChoice> {
     choices
         .iter()
         .filter(|choice| {
-            choice_item(choice).is_some()
-                && !bad.contains(&choice.key)
-                && !has_twin(&amb, choice)
+            choice_item(choice).is_some() && !bad.contains(&choice.key) && !has_twin(&amb, choice)
         })
         .cloned()
         .collect()
@@ -719,13 +729,7 @@ pub fn visible_choices(
         })
         .filter_map(choice_item)
         .collect();
-    let shown = match erpx_ui::NavState::new(
-        scope.clone(),
-        items,
-        grant.clone(),
-        None,
-        now_ms,
-    ) {
+    let shown = match erpx_ui::NavState::new(scope.clone(), items, grant.clone(), None, now_ms) {
         Ok(state) => state.visible_ids(now_ms),
         Err(_) => Vec::new(),
     };
@@ -764,14 +768,52 @@ pub fn direct_open_for(
     direct_open(&mine, false)
 }
 
+pub fn direct_choice_for(
+    choices: &[WorkspaceChoice],
+    launcher_open: bool,
+    scope: &erpx_ui::NavScope,
+    grant: &erpx_ui::NavGrant,
+    now_ms: i64,
+) -> Option<WorkspaceChoice> {
+    if launcher_open || !grant.is_live(now_ms) {
+        return None;
+    }
+    let mut mine = visible_choices(choices, scope, grant, now_ms)
+        .into_iter()
+        .filter(|choice| choice.company_id == scope.company());
+    let choice = mine.next()?;
+    if mine.next().is_some() || choice_item(&choice).is_none() || choice.target.is_empty() {
+        return None;
+    }
+    Some(choice)
+}
+
+pub fn fresh_choice<'a>(
+    choices: &'a [WorkspaceChoice],
+    stale: &WorkspaceChoice,
+) -> Option<&'a WorkspaceChoice> {
+    kept_raw(choices, stale)
+}
+
+pub fn choice_context_key(slug: &str, scope: &erpx_ui::NavScope) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        slug,
+        scope.user(),
+        scope.company(),
+        scope.branch().unwrap_or_default(),
+        scope.role()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        ChoiceError, ChoicePort, Entry, HttpChoicePort, ProviderChoice, ProviderCtx,
-        WorkspaceChoice, choice_item, choice_still_valid, choice_ui_key, direct_open,
-        direct_open_for, go_to, kept_choice,
-        kept_path, live_scope, open_path, provider_entry, recovery_choices, scoped_key,
-        selected_provider, visible_choices, window_scope,
+        choice_context_key, choice_item, choice_still_valid, choice_ui_key, direct_choice_for,
+        direct_open, direct_open_for, fresh_choice, go_to, kept_choice, kept_path, live_scope,
+        native_target, open_path, provider_entry, recovery_choices, scoped_key, selected_provider,
+        visible_choices, window_scope, ChoiceError, ChoicePort, Entry, HttpChoicePort,
+        ProviderChoice, ProviderCtx, WorkspaceChoice,
     };
     use erpx_client::{Transport, TransportResponse};
     use std::sync::{Arc, Mutex};
@@ -893,7 +935,9 @@ mod tests {
     fn preview_reads_roles_for_one_workspace_and_posts_nothing() {
         let body = r#"{"data":{"workspaces":[],"workspace":{"key":"k1"},"roles":[{"id":"as-1","label":"Manager","version":2,"selected":true},{"id":"as-2","label":"Clerk","version":"abc","selected":false}],"revision":5}}"#;
         let (port, calls) = port(Fake::reply(200, body));
-        let preview = port.preview("https://x.test/launch?a=1&b=2").expect("preview");
+        let preview = port
+            .preview("https://x.test/launch?a=1&b=2")
+            .expect("preview");
         assert_eq!(preview.revision, 5);
         assert_eq!(preview.roles.len(), 2);
         assert_eq!(preview.roles[0].version, "2");
@@ -948,8 +992,59 @@ mod tests {
     }
 
     #[test]
+    fn native_target_resolves_only_fresh_exact_holding_choices() {
+        let good = choice(
+            "finance",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/home",
+        );
+        assert_eq!(
+            native_target(&[good.clone()], &good, "acme"),
+            Some((crate::select::Product::Finance, "co-acme".to_owned()))
+        );
+        assert_eq!(native_target(&[good.clone()], &good, "north"), None);
+        assert_eq!(native_target(&[good.clone()], &good, ""), None);
+        let mut moved = good.clone();
+        moved.company_id = "co-other".to_owned();
+        assert_eq!(native_target(&[good.clone()], &moved, "acme"), None);
+        let mut stale = good.clone();
+        stale.scope = "holding:acme:bangkok:".to_owned();
+        stale.branch = Some("bangkok".to_owned());
+        assert_eq!(native_target(&[good.clone()], &stale, "acme"), None);
+        let twin = WorkspaceChoice {
+            key: good.key.clone(),
+            label: "Other".to_owned(),
+            ..good.clone()
+        };
+        assert_eq!(native_target(&[good.clone(), twin], &good, "acme"), None);
+        let dup = WorkspaceChoice {
+            company_id: "co-other".to_owned(),
+            ..good.clone()
+        };
+        assert_eq!(native_target(&[good.clone(), dup], &good, "acme"), None);
+        let unknown = choice("nope", "co-acme", "holding:acme::", "/holdings/acme/home");
+        assert_eq!(native_target(&[unknown.clone()], &unknown, "acme"), None);
+        let evil = choice("finance", "co-acme", "holding:acme::", "//evil.example/x");
+        assert_eq!(native_target(&[evil.clone()], &evil, "acme"), None);
+        let blank_company = WorkspaceChoice {
+            company_id: " ".to_owned(),
+            ..good.clone()
+        };
+        assert_eq!(
+            native_target(&[blank_company.clone()], &blank_company, "acme"),
+            None
+        );
+    }
+
+    #[test]
     fn direct_open_needs_one_scope_one_company_and_one_feed() {
-        let sole = vec![choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home")];
+        let sole = vec![choice(
+            "apps",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/home",
+        )];
         assert_eq!(
             direct_open(&sole, false).as_deref(),
             Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome")
@@ -962,15 +1057,30 @@ mod tests {
         assert!(direct_open(&with_sales, false).is_some());
         let two_scopes = vec![
             choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home"),
-            choice("sales", "co-acme", "branch:acme:main:", "/holdings/acme/sales"),
+            choice(
+                "sales",
+                "co-acme",
+                "branch:acme:main:",
+                "/holdings/acme/sales",
+            ),
         ];
         assert_eq!(direct_open(&two_scopes, false), None);
         let two_companies = vec![
             choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home"),
-            choice("sales", "co-other", "holding:acme::", "/holdings/acme/sales"),
+            choice(
+                "sales",
+                "co-other",
+                "holding:acme::",
+                "/holdings/acme/sales",
+            ),
         ];
         assert_eq!(direct_open(&two_companies, false), None);
-        let no_feed = vec![choice("sales", "co-acme", "holding:acme::", "/holdings/acme/sales")];
+        let no_feed = vec![choice(
+            "sales",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/sales",
+        )];
         assert_eq!(direct_open(&no_feed, false), None);
         assert_eq!(direct_open(&[], false), None);
     }
@@ -978,22 +1088,14 @@ mod tests {
     #[test]
     fn open_path_rejects_open_redirect_targets() {
         let evil = choice("apps", "co-acme", "holding:acme::", "//evil.example/x");
-        assert_eq!(
-            open_path(&evil),
-            "/launch?companyId=co-acme&next=%2F"
-        );
+        assert_eq!(open_path(&evil), "/launch?companyId=co-acme&next=%2F");
     }
 
     const NOW: i64 = 1_700_000_000_000;
 
     fn scope() -> erpx_ui::NavScope {
-        erpx_ui::NavScope::new(
-            "u-1",
-            "co-acme",
-            Some("bangkok".to_owned()),
-            "manager",
-        )
-        .expect("scope")
+        erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), "manager")
+            .expect("scope")
     }
 
     fn grant() -> erpx_ui::NavGrant {
@@ -1004,13 +1106,7 @@ mod tests {
     fn live_scope_needs_user_role_and_slug_branch() {
         assert!(live_scope(None, "co-acme", None, Some("manager")).is_none());
         assert!(live_scope(Some("u-1"), "co-acme", None, None).is_none());
-        assert!(live_scope(
-            Some("u-1"),
-            "co-acme",
-            Some("Bad Branch"),
-            Some("manager")
-        )
-        .is_none());
+        assert!(live_scope(Some("u-1"), "co-acme", Some("Bad Branch"), Some("manager")).is_none());
         assert!(live_scope(Some("  "), "co-acme", None, Some("manager")).is_none());
         assert!(live_scope(Some("u-1"), " ", None, Some("manager")).is_none());
         assert!(live_scope(Some("u-1"), "co-acme", None, Some("")).is_none());
@@ -1018,13 +1114,8 @@ mod tests {
         assert!(live_scope(Some("u-1"), "co-acme", None, Some(" manager")).is_none());
         assert!(live_scope(Some("u-1"), "co-acme", None, Some("manager ")).is_none());
         assert!(live_scope(Some("u-1"), "co-acme", None, Some("ma\tnager")).is_none());
-        let ok = live_scope(
-            Some("u-1"),
-            "co-acme",
-            Some("bangkok"),
-            Some("manager"),
-        )
-        .expect("scope");
+        let ok =
+            live_scope(Some("u-1"), "co-acme", Some("bangkok"), Some("manager")).expect("scope");
         assert_eq!(ok.company(), "co-acme");
         assert_eq!(ok.branch(), Some("bangkok"));
         assert_eq!(ok.role(), "manager");
@@ -1041,7 +1132,10 @@ mod tests {
             "/holdings/acme/sales",
         );
         let rows = vec![good.clone(), evil, north.clone()];
-        assert_eq!(visible_choices(&rows, &scope(), &grant(), NOW), vec![good.clone()]);
+        assert_eq!(
+            visible_choices(&rows, &scope(), &grant(), NOW),
+            vec![good.clone()]
+        );
         assert_eq!(
             visible_choices(&rows, &scope(), &erpx_ui::NavGrant::dead(), NOW),
             vec![good.clone(), north.clone()]
@@ -1056,7 +1150,12 @@ mod tests {
     #[test]
     fn recovery_choices_keep_only_safe_switch_targets() {
         let good = choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home");
-        let other = choice("sales", "co-other", "holding:acme::", "/holdings/acme/sales");
+        let other = choice(
+            "sales",
+            "co-other",
+            "holding:acme::",
+            "/holdings/acme/sales",
+        );
         let evil = choice("sales", "co-other", "holding:acme::", "//evil.example/x");
         let no_company = choice("sales", "", "holding:acme::", "/holdings/acme/sales");
         let rows = vec![good.clone(), evil, other.clone(), no_company];
@@ -1067,7 +1166,12 @@ mod tests {
     #[test]
     fn visible_choices_keep_safe_switch_targets_in_other_companies() {
         let mine = choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home");
-        let other = choice("sales", "co-other", "holding:acme::", "/holdings/acme/sales");
+        let other = choice(
+            "sales",
+            "co-other",
+            "holding:acme::",
+            "/holdings/acme/sales",
+        );
         let other_evil = choice("sales", "co-other", "holding:acme::", "//evil.example/x");
         let rows = vec![mine.clone(), other.clone(), other_evil];
         assert_eq!(
@@ -1133,12 +1237,7 @@ mod tests {
         twin_a.key = "twin".to_owned();
         let mut twin_b = twin_a.clone();
         twin_b.target = "/holdings/acme/old".to_owned();
-        let solo_other = choice(
-            "apps",
-            "co-other",
-            "holding:acme::",
-            "/holdings/acme/home",
-        );
+        let solo_other = choice("apps", "co-other", "holding:acme::", "/holdings/acme/home");
         let rows = vec![mine.clone(), twin_a, twin_b, solo_other.clone()];
         assert_eq!(
             visible_choices(&rows, &scope(), &grant(), NOW),
@@ -1160,7 +1259,10 @@ mod tests {
         );
         north.key = "twin-branch".to_owned();
         let variants = vec![bangkok.clone(), north.clone()];
-        assert_eq!(recovery_choices(&variants), vec![bangkok.clone(), north.clone()]);
+        assert_eq!(
+            recovery_choices(&variants),
+            vec![bangkok.clone(), north.clone()]
+        );
         assert_eq!(
             visible_choices(&variants, &scope(), &grant(), NOW),
             vec![bangkok.clone(), north.clone()]
@@ -1268,7 +1370,10 @@ mod tests {
             Some(choice_ui_key(&holding))
         );
         let rows = vec![holding.clone(), br.clone()];
-        assert_eq!(visible_choices(&rows, &scope(), &grant(), NOW), vec![holding, br]);
+        assert_eq!(
+            visible_choices(&rows, &scope(), &grant(), NOW),
+            vec![holding, br]
+        );
     }
 
     #[test]
@@ -1294,7 +1399,10 @@ mod tests {
         shifted.company_id = "o-acme".to_owned();
         assert_ne!(choice_ui_key(&holding), choice_ui_key(&shifted));
         let rows = vec![holding.clone(), br.clone()];
-        assert_eq!(visible_choices(&rows, &scope(), &grant(), NOW), vec![holding.clone(), br]);
+        assert_eq!(
+            visible_choices(&rows, &scope(), &grant(), NOW),
+            vec![holding.clone(), br]
+        );
         let mut long_key = holding.clone();
         long_key.key = "k".repeat(200);
         let long_id = choice_ui_key(&long_key);
@@ -1337,12 +1445,7 @@ mod tests {
 
     #[test]
     fn direct_open_for_never_auto_opens_other_company_or_dead_grant() {
-        let other_sole = choice(
-            "apps",
-            "co-other",
-            "holding:acme::",
-            "/holdings/acme/home",
-        );
+        let other_sole = choice("apps", "co-other", "holding:acme::", "/holdings/acme/home");
         let rows = vec![other_sole];
         assert_eq!(direct_open_for(&rows, false, &scope(), &grant(), NOW), None);
         let mine = vec![choice(
@@ -1360,6 +1463,86 @@ mod tests {
             direct_open_for(&mixed, false, &scope(), &grant(), NOW).as_deref(),
             Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome")
         );
+    }
+
+    #[test]
+    fn direct_choice_for_returns_only_a_sole_live_choice_in_scope() {
+        let finance = choice(
+            "finance",
+            "co-acme",
+            "holding:acme::",
+            "/holdings/acme/finance",
+        );
+        let sole = vec![finance.clone()];
+        assert_eq!(
+            direct_choice_for(&sole, false, &scope(), &grant(), NOW),
+            Some(finance.clone())
+        );
+        assert_eq!(
+            native_target(&sole, &finance, "acme"),
+            Some((crate::select::Product::Finance, "co-acme".to_owned()))
+        );
+        assert_eq!(fresh_choice(&sole, &finance), Some(&finance));
+        assert_eq!(
+            direct_choice_for(&sole, true, &scope(), &grant(), NOW),
+            None
+        );
+        assert_eq!(
+            direct_choice_for(&sole, false, &scope(), &erpx_ui::NavGrant::dead(), NOW),
+            None
+        );
+        let pair = vec![
+            finance.clone(),
+            choice("apps", "co-acme", "holding:acme::", "/holdings/acme/home"),
+        ];
+        assert_eq!(
+            direct_choice_for(&pair, false, &scope(), &grant(), NOW),
+            None
+        );
+        let other = vec![choice(
+            "finance",
+            "co-other",
+            "holding:acme::",
+            "/holdings/acme/finance",
+        )];
+        assert_eq!(
+            direct_choice_for(&other, false, &scope(), &grant(), NOW),
+            None
+        );
+        let evil = vec![choice(
+            "finance",
+            "co-acme",
+            "holding:acme::",
+            "//evil.example/x",
+        )];
+        assert_eq!(
+            direct_choice_for(&evil, false, &scope(), &grant(), NOW),
+            None
+        );
+        let moved = WorkspaceChoice {
+            target: "/holdings/acme/other-finance".to_owned(),
+            ..finance.clone()
+        };
+        let fresh = [moved];
+        assert_eq!(fresh_choice(&fresh, &finance), Some(&fresh[0]));
+        assert_eq!(fresh_choice(&sole, &evil[0]), Some(&finance));
+    }
+
+    #[test]
+    fn choice_context_key_changes_with_user_holding_and_context() {
+        let base = scope();
+        let key = choice_context_key("acme", &base);
+        assert_eq!(key, choice_context_key("acme", &base));
+        assert_ne!(key, choice_context_key("north", &base));
+        let other_user =
+            live_scope(Some("u-2"), "co-acme", Some("bangkok"), Some("manager")).expect("scope");
+        assert_ne!(key, choice_context_key("acme", &other_user));
+        let other_role =
+            live_scope(Some("u-1"), "co-acme", Some("bangkok"), Some("cashier")).expect("scope");
+        assert_ne!(key, choice_context_key("acme", &other_role));
+        let other_branch =
+            live_scope(Some("u-1"), "co-acme", Some("north"), Some("manager")).expect("scope");
+        assert_ne!(key, choice_context_key("acme", &other_branch));
     }
 
     #[test]
@@ -1466,10 +1649,7 @@ mod tests {
             target: "/holdings/acme/sales".to_owned(),
             ..base.clone()
         };
-        assert_eq!(
-            kept_choice(&[base.clone(), sales_twin], &token, &win),
-            None
-        );
+        assert_eq!(kept_choice(&[base.clone(), sales_twin], &token, &win), None);
         let moved = WorkspaceChoice {
             target: "/holdings/acme/feed".to_owned(),
             ..base.clone()
@@ -1512,7 +1692,10 @@ mod tests {
         assert_eq!(kept_path(&rows, &token, &win), None);
         assert!(!choice_still_valid(&rows, &stale));
         assert_eq!(recovery_choices(&rows), vec![solo.clone()]);
-        assert_eq!(visible_choices(&rows, &scope(), &grant(), NOW), vec![solo.clone()]);
+        assert_eq!(
+            visible_choices(&rows, &scope(), &grant(), NOW),
+            vec![solo.clone()]
+        );
         assert_eq!(
             visible_choices(&rows, &scope(), &erpx_ui::NavGrant::dead(), NOW),
             vec![solo.clone()]
@@ -1537,7 +1720,13 @@ mod tests {
 
     #[test]
     fn window_scope_never_inherits_fallback_role_for_a_malformed_role() {
-        for role in [None, Some(""), Some("  "), Some(" manager"), Some("ma\tnager")] {
+        for role in [
+            None,
+            Some(""),
+            Some("  "),
+            Some(" manager"),
+            Some("ma\tnager"),
+        ] {
             assert_eq!(window_scope(&work(role, Some("bangkok"))), None);
         }
         let dead = erpx_client::WorkContext::new(
@@ -1582,11 +1771,11 @@ mod tests {
             visible_choices(&rows, &win_a, &grant(), NOW),
             vec![bangkok_row.clone()]
         );
-        assert_eq!(visible_choices(&rows, &win_b, &grant(), NOW), vec![north_row]);
         assert_eq!(
-            window_scope(&work(Some("  "), Some("north"))),
-            None
+            visible_choices(&rows, &win_b, &grant(), NOW),
+            vec![north_row]
         );
+        assert_eq!(window_scope(&work(Some("  "), Some("north"))), None);
         assert_eq!(
             visible_choices(&rows, &win_a, &grant(), NOW),
             vec![bangkok_row]
@@ -1596,13 +1785,7 @@ mod tests {
     #[test]
     fn scoped_selection_is_rejected_across_windows_with_other_company_branch_or_role() {
         let win_scope = |company: &str, branch: Option<&str>, role: &str| {
-            erpx_ui::NavScope::new(
-                "u-1",
-                company,
-                branch.map(str::to_owned),
-                role,
-            )
-            .expect("scope")
+            erpx_ui::NavScope::new("u-1", company, branch.map(str::to_owned), role).expect("scope")
         };
         let bangkok_row = choice(
             "sales",
@@ -1736,13 +1919,9 @@ mod tests {
             row.key, row.product, row.scope
         );
         assert_eq!(kept_choice(&[row.clone()], &forged, &first), None);
-        let spaced = erpx_ui::NavScope::new(
-            " u-1",
-            "co-acme",
-            Some("bangkok".to_owned()),
-            "manager",
-        )
-        .expect("scope");
+        let spaced =
+            erpx_ui::NavScope::new(" u-1", "co-acme", Some("bangkok".to_owned()), "manager")
+                .expect("scope");
         assert_eq!(scoped_key(&row, &spaced), None);
     }
 
@@ -1756,13 +1935,9 @@ mod tests {
         );
         let win_bangkok = scope();
         let token = scoped_key(&bangkok_row, &win_bangkok).expect("token");
-        let clerk_bangkok = erpx_ui::NavScope::new(
-            "u-1",
-            "co-acme",
-            Some("bangkok".to_owned()),
-            "clerk",
-        )
-        .expect("clerk scope");
+        let clerk_bangkok =
+            erpx_ui::NavScope::new("u-1", "co-acme", Some("bangkok".to_owned()), "clerk")
+                .expect("clerk scope");
         let clerk_token = scoped_key(&bangkok_row, &clerk_bangkok).expect("clerk token");
         assert_eq!(
             kept_choice(&[bangkok_row.clone()], &clerk_token, &clerk_bangkok),
@@ -1783,12 +1958,7 @@ mod tests {
             "/holdings/acme/north-home",
         );
         north_row.key = "key-apps-co-acme-north".to_owned();
-        let holding_sales = choice(
-            "sales",
-            "co-acme",
-            "holding:acme::",
-            "/holdings/acme/sales",
-        );
+        let holding_sales = choice("sales", "co-acme", "holding:acme::", "/holdings/acme/sales");
         let removed = vec![north_row, holding_sales.clone()];
         assert_eq!(kept_choice(&removed, &token, &win_bangkok), None);
         assert_eq!(kept_path(&removed, &token, &win_bangkok), None);
@@ -1801,8 +1971,7 @@ mod tests {
             direct_open_for(&removed, false, &win_bangkok, &grant(), NOW),
             None
         );
-        let win_north =
-            window_scope(&work(Some("manager"), Some("north"))).expect("north scope");
+        let win_north = window_scope(&work(Some("manager"), Some("north"))).expect("north scope");
         assert_eq!(scoped_key(&bangkok_row, &win_north), None);
         assert_eq!(
             kept_choice(&[bangkok_row.clone()], &token, &win_north),
@@ -1948,7 +2117,10 @@ mod tests {
             Some("key-apps-co-acme")
         );
         assert_eq!(
-            entry.provider.as_ref().map(|item| item.selected_id.as_str()),
+            entry
+                .provider
+                .as_ref()
+                .map(|item| item.selected_id.as_str()),
             Some("prov-b")
         );
         assert_eq!(

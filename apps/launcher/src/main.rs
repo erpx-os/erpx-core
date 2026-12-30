@@ -14,6 +14,7 @@ mod it;
 mod learn;
 mod legal;
 mod manufacturing;
+mod operations;
 mod people;
 mod pms;
 mod pos;
@@ -38,37 +39,54 @@ static DENIED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static RECOVERY: std::sync::OnceLock<select::RecoveryPage> = std::sync::OnceLock::new();
 static PRODUCT_APP: std::sync::OnceLock<fn() -> dioxus::prelude::Element> =
     std::sync::OnceLock::new();
+static PRODUCT_SWITCH: GlobalSignal<Option<fn() -> dioxus::prelude::Element>> =
+    Signal::global(|| None::<fn() -> dioxus::prelude::Element>);
 
-#[cfg(target_arch = "wasm32")]
-fn reconnect(mut reason: Signal<String>) {
-    let message = "verification passed, but the launcher could not reload to open the product";
-    match web_sys::window() {
-        Some(window) => {
-            if window.location().reload().is_err() {
-                reason.set(message.to_owned());
-            }
-        }
-        None => reason.set(message.to_owned()),
+type ProductApp = fn() -> dioxus::prelude::Element;
+
+static PENDING_SWITCH: std::sync::Mutex<Option<Option<ProductApp>>> =
+    std::sync::Mutex::new(None);
+
+fn pending_switch() -> Option<ProductApp> {
+    PENDING_SWITCH
+        .lock()
+        .map(|pending| pending.flatten())
+        .unwrap_or(None)
+}
+
+fn switch_attempted() -> bool {
+    PENDING_SWITCH.lock().map(|pending| pending.is_some()).unwrap_or(false)
+}
+
+fn set_pending_switch(app: Option<ProductApp>) {
+    if let Ok(mut pending) = PENDING_SWITCH.lock() {
+        *pending = Some(app);
+    }
+    if dioxus::dioxus_vdom::Runtime::try_current().is_some() {
+        *PRODUCT_SWITCH.write() = app;
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), unix))]
-fn reconnect(mut reason: Signal<String>) {
-    use std::os::unix::process::CommandExt;
-    let message = "verification passed, but the launcher could not restart to open the product";
-    match std::env::current_exe() {
-        Ok(exe) => {
-            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-            let error = std::process::Command::new(exe).args(args).exec();
-            reason.set(format!("{message}: {error}"));
+pub(crate) fn switch_product(
+    product: select::Product,
+    company: Option<String>,
+) -> Result<bool, String> {
+    let product = match catalog::open_scoped(Some(product), company.clone()) {
+        Ok(Some(product)) => product,
+        Ok(None) => {
+            set_pending_switch(None);
+            select::clear_company_selector();
+            return Ok(false);
         }
-        Err(error) => reason.set(format!("{message}: {error}")),
-    }
-}
-
-#[cfg(all(not(target_arch = "wasm32"), not(unix)))]
-fn reconnect(mut reason: Signal<String>) {
-    reason.set("verification passed; restart the launcher to open the product".to_owned());
+        Err(error) => {
+            set_pending_switch(None);
+            select::clear_company_selector();
+            return Err(error);
+        }
+    };
+    select::bind_company_selector(company);
+    set_pending_switch(Some(root(product)));
+    Ok(true)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -112,22 +130,59 @@ fn scrub_link() -> bool {
         return false;
     };
     let location = window.location();
-    let combined = format!(
-        "{}{}",
-        location.search().unwrap_or_default(),
-        location.hash().unwrap_or_default()
-    );
+    let (Ok(search), Ok(hash), Ok(path)) = (
+        location.search(),
+        location.hash(),
+        location.pathname(),
+    ) else {
+        return false;
+    };
+    let combined = format!("{search}{hash}");
     let scrubbed = erpx_ui::scrubbed_search(&combined);
     if scrubbed == combined {
         return true;
     }
-    let url = format!("{}{}", location.pathname().unwrap_or_default(), scrubbed);
-    scrub_url(&url)
+    if !scrub_url(&format!("{path}{scrubbed}")) {
+        return false;
+    }
+    let (Ok(search), Ok(hash)) = (location.search(), location.hash()) else {
+        return false;
+    };
+    let combined = format!("{search}{hash}");
+    erpx_ui::scrubbed_search(&combined) == combined
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn scrub_link() -> bool {
     true
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn canonical_account_url(path: &str, host: Option<&str>) -> bool {
+    host.is_some_and(select::account_host)
+        && (select::account_entry_path(path) || shared_entry(path))
+}
+
+#[cfg(not(any(target_arch = "wasm32", test)))]
+fn canonical_account_url(_path: &str, _host: Option<&str>) -> bool {
+    false
+}
+
+#[allow(dead_code)]
+#[component]
+fn AccountScrubRoot() -> Element {
+    use_effect(|| {
+        if !scrub_link() {
+            let _ = DENIED.set(
+                "account link could not be secured; request a new account link".to_owned(),
+            );
+            set_pending_switch(None);
+            select::clear_company_selector();
+        }
+    });
+    rsx! {
+        { account::AccountStandalone() }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -219,17 +274,25 @@ fn CatalogDenied() -> Element {
             Some(value) if denied_scoped.read().as_ref() == Some(value) => None,
             _ => scoped.clone(),
         };
-        match catalog::open_scoped(select::selected(), effective) {
-            Ok(Some(_product)) => reconnect(reason),
-            Ok(None) => reason.set("no product is selected; choose a product to launch".to_owned()),
+        match catalog::open_scoped(select::selected(), effective.clone()) {
+            Ok(Some(product)) => {
+                select::bind_company_selector(effective);
+                set_pending_switch(Some(root(product)));
+            }
+            Ok(None) => {
+                set_pending_switch(None);
+                select::clear_company_selector();
+                denied_scoped.set(None);
+                reason.set("no product is selected; choose a product to launch".to_owned());
+            }
             Err(error) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 eprintln!("erpx launcher: {error}");
-                if catalog::context_required(&error) {
+                set_pending_switch(None);
+                if catalog::context_required(&error) && scoped.is_some() {
+                    denied_scoped.set(scoped);
+                } else {
                     select::clear_company_selector();
-                    if scoped.is_some() {
-                        denied_scoped.set(scoped);
-                    }
                 }
                 reason.set(error);
             }
@@ -285,7 +348,18 @@ fn RecoveryRoot() -> Element {
 
 #[component]
 fn ProductRoot() -> Element {
+    let _session = erpx_ui::provide_live_session();
     let _selector = erpx_ui::provide_company_selector();
+    if let Some(app) = (*PRODUCT_SWITCH.read()).or_else(pending_switch) {
+        return rsx! {
+            { app() }
+        };
+    }
+    if switch_attempted() {
+        return rsx! {
+            { CatalogDenied() }
+        };
+    }
     match PRODUCT_APP.get().copied() {
         Some(app) => rsx! {
             { app() }
@@ -298,7 +372,13 @@ fn ProductRoot() -> Element {
 
 #[component]
 fn DeniedRoot() -> Element {
+    let _session = erpx_ui::provide_live_session();
     let _selector = erpx_ui::provide_company_selector();
+    if let Some(app) = (*PRODUCT_SWITCH.read()).or_else(pending_switch) {
+        return rsx! {
+            { app() }
+        };
+    }
     rsx! {
         { CatalogDenied() }
     }
@@ -347,23 +427,22 @@ fn document_cookies(document: &web_sys::Document) -> String {
 #[component]
 fn ShellRoot() -> Element {
     let tick = select::use_route_tick();
-    let mut seen_tick = use_signal(|| tick);
-    let mut epoch = use_signal(|| 0u64);
-    let traversed = *seen_tick.read() != tick;
-    if traversed {
-        seen_tick.set(tick);
-        match history_action(current_entry(), traversed) {
-            HistoryAction::Keep => {}
-            HistoryAction::Reseat => {
-                let next = epoch.read().wrapping_add(1);
-                epoch.set(next);
+    let seen_tick = use_signal(|| tick);
+    let mut refresh = seen_tick;
+    let mut traversal_effect = use_effect(move || {
+        if *refresh.read() != tick {
+            refresh.set(tick);
+            match history_action(current_entry(), true) {
+                HistoryAction::Keep | HistoryAction::Reseat => {}
+                HistoryAction::Reload => reload_now(),
             }
-            HistoryAction::Reload => reload_now(),
         }
+    });
+    if *seen_tick.read() != tick {
+        traversal_effect.mark_dirty();
     }
-    let epoch_now = *epoch.read();
     rsx! {
-        div { key: "{epoch_now}",
+        div { key: "{tick}",
             { ShellBody() }
         }
     }
@@ -371,7 +450,18 @@ fn ShellRoot() -> Element {
 
 #[component]
 fn ShellBody() -> Element {
+    let _session = erpx_ui::provide_live_session();
     let _selector = erpx_ui::provide_company_selector();
+    if let Some(app) = (*PRODUCT_SWITCH.read()).or_else(pending_switch) {
+        return rsx! {
+            { app() }
+        };
+    }
+    if switch_attempted() {
+        return rsx! {
+            { CatalogDenied() }
+        };
+    }
     rsx! {
         { erpx_ui::FoundationScreen() }
     }
@@ -403,6 +493,7 @@ fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
         select::Product::Admin => admin::AdminStandalone,
         select::Product::Forms => forms::FormsStandalone,
         select::Product::Booking => booking::BookingStandalone,
+        select::Product::Operations => operations::OperationsStandalone,
     }
 }
 
@@ -516,6 +607,7 @@ fn live_restored(product: select::Product) -> bool {
     let stand = select::stand("APPS");
     let (_, work, denied) = select::live_window_context(&stand.base, &stand.slug, &stand.headers);
     if denied {
+        select::clear_company_selector();
         return false;
     }
     let port = workspace_choice::HttpChoicePort::new(
@@ -630,7 +722,14 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
             } else {
                 match catalog::open(Some(product)) {
                     Ok(Some(product)) => {
-                        let _ = PRODUCT_APP.set(root(product));
+                        let app = if product == select::Product::Account
+                            && canonical_account_url(&path, host.as_deref())
+                        {
+                            AccountScrubRoot
+                        } else {
+                            root(product)
+                        };
+                        let _ = PRODUCT_APP.set(app);
                         Some(ProductRoot)
                     }
                     Ok(None) => {
@@ -643,6 +742,7 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
                     Err(reason) => {
                         #[cfg(not(target_arch = "wasm32"))]
                         eprintln!("erpx launcher: {reason}");
+                        select::clear_company_selector();
                         let _ = DENIED.set(reason);
                         None
                     }
@@ -667,23 +767,45 @@ fn main() {
 }
 
 #[cfg(all(feature = "blitz", not(target_arch = "wasm32")))]
+static BLITZ_APP: std::sync::OnceLock<fn() -> dioxus::prelude::Element> =
+    std::sync::OnceLock::new();
+
+#[cfg(all(feature = "blitz", not(target_arch = "wasm32")))]
+#[component]
+fn BlitzRoot() -> Element {
+    match BLITZ_APP.get().copied() {
+        Some(app) => rsx! {
+            { app() }
+        },
+        None => rsx! {
+            { ShellRoot() }
+        },
+    }
+}
+
+#[cfg(all(feature = "blitz", not(target_arch = "wasm32")))]
 fn main() {
     discover_local_client();
+    let font = include_bytes!("../../../public/fonts/NotoSansThai.ttf");
+    let mut font_ctx = dioxus::native::build_single_font_ctx(font);
+    font_ctx.collection.load_system_fonts();
     let window = dioxus::native::WindowAttributes::default()
         .with_title("ERPX · My inbox")
         .with_surface_size(dioxus::native::LogicalSize::new(1180.0, 840.0));
-    let config = dioxus::native::Config::default().with_window_attributes(window);
-    if run_mode_denied() {
-        dioxus::native::launch_cfg(DeniedRoot, vec![], vec![Box::new(config)]);
-        return;
-    }
-    match start() {
-        Some(app) => dioxus::native::launch_cfg(app, vec![], vec![Box::new(config)]),
-        None if DENIED.get().is_some() => {
-            dioxus::native::launch_cfg(DeniedRoot, vec![], vec![Box::new(config)])
+    let config = dioxus::native::Config::default()
+        .with_window_attributes(window)
+        .with_font_ctx(font_ctx);
+    let app = if run_mode_denied() {
+        DeniedRoot
+    } else {
+        match start() {
+            Some(app) => app,
+            None if DENIED.get().is_some() => DeniedRoot,
+            None => ShellRoot,
         }
-        None => dioxus::native::launch_cfg(ShellRoot, vec![], vec![Box::new(config)]),
-    }
+    };
+    let _ = BLITZ_APP.set(app);
+    dioxus::native::launch_cfg(BlitzRoot, vec![], vec![Box::new(config)]);
 }
 
 #[cfg(all(not(feature = "blitz"), target_arch = "wasm32"))]
@@ -726,6 +848,106 @@ mod tests {
         let from = source.find(start).expect(start);
         let to = source[from..].find(end).expect(end) + from;
         &source[from..to]
+    }
+
+    #[test]
+    fn native_product_switch_verifies_catalog_before_routing() {
+        let source = include_str!("main.rs");
+        let switch = part(source, "pub(crate) fn switch_product", "#[cfg(target_arch = \"wasm32\")]");
+        let verify = switch.find("catalog::open_scoped(Some(product), company.clone())").expect("catalog verify");
+        let bind = switch.find("select::bind_company_selector(company)").expect("bind selector");
+        let route = switch.find("set_pending_switch(Some(root(product)))").expect("product route");
+        assert!(verify < bind && bind < route);
+        for arm in ["Ok(None)", "Err(error)"] {
+            let failed = switch.find(arm).expect("failed switch");
+            let cleared_route = failed
+                + switch[failed..]
+                    .find("set_pending_switch(None)")
+                    .expect("clear stale product switch");
+            let cleared = failed
+                + switch[failed..]
+                    .find("select::clear_company_selector()")
+                    .expect("clear on failed switch");
+            assert!(failed < cleared_route && cleared_route < cleared && cleared < bind);
+        }
+        assert_eq!(switch.matches("set_pending_switch(None)").count(), 2);
+        assert_eq!(switch.matches("select::bind_company_selector").count(), 1);
+        assert!(!switch.contains("go("));
+        assert!(!switch.contains("set_var"));
+        assert!(!switch.contains("reconnect"));
+        let root_at = source.find("fn ProductRoot").expect("product root");
+        let denied_at = source.find("fn DeniedRoot").expect("denied root");
+        let product_root = &source[root_at..denied_at];
+        assert!(product_root.contains("*PRODUCT_SWITCH.read()"));
+        assert!(product_root.contains("pending_switch"));
+        assert!(product_root.contains("PRODUCT_APP.get().copied()"));
+    }
+
+    #[test]
+    fn catalog_denied_retry_activates_verified_product_in_process() {
+        let source = include_str!("main.rs");
+        let denied = part(source, "fn CatalogDenied", "fn RecoveryRoot");
+        let verify = denied
+            .find("catalog::open_scoped(select::selected(), effective.clone())")
+            .expect("catalog verify");
+        let bind = denied.find("select::bind_company_selector(effective)").expect("bind selector");
+        let route = denied.find("set_pending_switch(Some(root(product)))").expect("in-process route");
+        assert!(verify < bind && bind < route);
+        assert!(!denied.contains("reconnect"));
+        assert!(!denied.contains(".exec()"));
+        assert!(!denied.contains("reload"));
+        let failed = denied.find("Ok(None)").expect("failed retry");
+        let rest = &denied[failed..];
+        let cleared_route = rest.find("set_pending_switch(None)").expect("clear stale switch");
+        let cleared = rest.find("select::clear_company_selector()").expect("clear selector");
+        assert!(cleared_route < cleared);
+        let failed = denied.find("Err(error)").expect("failed retry");
+        let rest = &denied[failed..];
+        let cleared_route = rest.find("set_pending_switch(None)").expect("clear stale switch");
+        let required = rest.find("catalog::context_required(&error)").expect("context required");
+        let retained = rest.find("denied_scoped.set(scoped)").expect("retain tenant intent");
+        let cleared = rest.find("select::clear_company_selector()").expect("clear selector");
+        assert!(cleared_route < required && required < retained && retained < cleared);
+        let root = part(source, "fn DeniedRoot", "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\nenum Entry");
+        assert!(root.contains("*PRODUCT_SWITCH.read()"));
+        assert!(root.contains("pending_switch"));
+        assert!(root.contains("{ CatalogDenied() }"));
+        assert!(!source.contains(&format!("fn {}", "reconnect")));
+    }
+
+    #[test]
+    fn product_root_denies_after_failed_switch_until_reverified() {
+        let source = include_str!("main.rs");
+        let root = part(source, "fn ProductRoot", "fn DeniedRoot");
+        let switch = root.find("*PRODUCT_SWITCH.read()").expect("verified switch");
+        let attempted = root.find("switch_attempted()").expect("attempted guard");
+        let denied = root.find("{ CatalogDenied() }").expect("explicit denied fallback");
+        let initial = root.find("PRODUCT_APP.get().copied()").expect("initial product");
+        assert!(switch < attempted && attempted < denied && denied < initial);
+        assert!(root.contains("provide_live_session"));
+        let first = super::root(super::select::Product::Finance);
+        super::set_pending_switch(None);
+        assert!(super::switch_attempted());
+        assert_eq!(super::pending_switch(), None);
+        super::set_pending_switch(Some(first));
+        assert!(super::switch_attempted());
+        assert_eq!(super::pending_switch(), Some(first));
+        super::set_pending_switch(None);
+        assert!(super::switch_attempted());
+    }
+
+    #[test]
+    fn pending_product_switch_transitions_clear_stale_activation() {
+        let first = super::root(super::select::Product::Finance);
+        let second = super::root(super::select::Product::Sales);
+        super::set_pending_switch(Some(first));
+        assert_eq!(super::pending_switch(), Some(first));
+        super::set_pending_switch(None);
+        assert_eq!(super::pending_switch(), None);
+        super::set_pending_switch(Some(second));
+        assert_eq!(super::pending_switch(), Some(second));
+        super::set_pending_switch(None);
+        assert_eq!(super::pending_switch(), None);
     }
 
     #[test]
@@ -884,6 +1106,25 @@ mod tests {
         let gate = plain.find("run_mode_denied()").expect("run mode gate");
         let start = plain.find("match start()").expect("start");
         assert!(gate < start);
+    }
+
+    #[test]
+    fn native_blitz_main_registers_bundled_thai_font_with_system_fallback() {
+        let source = include_str!("main.rs");
+        let native = part(
+            source,
+            "#[cfg(all(feature = \"blitz\", not(target_arch = \"wasm32\")))]",
+            "#[cfg(all(not(feature = \"blitz\"), target_arch = \"wasm32\"))]",
+        );
+        let font = native
+            .find("include_bytes!(\"../../../public/fonts/NotoSansThai.ttf\")")
+            .expect("bundled Thai font");
+        let ctx = native.find("build_single_font_ctx(font)").expect("font context");
+        let system = native
+            .find("font_ctx.collection.load_system_fonts()")
+            .expect("system font fallback");
+        let config = native.find(".with_font_ctx(font_ctx)").expect("font config");
+        assert!(font < ctx && ctx < system && system < config);
     }
 
     #[test]
@@ -1689,8 +1930,9 @@ mod tests {
         let source = include_str!("main.rs");
         let shell = part(source, "fn ShellRoot", "fn root(");
         assert!(shell.contains("select::use_route_tick()"));
-        assert!(shell.contains("history_action(current_entry(), traversed)"));
-        assert!(shell.contains("key: \"{epoch_now}\""));
+        assert!(shell.contains("history_action(current_entry(), true)"));
+        assert!(shell.contains("traversal_effect.mark_dirty()"));
+        assert!(shell.contains("key: \"{tick}\""));
         let product = part(source, "fn ProductRoot", "fn DeniedRoot");
         assert!(!product.contains("use_route_tick"));
         assert!(!product.contains("reload_now"));
@@ -1787,6 +2029,39 @@ mod tests {
     }
 
     #[test]
+    fn product_roots_provide_live_session_before_standalone_transports() {
+        let source = include_str!("main.rs");
+        let product = part(source, "fn ProductRoot", "fn DeniedRoot");
+        let session = product
+            .find("erpx_ui::provide_live_session()")
+            .expect("product live session");
+        let app = product.find("{ app() }").expect("standalone app");
+        assert!(session < app);
+        let denied = part(
+            source,
+            "fn DeniedRoot",
+            "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\nenum Entry",
+        );
+        let session = denied
+            .find("erpx_ui::provide_live_session()")
+            .expect("denied live session");
+        let switched = denied.find("{ app() }").expect("switched app");
+        let retry = denied.find("{ CatalogDenied() }").expect("denied retry");
+        assert!(session < switched && session < retry);
+        let shell = part(source, "fn ShellBody", "fn root(");
+        let shell_session = shell
+            .find("erpx_ui::provide_live_session()")
+            .expect("shell live session");
+        let shell_switched = shell.find("{ app() }").expect("shell switched app");
+        let shell_denied = shell.find("{ CatalogDenied() }").expect("shell denied retry");
+        assert!(shell_session < shell_switched && shell_session < shell_denied);
+        let production = source.split("#[cfg(test)]").next().expect("production");
+        assert_eq!(production.matches("erpx_ui::provide_live_session()").count(), 3);
+        assert!(!production.contains("static SESSION"));
+        assert!(!production.contains("SessionHandle::new()"));
+    }
+
+    #[test]
     fn start_denies_before_example_and_shell_reseat_remounts_selector() {
         let source = include_str!("main.rs");
         let start = part(source, "fn start()", "fn main()");
@@ -1797,7 +2072,7 @@ mod tests {
         let shell = part(source, "fn ShellRoot", "fn root(");
         let root_only = part(shell, "fn ShellRoot", "fn ShellBody");
         assert!(!root_only.contains("provide_company_selector"));
-        let key = root_only.find("key: \"{epoch_now}\"").expect("reseat key");
+        let key = root_only.find("key: \"{tick}\"").expect("reseat key");
         let body_call = root_only.find("{ ShellBody() }").expect("shell body");
         assert!(key < body_call);
         let body = part(source, "fn ShellBody", "fn root(");
@@ -1805,4 +2080,115 @@ mod tests {
         let screen = body.find("FoundationScreen").expect("screen");
         assert!(provider < screen);
     }
+
+    #[test]
+    fn native_blitz_launch_has_no_synchronous_endpoint_gate() {
+        let source = include_str!("main.rs");
+        let production = source.split("#[cfg(test)]").next().expect("production");
+        assert!(!production.contains("endpoint_reachable"));
+        assert!(!production.contains("endpoint_target"));
+        assert!(!production.contains("ConnectionRoot"));
+        assert!(!production.contains("to_socket_addrs"));
+        assert!(!production.contains("connect_timeout"));
+        let main = part(
+            source,
+            "#[cfg(all(feature = \"blitz\", not(target_arch = \"wasm32\")))]\nfn main()",
+            "#[cfg(all(not(feature = \"blitz\"), target_arch = \"wasm32\"))]",
+        );
+        let denied = main.find("DENIED.get().is_some()").expect("denied arm");
+        let shell = main.find("None => ShellRoot,").expect("shell fallback");
+        let registered = main.find("BLITZ_APP.set(app)").expect("blitz app registration");
+        let launch = main.find("launch_cfg(BlitzRoot").expect("blitz root launch");
+        assert!(denied < shell && shell < registered && registered < launch);
+        assert_eq!(main.matches("launch_cfg(BlitzRoot").count(), 1);
+        assert_eq!(main.matches("launch_cfg(").count(), 1);
+        let root = part(
+            source,
+            "#[cfg(all(feature = \"blitz\", not(target_arch = \"wasm32\")))]\n#[component]\nfn BlitzRoot()",
+            "#[cfg(all(feature = \"blitz\", not(target_arch = \"wasm32\")))]\nfn main()",
+        );
+        let app = root.find("{ app() }").expect("registered app delegation");
+        let fallback = root.find("{ ShellRoot() }").expect("shell fallback");
+        assert!(root.find("BLITZ_APP.get().copied()").expect("blitz app lookup") < app);
+        assert!(app < fallback);
+        assert_eq!(root.matches("launch_cfg(").count(), 0);
+    }
+
+    #[test]
+    fn canonical_account_url_accepts_only_account_hosts_at_account_entries() {
+        let account = Some("account-dev-erpx.jesadakorn.com");
+        for path in [
+            "/verify-email",
+            "/reset-password",
+            "/dom/reset-password",
+            "/activate",
+            "/login",
+            "/legal-portal/enroll",
+            "/",
+            "/product-entry",
+        ] {
+            assert!(super::canonical_account_url(path, account), "{path}");
+        }
+        assert!(super::canonical_account_url(
+            "/verify-email",
+            Some("ACCOUNT-DEV-ERPX.JESADAKORN.COM:443")
+        ));
+        assert!(super::canonical_account_url(
+            "/activate",
+            Some("account.erpxbrowser.test:3102")
+        ));
+        for (path, host) in [
+            ("/verify-email", Some("acme.jesadakorn.com")),
+            ("/verify-email", Some("evil.example")),
+            ("/verify-email", None),
+            ("/finance/documents", account),
+            ("/product-entry/", account),
+            ("/legal-portal/continue", account),
+        ] {
+            assert!(!super::canonical_account_url(path, host), "{path} on {host:?}");
+        }
+    }
+
+    #[test]
+    fn canonical_account_scrub_runs_after_consumption_and_denies_on_failure() {
+        let source = include_str!("main.rs");
+        let production = source.split("#[cfg(test)]").next().expect("production");
+        let start = part(source, "fn start()", "fn main()");
+        let consumed = start.find("recovery_page()").expect("recovery consumed");
+        let scrubbed = start.find("scrub_link()").expect("recovery scrub");
+        let stored = start.find("RECOVERY.set(page)").expect("recovery stored");
+        assert!(consumed < scrubbed && scrubbed < stored);
+        let verified = start
+            .find("catalog::open(Some(product))")
+            .expect("catalog verify");
+        let gated = start
+            .find("canonical_account_url(&path, host.as_deref())")
+            .expect("canonical account gate");
+        let wrapped = start.find("AccountScrubRoot").expect("scrub wrapper");
+        let registered = start.find("PRODUCT_APP.set(app)").expect("app registration");
+        assert!(verified < gated && gated < wrapped && wrapped < registered);
+        assert!(start.contains("product == select::Product::Account"));
+        let wrapper = part(source, "fn AccountScrubRoot", "fn local_client_path");
+        let effect = wrapper.find("use_effect(||").expect("mount effect");
+        let scrub = wrapper.find("if !scrub_link()").expect("scrub after mount");
+        let denied = wrapper.find("set_pending_switch(None)").expect("denied switch");
+        let cleared = wrapper
+            .find("select::clear_company_selector()")
+            .expect("selector cleared");
+        let mounted = wrapper
+            .find("account::AccountStandalone()")
+            .expect("account mount");
+        assert!(effect < scrub && scrub < denied && denied < cleared && cleared < mounted);
+        assert_eq!(production.matches("AccountScrubRoot").count(), 2);
+        assert!(production.contains("select::Product::Account => account::AccountStandalone"));
+        assert!(production.contains("fn scrub_link() -> bool {\n    true\n}"));
+        let blitz = part(
+            source,
+            "#[cfg(all(feature = \"blitz\", not(target_arch = \"wasm32\")))]\n#[component]\nfn BlitzRoot()",
+            "#[cfg(all(feature = \"blitz\", not(target_arch = \"wasm32\")))]\nfn main()",
+        );
+        assert!(!blitz.contains("scrub"));
+        assert!(!blitz.contains("AccountScrubRoot"));
+    }
+
 }

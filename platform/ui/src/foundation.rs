@@ -173,10 +173,92 @@ fn is_conflict_message(message: &str) -> bool {
     message.contains("WORKSPACE_PREFERENCE_CHANGED")
 }
 
+fn http_typed_code(message: &str) -> Option<(u16, &str)> {
+    let rest = message.strip_prefix("http ")?;
+    let (status, rest) = rest.split_once(' ')?;
+    if status.is_empty() || !status.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let status: u16 = status.parse().ok()?;
+    let code = rest.split(':').next()?;
+    if code.is_empty()
+        || !code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return None;
+    }
+    if rest.len() > code.len() && !rest[code.len()..].starts_with(": ") {
+        return None;
+    }
+    Some((status, code))
+}
+
+fn is_company_required_message(message: &str) -> bool {
+    matches!(
+        http_typed_code(message),
+        Some((409, "COMPANY_REQUIRED") | (409, "COMPANY_CONTEXT_REQUIRED"))
+    )
+}
+
+fn company_switch_needed(
+    recovery: bool,
+    expired: bool,
+    origin_error: bool,
+    company_less: bool,
+    conflict: Option<&str>,
+) -> bool {
+    !recovery
+        && !expired
+        && !origin_error
+        && company_less
+        && conflict.is_some_and(is_company_required_message)
+}
+
+fn visible_load_retry(
+    company_switch: bool,
+    load_error: Option<&str>,
+    conflict: Option<&str>,
+) -> Option<String> {
+    if company_switch {
+        return None;
+    }
+    preserved_error(load_error).filter(|message| Some(message.as_str()) != conflict)
+}
+
 fn is_context_conflict_message(message: &str) -> bool {
-    message.contains("WORK_CONTEXT_CHANGED")
-        || message.contains("COMPANY_REQUIRED")
-        || message.contains("COMPANY_CONTEXT_REQUIRED")
+    message.contains("WORK_CONTEXT_CHANGED") || is_company_required_message(message)
+}
+
+fn picked_conflict(
+    error: Option<&str>,
+    load_error: Option<&str>,
+    work_error: Option<&str>,
+    choice: Option<&str>,
+    less: bool,
+) -> Option<String> {
+    let sources = [error, load_error, work_error, choice];
+    let typed = less.then(|| {
+        sources
+            .iter()
+            .copied()
+            .flatten()
+            .find(|message| is_company_required_message(message))
+    });
+    typed
+        .flatten()
+        .or_else(|| {
+            sources
+                .iter()
+                .copied()
+                .flatten()
+                .find(|message| is_context_conflict_message(message))
+        })
+        .map(str::to_owned)
+}
+
+fn company_less(work: Option<&erpx_client::WorkContext>) -> bool {
+    work.is_none_or(|work| !valid_company_selector(work.company_id().unwrap_or_default()))
 }
 
 fn is_denial_message(message: &str) -> bool {
@@ -311,12 +393,18 @@ pub fn provide_company_selector() -> CompanySelector {
     use_context_provider(|| CompanySelector { confirmed })
 }
 
+fn try_context<T: Clone + 'static>() -> Option<T> {
+    let runtime = dioxus::dioxus_vdom::Runtime::try_current()?;
+    runtime.try_current_scope_id()?;
+    try_consume_context::<T>()
+}
+
 pub fn company_selector() -> Option<String> {
-    try_consume_context::<CompanySelector>().and_then(|selector| selector.get())
+    try_context::<CompanySelector>().and_then(|selector| selector.get())
 }
 
 fn company_snapshot() -> Option<Confirmed> {
-    try_consume_context::<CompanySelector>().and_then(|selector| selector.snapshot())
+    try_context::<CompanySelector>().and_then(|selector| selector.snapshot())
 }
 
 fn selector_next(
@@ -417,7 +505,7 @@ fn stored_company_selector() -> Option<String> {
 }
 
 fn apply_company_selector(work: Option<&erpx_client::WorkContext>, expired: bool, denied: bool) {
-    let selector = try_consume_context::<CompanySelector>();
+    let selector = try_context::<CompanySelector>();
     apply_selector(selector.as_ref(), work, expired, denied);
 }
 
@@ -839,6 +927,12 @@ fn agent_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[
             || tiles.iter().any(|tile| area_term(tile) == "agent"))
 }
 
+fn commercial_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
+    area == Some("commercial")
+        && (sections.iter().any(|section| section.id() == "commercial")
+            || tiles.iter().any(|tile| area_term(tile) == "commercial"))
+}
+
 fn catalog_active(
     area: Option<&str>,
     sections: &[erpx_client::Section],
@@ -888,6 +982,7 @@ fn in_area(row: &Row, area: &str) -> bool {
 enum FinanceRecord {
     Bank,
     YearClosings,
+    Reports,
     InvoiceSection(String, &'static str),
     Invoice(String),
     Journal(String),
@@ -919,6 +1014,22 @@ enum FinanceRecord {
 
 fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
     let href = row.href.as_deref()?;
+    match erpx_finance_product_ui::receipt_route::ReceiptRoute::parse(
+        href,
+        slug,
+        erpx_finance_product_ui::receipt_route::ReceiptRoutePolicy::LEGACY,
+    ) {
+        Ok(route) => {
+            let id = route.receipt_id()?;
+            if route.holding_slug() != slug
+                || row.source_id.as_deref().is_some_and(|source| source != id)
+            {
+                return None;
+            }
+            return Some(FinanceRecord::SalesReceipt(id.to_owned()));
+        }
+        Err(_) => {}
+    }
     let path = href.split(['?', '#']).next()?;
     let raw = path.strip_prefix('/').unwrap_or(path);
     if raw.contains("//") || raw.ends_with('/') {
@@ -950,11 +1061,13 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
         _ => &[][..],
     };
     match route {
-        ["bank"] | ["year-closings"] if query_section.is_none() && row.source_id.is_none() => {
-            return Some(if route[0] == "bank" {
-                FinanceRecord::Bank
-            } else {
-                FinanceRecord::YearClosings
+        ["bank"] | ["year-closings"] | ["reports"]
+            if query_section.is_none() && row.source_id.is_none() =>
+        {
+            return Some(match route[0] {
+                "bank" => FinanceRecord::Bank,
+                "reports" => FinanceRecord::Reports,
+                _ => FinanceRecord::YearClosings,
             });
         }
         ["invoices", id, tail @ ..] | ["documents", "invoices", id, tail @ ..] => {
@@ -1068,9 +1181,6 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
             {
                 let id = parts[3];
                 (FinanceRecord::SalesSettings, id, None)
-            } else if parts[0] == "finance" && parts[1] == "sales" && parts[2] == "receipts" {
-                let id = parts[3];
-                (FinanceRecord::SalesReceipt(id.to_string()), id, None)
             } else {
                 if parts[0] != "finance" || parts[1] != "tax" {
                     return None;
@@ -1133,38 +1243,11 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
                 (FinanceRecord::FixedAsset(id.to_string()), id, Some(parts[4]))
             } else if parts.len() == 5
                 && parts[0] == "finance"
-                && parts[1] == "documents"
-                && parts[2] == "sales"
-                && parts[3] == "receipts"
-            {
-                let id = parts[4];
-                (FinanceRecord::SalesReceipt(id.to_string()), id, None)
-            } else if parts.len() == 5
-                && parts[0] == "finance"
-                && parts[1] == slug
-                && !slug.is_empty()
-                && parts[2] == "sales"
-                && parts[3] == "receipts"
-            {
-                let id = parts[4];
-                (FinanceRecord::SalesReceipt(id.to_string()), id, None)
-            } else if parts.len() == 5
-                && parts[0] == "finance"
                 && parts[1] == "reports"
                 && parts[2] == "statement-packages"
             {
                 let id = parts[3];
                 (FinanceRecord::StatementPackage(id.to_string()), id, Some(parts[4]))
-            } else if parts.len() == 6
-                && parts[0] == "finance"
-                && parts[1] == slug
-                && !slug.is_empty()
-                && parts[2] == "documents"
-                && parts[3] == "sales"
-                && parts[4] == "receipts"
-            {
-                let id = parts[5];
-                (FinanceRecord::SalesReceipt(id.to_string()), id, None)
             } else if parts.len() == 5
                 && parts[0] == "finance"
                 && parts[1] == slug
@@ -1243,9 +1326,6 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
         }
     }
     if !record_id_ok(id) {
-        return None;
-    }
-    if matches!(&record, FinanceRecord::SalesReceipt(_)) && id.contains('%') {
         return None;
     }
     if !matches!(
@@ -1405,12 +1485,31 @@ fn section_query_ok(href: &str, want: &str) -> bool {
     true
 }
 
+fn notes_query_ok(href: &str) -> bool {
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let rest = &href[path.len()..];
+    !rest.split(['?', '#', '&', ';']).any(|pair| {
+        let key = pair.split('=').next().unwrap_or_default();
+        match pct_decode(key) {
+            Some(decoded) => {
+                let trimmed = decoded.trim_matches(|ch: char| ch <= ' ');
+                trimmed.eq_ignore_ascii_case("recordsection")
+                    || trimmed.eq_ignore_ascii_case("section")
+            }
+            None => true,
+        }
+    })
+}
+
 fn sales_record(row: &Row) -> Option<SalesRecord> {
     let href = row.href.as_deref()?;
     let path = href.split(['?', '#']).next().unwrap_or_default();
     let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     let (kind, raw) = match parts.as_slice() {
         ["commerce", "orders", id, "notes"] => (0, *id),
+        ["holdings", _, "customers-sales", "sales", "documents", "sales", id, "notes"] => {
+            (16, *id)
+        }
         ["commerce", "orders", id] => (1, *id),
         ["customer-followups", id] => (2, *id),
         ["customers-sales", "sales", "documents", "quote", id]
@@ -1470,7 +1569,18 @@ fn sales_record(row: &Row) -> Option<SalesRecord> {
         return None;
     }
     Some(match kind {
-        0 => SalesRecord::Notes(id),
+        0 => {
+            if !notes_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Notes(id)
+        }
+        16 => {
+            if !notes_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Notes(id)
+        }
         1 => {
             if !overview_query_ok(href) {
                 return None;
@@ -1529,6 +1639,20 @@ fn sales_record(row: &Row) -> Option<SalesRecord> {
             SalesRecord::Party(id, "overview".to_owned())
         }
     })
+}
+
+fn sales_record_scoped(row: &Row, slug: &str) -> Option<SalesRecord> {
+    let href = row.href.as_deref()?;
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    if matches!(
+        parts.as_slice(),
+        ["holdings", _, "customers-sales", "sales", "documents", "sales", _, "notes"]
+    ) && (slug.is_empty() || parts[1] != slug)
+    {
+        return None;
+    }
+    sales_record(row)
 }
 
 fn area_rows(rows: &[Row], area: Option<&str>) -> Vec<Row> {
@@ -2703,7 +2827,13 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
             message.set(Some(SAVED_CHOICE_TEXT.to_owned()));
         }
         Err(text) => {
-            if is_context_conflict_message(&text) {
+            if is_expiry_message(&text) {
+                {
+                    let guard = state.read();
+                    apply_company_selector(guard.0.work_context(), guard.0.session_expired(), true);
+                }
+                message.set(Some(SIGN_IN_TEXT.to_owned()));
+            } else if is_context_conflict_message(&text) {
                 {
                     let guard = state.read();
                     apply_company_selector(guard.0.work_context(), guard.0.session_expired(), true);
@@ -2739,12 +2869,15 @@ fn save_choice<P: erpx_client::InboxPort + 'static>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
 pub struct Live {
     fingerprint: Option<String>,
     blocked: Option<String>,
+    session: Arc<LiveSession>,
 }
 
 #[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
 pub struct Live {
     blocked: Option<String>,
 }
@@ -2805,11 +2938,69 @@ pub fn live_transport() -> Live {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct SessionHandle(Arc<LiveSession>);
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+pub struct SessionHandle;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SessionHandle {
+    pub fn new() -> Self {
+        Self(Arc::new(LiveSession::new()))
+    }
+
+    fn session(&self) -> Arc<LiveSession> {
+        Arc::clone(&self.0)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl SessionHandle {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+pub fn provide_live_session() -> SessionHandle {
+    use_context_provider(|| SessionHandle::new())
+}
+
+fn subtree_live_session() -> SessionHandle {
+    let ancestor = try_consume_context::<SessionHandle>();
+    use_context_provider(|| ancestor.unwrap_or_else(SessionHandle::new))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn shared_session() -> Arc<LiveSession> {
+    try_context::<SessionHandle>()
+        .map(|handle| handle.session())
+        .unwrap_or_else(|| Arc::new(LiveSession::new()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn live_transport() -> Live {
     match live_config() {
         Ok(config) => client_transport(config.fingerprint),
         Err(error) => blocked_transport(format!("client configuration invalid: {error}")),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn live_transport_with_session(handle: &SessionHandle) -> Live {
+    match live_config() {
+        Ok(config) => client_transport_with(config.fingerprint, handle.session()),
+        Err(error) => blocked_transport_with(
+            format!("client configuration invalid: {error}"),
+            handle.session(),
+        ),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn live_transport_with_session(_handle: &SessionHandle) -> Live {
+    Live { blocked: None }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2819,6 +3010,21 @@ pub fn account_transport(_origin: &str) -> Live {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn account_transport(origin: &str) -> Live {
+    account_transport_with(origin, shared_session())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn account_transport_with_session(origin: &str, handle: &SessionHandle) -> Live {
+    account_transport_with(origin, handle.session())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn account_transport_with_session(_origin: &str, _handle: &SessionHandle) -> Live {
+    Live { blocked: None }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn account_transport_with(origin: &str, session: Arc<LiveSession>) -> Live {
     match live_config() {
         Ok(config) => match account_pin(
             origin,
@@ -2827,18 +3033,29 @@ pub fn account_transport(origin: &str) -> Live {
             config.account_anchor.as_deref(),
             config.account_fingerprint.as_deref(),
         ) {
-            Ok(fingerprint) => client_transport(fingerprint),
-            Err(error) => blocked_transport(format!("account trust invalid: {error}")),
+            Ok(fingerprint) => client_transport_with(fingerprint, session),
+            Err(error) => blocked_transport_with(
+                format!("account trust invalid: {error}"),
+                session,
+            ),
         },
-        Err(error) => blocked_transport(format!("client configuration invalid: {error}")),
+        Err(error) => {
+            blocked_transport_with(format!("client configuration invalid: {error}"), session)
+        }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn client_transport(fingerprint: Option<String>) -> Live {
+    client_transport_with(fingerprint, shared_session())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn client_transport_with(fingerprint: Option<String>, session: Arc<LiveSession>) -> Live {
     Live {
         fingerprint,
         blocked: None,
+        session,
     }
 }
 
@@ -2849,9 +3066,15 @@ fn client_transport(_fingerprint: Option<String>) -> Live {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn blocked_transport(error: String) -> Live {
+    blocked_transport_with(error, shared_session())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn blocked_transport_with(error: String, session: Arc<LiveSession>) -> Live {
     Live {
         fingerprint: None,
         blocked: Some(error),
+        session,
     }
 }
 
@@ -3309,7 +3532,819 @@ fn pinned_curl_args(url: &str, pin: &str) -> Result<(String, std::path::PathBuf)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const JAR_LIMIT: usize = 65_536;
+#[cfg(not(target_arch = "wasm32"))]
+const JAR_MAX_LINES: usize = 512;
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+const BODY_LIMIT: usize = 16_777_216;
+
+#[cfg(not(target_arch = "wasm32"))]
+type JarKey = (String, String, u16, String);
+
+#[cfg(not(target_arch = "wasm32"))]
+struct LiveState {
+    epoch: u64,
+    jars: std::collections::HashMap<JarKey, String>,
+    revs: std::collections::HashMap<JarKey, u64>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct LiveSession {
+    state: std::sync::Mutex<LiveState>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LiveSession {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(LiveState {
+                epoch: 0,
+                jars: std::collections::HashMap::new(),
+                revs: std::collections::HashMap::new(),
+            }),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, LiveState> {
+        self.state.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn epoch(&self) -> u64 {
+        self.lock().epoch
+    }
+
+    fn clear(&self) {
+        let mut state = self.lock();
+        state.epoch += 1;
+        state.jars.clear();
+        state.revs.clear();
+    }
+
+    fn clear_if_epoch(&self, epoch: u64) -> bool {
+        let mut state = self.lock();
+        if state.epoch != epoch {
+            return false;
+        }
+        state.epoch += 1;
+        state.jars.clear();
+        state.revs.clear();
+        true
+    }
+
+    fn clear_if_snapshot(&self, key: &JarKey, epoch: u64, rev: u64) -> bool {
+        let mut state = self.lock();
+        if state.epoch != epoch || state.revs.get(key).copied().unwrap_or(0) != rev {
+            return false;
+        }
+        state.epoch += 1;
+        state.jars.clear();
+        state.revs.clear();
+        true
+    }
+
+    fn detach_for_logout(&self, key: &JarKey) -> String {
+        let mut state = self.lock();
+        let detached = state.jars.remove(key).unwrap_or_default();
+        state.jars.clear();
+        state.revs.clear();
+        state.epoch += 1;
+        detached
+    }
+
+    fn snapshot(&self, key: &JarKey) -> String {
+        self.snapshot_with_epoch(key).2
+    }
+
+    fn snapshot_with_epoch(&self, key: &JarKey) -> (u64, u64, String) {
+        let state = self.lock();
+        (
+            state.epoch,
+            state.revs.get(key).copied().unwrap_or(0),
+            state.jars.get(key).cloned().unwrap_or_default(),
+        )
+    }
+
+    fn replace_if_epoch(&self, key: JarKey, epoch: u64, rev: u64, text: String) -> bool {
+        if text.len() > JAR_LIMIT || !valid_jar(&text) {
+            return false;
+        }
+        let mut state = self.lock();
+        if state.epoch != epoch
+            || state.revs.get(&key).copied().unwrap_or(0) != rev
+        {
+            return false;
+        }
+        state.revs.insert(key.clone(), rev + 1);
+        state.jars.insert(key, text);
+        true
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn jar_key(url: &str) -> Option<(String, String, u16)> {
+    url_host_port(url)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn session_jar_key(url: &str, fingerprint: Option<&str>) -> Option<JarKey> {
+    let (scheme, host, port) = require_safe_url(url).ok()?;
+    Some((
+        scheme,
+        host,
+        port,
+        fingerprint.unwrap_or_default().to_owned(),
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn require_safe_url(url: &str) -> Result<(String, String, u16), String> {
+    let (scheme, host, port) =
+        url_host_port(url).ok_or_else(|| "curl request URL is invalid".to_owned())?;
+    if scheme == "https" || loopback_host(&host) {
+        Ok((scheme, host, port))
+    } else {
+        Err("curl request URL is invalid".to_owned())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuthTransition {
+    SignIn,
+    SignOut,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn auth_transition(url: &str) -> Option<AuthTransition> {
+    let rest = url.split_once("://")?.1;
+    let path = rest.split_once('/')?.1;
+    let path = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    for segment in path.split('/') {
+        match segment {
+            "sign-in" | "signin" | "sign_in" | "log-in" | "login" => {
+                return Some(AuthTransition::SignIn)
+            }
+            "logout" | "log-out" | "sign-out" | "signout" => {
+                return Some(AuthTransition::SignOut)
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn valid_jar(text: &str) -> bool {
+    if text.len() > JAR_LIMIT {
+        return false;
+    }
+    let mut lines = 0usize;
+    for line in text.lines() {
+        lines += 1;
+        if lines > JAR_MAX_LINES {
+            return false;
+        }
+        if line.is_empty() || line.starts_with('#') && !line.starts_with("#HttpOnly_") {
+            continue;
+        }
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 7 {
+            return false;
+        }
+        let (domain, tail, path, secure, expires, name, value) = (
+            fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6],
+        );
+        if domain.is_empty()
+            || domain.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+            || !matches!(tail, "TRUE" | "FALSE")
+            || !path.starts_with('/')
+            || path.chars().any(|ch| ch.is_control())
+            || !matches!(secure, "TRUE" | "FALSE")
+            || expires.is_empty()
+            || !expires.bytes().all(|byte| byte.is_ascii_digit())
+            || name.is_empty()
+            || name
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '=' | ';' | ' ' | '\t'))
+            || value.chars().any(|ch| ch.is_control())
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn jar_active(headers: &[(String, String)]) -> bool {
+    !headers
+        .iter()
+        .any(|(name, value)| name.eq_ignore_ascii_case("cookie") && !value.trim().is_empty())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn split_status_jar(text: &str) -> Option<(u16, Option<String>)> {
+    let rest = text.strip_prefix('\n')?;
+    let digits = rest.bytes().take_while(|byte| byte.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let status: u16 = rest[..digits].parse().ok()?;
+    let tail = &rest[digits..];
+    let jar = if tail.is_empty() {
+        Some(String::new())
+    } else if tail.starts_with("# Netscape HTTP Cookie File") {
+        Some(tail.to_owned())
+    } else {
+        None
+    };
+    Some((status, jar))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn anon_temp(data: &[u8]) -> Result<std::fs::File, String> {
+    anon_temp_with(data, |path: &std::path::Path| std::fs::remove_file(path))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn anon_temp_with(
+    data: &[u8],
+    remove: impl Fn(&std::path::Path) -> std::io::Result<()>,
+) -> Result<std::fs::File, String> {
+    use std::io::{Seek, Write};
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(3_000_000);
+    for _ in 0..16 {
+        let serial = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = pinned_temp_path(serial);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).read(true).create_new(true);
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                if remove(&path).is_err() {
+                    return Err("private temp file unavailable".into());
+                }
+                if file.write_all(data).is_err() || file.seek(std::io::SeekFrom::Start(0)).is_err() {
+                    return Err("private temp file unavailable".into());
+                }
+                return Ok(file);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("private temp file unavailable".into()),
+        }
+    }
+    Err("private temp file unavailable".into())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn split_dump(data: &[u8], marker: &str) -> Option<(u16, Vec<u8>, Vec<u8>)> {
+    let at = rfind_bytes(data, marker.as_bytes())?;
+    let after = data[at + marker.len()..].strip_prefix(b":")?;
+    let digits = after.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let status: u16 = std::str::from_utf8(&after[..digits]).ok()?.parse().ok()?;
+    let mut content = &data[..at];
+    if content.last() == Some(&b'\n') {
+        content = &content[..content.len() - 1];
+    }
+    loop {
+        let (head_end, sep_len) = match (
+            find_bytes(content, b"\r\n\r\n"),
+            find_bytes(content, b"\n\n"),
+        ) {
+            (Some(a), Some(b)) if a <= b => (a, 4),
+            (Some(_), Some(b)) => (b, 2),
+            (Some(a), None) => (a, 4),
+            (None, Some(b)) => (b, 2),
+            (None, None) => return None,
+        };
+        let head = &content[..head_end];
+        let first = head.split(|b| *b == b'\n').next().unwrap_or(&[]);
+        let code: u16 = std::str::from_utf8(first)
+            .ok()?
+            .trim()
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()?;
+        if code == 100 {
+            content = &content[head_end + sep_len..];
+            continue;
+        }
+        if code != status {
+            return None;
+        }
+        return Some((
+            status,
+            head.to_vec(),
+            content[head_end + sep_len..].to_vec(),
+        ));
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn jar_request_path(url: &str) -> Result<&str, String> {
+    let (_, rest) = url.split_once("://").ok_or_else(|| "invalid native request URL".to_owned())?;
+    let target = rest.split(['?', '#']).next().unwrap_or_default();
+    let path = target.find('/').map(|index| &target[index..]).unwrap_or("/");
+    if path.contains('\\') || path.split('/').any(|part| matches!(part, "." | "..")) {
+        return Err("invalid native request path".to_owned());
+    }
+    Ok(path)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn jar_cookie_header(jar: &str, scheme: &str, host: &str, path: &str, now: u64) -> String {
+    let mut pairs: Vec<String> = Vec::new();
+    for raw in jar.lines() {
+        let raw = raw.trim_start();
+        if raw.is_empty() {
+            continue;
+        }
+        let line = raw.strip_prefix("#HttpOnly_").unwrap_or(raw);
+        if line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() != 7 {
+            continue;
+        }
+        if !fields[0].trim().trim_start_matches('.').eq_ignore_ascii_case(host) {
+            continue;
+        }
+        let cookie_path = fields[2];
+        if !cookie_path.starts_with('/')
+            || !path.starts_with(cookie_path)
+            || !(path == cookie_path
+                || cookie_path.ends_with('/')
+                || path.as_bytes().get(cookie_path.len()) == Some(&b'/'))
+        {
+            continue;
+        }
+        if fields[3] == "TRUE" && scheme != "https" {
+            continue;
+        }
+        match fields[4].parse::<u64>() {
+            Ok(expires) if expires == 0 || expires > now => {}
+            _ => continue,
+        }
+        let (name, value) = (fields[5], fields[6]);
+        if name.is_empty()
+            || name.bytes().any(|b| matches!(b, b'=' | b';' | b'\t' | 0..=32 | 127))
+            || value.bytes().any(|b| b == b';' || (b < 0x20 && b != b'\t') || b == 0x7f)
+        {
+            continue;
+        }
+        pairs.push(format!("{name}={value}"));
+    }
+    pairs.join("; ")
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn http_date_unix(text: &str) -> Option<u64> {
+    let tokens: Vec<&str> = text
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let month_at = tokens.iter().position(|token| {
+        matches!(
+            token.get(..3).map(str::to_ascii_lowercase).as_deref(),
+            Some(
+                "jan" | "feb" | "mar" | "apr" | "may" | "jun" | "jul" | "aug" | "sep" | "oct"
+                    | "nov" | "dec"
+            )
+        )
+    })?;
+    let month_name = tokens[month_at]
+        .get(..3)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let month = match month_name.as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" => 3,
+        "apr" => 4,
+        "may" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" => 10,
+        "nov" => 11,
+        _ => 12,
+    };
+    let digits = |index: usize| -> Option<u64> {
+        tokens
+            .get(index)
+            .filter(|token| token.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|token| token.parse::<u64>().ok())
+    };
+    let day = match digits(month_at.wrapping_sub(1)).filter(|_| month_at > 0) {
+        Some(day) => day,
+        None => digits(month_at + 1)?,
+    };
+    let time_at = (month_at + 2..tokens.len().saturating_sub(2)).find(|index| {
+        (0..3).all(|off| {
+            tokens
+                .get(index + off)
+                .is_some_and(|token| token.len() == 2 && token.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })?;
+    let hour = digits(time_at)?;
+    let minute = digits(time_at + 1)?;
+    let second = digits(time_at + 2)?;
+    let wide_year = tokens.iter().enumerate().find_map(|(index, token)| {
+        (index != time_at
+            && index != time_at + 1
+            && index != time_at + 2
+            && token.len() == 4
+            && token.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| token.parse::<u64>().ok())
+        .flatten()
+    });
+    let year = match wide_year {
+        Some(year) => year,
+        None => {
+            let short = digits(month_at + 1).filter(|year| *year < 100)?;
+            if short >= 70 {
+                1900 + short
+            } else {
+                2000 + short
+            }
+        }
+    };
+    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let shifted = if month <= 2 { year as i64 - 1 } else { year as i64 };
+    let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
+    let yoe = shifted - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let unix = days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64;
+    Some(if unix < 0 { 0 } else { unix as u64 })
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn jar_from_set_cookies(
+    head: &[u8],
+    previous: &str,
+    scheme: &str,
+    host: &str,
+    request_path: &str,
+    now: u64,
+) -> Option<String> {
+    let text = String::from_utf8_lossy(head).into_owned();
+    let mut entries: Vec<(String, String, String, String)> = Vec::new();
+    let mut pruned = false;
+    for raw in previous.lines() {
+        let raw = raw.trim_start();
+        if raw.is_empty() || raw.starts_with("# Netscape") {
+            continue;
+        }
+        let line = raw.strip_prefix("#HttpOnly_").unwrap_or(raw);
+        if line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() == 7 {
+            let expired = fields[4]
+                .trim()
+                .parse::<u64>()
+                .is_ok_and(|expires| expires != 0 && expires <= now);
+            if expired {
+                pruned = true;
+                continue;
+            }
+            entries.push((
+                fields[0].trim().trim_start_matches('.').to_ascii_lowercase(),
+                fields[5].to_owned(),
+                fields[2].to_owned(),
+                raw.to_owned(),
+            ));
+        }
+    }
+    let default_path = request_path
+        .rsplit_once('/')
+        .map(|(parent, _)| parent)
+        .filter(|parent| parent.starts_with('/'))
+        .unwrap_or("/");
+    let host_key = host.to_ascii_lowercase();
+    let mut saw = false;
+    for line in text.lines() {
+        let Some((name_header, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !name_header.trim().eq_ignore_ascii_case("set-cookie") {
+            continue;
+        }
+        let mut parts = value.trim().split(';');
+        let first = parts.next().unwrap_or("").trim();
+        let Some((name, cookie_value)) = first.split_once('=') else {
+            continue;
+        };
+        let name = name.trim();
+        let cookie_value = cookie_value.trim();
+        if name.is_empty()
+            || cookie_value
+                .bytes()
+                .any(|b| b < 0x20 || b == 0x7f || b == b'\t')
+        {
+            continue;
+        }
+        let mut path: Option<String> = None;
+        let mut secure = false;
+        let mut httponly = false;
+        let mut max_age: Option<i64> = None;
+        let mut expires_at: Option<u64> = None;
+        let mut domain_ok = true;
+        for attr in parts {
+            let attr = attr.trim();
+            if attr.is_empty() {
+                continue;
+            }
+            match attr.split_once('=') {
+                Some((an, av)) if an.trim().eq_ignore_ascii_case("path") => {
+                    let av = av.trim();
+                    if av.starts_with('/') {
+                        path = Some(av.to_owned());
+                    }
+                }
+                Some((an, av)) if an.trim().eq_ignore_ascii_case("domain") => {
+                    if !av.trim().trim_start_matches('.').eq_ignore_ascii_case(host) {
+                        domain_ok = false;
+                    }
+                }
+                Some((an, av)) if an.trim().eq_ignore_ascii_case("max-age") => {
+                    max_age = av.trim().parse::<i64>().ok();
+                }
+                Some((an, av)) if an.trim().eq_ignore_ascii_case("expires") => {
+                    expires_at = http_date_unix(av.trim());
+                }
+                _ => {
+                    if attr.eq_ignore_ascii_case("secure") {
+                        secure = true;
+                    }
+                    if attr.eq_ignore_ascii_case("httponly") {
+                        httponly = true;
+                    }
+                }
+            }
+        }
+        if !domain_ok || (secure && scheme != "https") {
+            continue;
+        }
+        let cookie_path = path.unwrap_or_else(|| default_path.to_owned());
+        let delete = |entries: &mut Vec<(String, String, String, String)>| {
+            entries.retain(|(d, n, p, _)| {
+                !(d.as_str() == host_key.as_str()
+                    && n.as_str() == name
+                    && p.as_str() == cookie_path.as_str())
+            });
+        };
+        if let Some(age) = max_age {
+            if age <= 0 {
+                delete(&mut entries);
+                saw = true;
+                continue;
+            }
+        } else if let Some(expires) = expires_at {
+            if expires <= now {
+                delete(&mut entries);
+                saw = true;
+                continue;
+            }
+        }
+        let expires = match max_age {
+            Some(age) if age > 0 => now.saturating_add(age as u64),
+            _ => expires_at.unwrap_or(0),
+        };
+        let rawline = format!(
+            "{}{}\tFALSE\t{}\t{}\t{}\t{}\t{}",
+            if httponly { "#HttpOnly_" } else { "" },
+            host,
+            cookie_path,
+            if secure { "TRUE" } else { "FALSE" },
+            expires,
+            name,
+            cookie_value
+        );
+        if let Some(entry) = entries.iter_mut().find(|(d, n, p, _)| {
+            d.as_str() == host_key.as_str()
+                && n.as_str() == name
+                && p.as_str() == cookie_path.as_str()
+        }) {
+            entry.3 = rawline;
+        } else {
+            entries.push((host_key.clone(), name.to_owned(), cookie_path, rawline));
+        }
+        saw = true;
+    }
+    if !saw && !pruned {
+        return None;
+    }
+    let mut out = String::from("# Netscape HTTP Cookie File\n");
+    for (_, _, _, rawline) in &entries {
+        out.push_str(rawline);
+        out.push('\n');
+    }
+    Some(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Live {
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    fn send_inner(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        logout_jar: Option<String>,
+    ) -> Result<erpx_client::TransportResponse, String> {
+        use std::io::Write;
+        let tool = curl_tool().ok_or_else(|| "curl unavailable at a trusted path".to_owned())?;
+        let pinned = match &self.fingerprint {
+            Some(pin) => Some(pinned_curl_args(url, pin)?),
+            None => None,
+        };
+        let jarred = jar_active(headers);
+        let key = if jarred {
+            Some(
+                session_jar_key(url, self.fingerprint.as_deref())
+                    .ok_or_else(|| "curl request URL is invalid".to_owned())?,
+            )
+        } else {
+            None
+        };
+        let (scheme, host, _port) = require_safe_url(url)?;
+        let request_path = jar_request_path(url)?;
+        let now = now_unix();
+        let (epoch, rev, jar_text) = if jarred {
+            match &logout_jar {
+                Some(text) => (self.session.epoch(), 0, text.clone()),
+                None => self
+                    .session
+                    .snapshot_with_epoch(key.as_ref().expect("jarred key")),
+            }
+        } else {
+            (0, 0, String::new())
+        };
+        let mut config = curl_config(headers)?.into_bytes();
+        if jarred {
+            let pairs = jar_cookie_header(&jar_text, &scheme, &host, request_path, now);
+            if !pairs.is_empty() {
+                let escaped = pairs.replace('\\', "\\\\").replace('"', "\\\"");
+                config.extend_from_slice(format!("cookie = \"{escaped}\"\n").as_bytes());
+            }
+        }
+        let config_file = anon_temp(&config)?;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let marker = format!("__erpx_status_{}_{}__", std::process::id(), seq);
+        let write_arg = format!("\n{marker}:%{{http_code}}\n");
+        let mut cmd = std::process::Command::new(tool);
+        cmd.args([
+            "-q",
+            "-sS",
+            "--proxy",
+            "",
+            "-X",
+            method,
+            "--max-time",
+            "20",
+            "--max-filesize",
+            "16777216",
+            "--max-redirs",
+            "0",
+            "-D",
+            "-",
+            "-w",
+            write_arg.as_str(),
+            "-K",
+            "/dev/fd/2",
+        ]);
+        if let Some((pin_arg, cert)) = &pinned {
+            cmd.args(["--pinnedpubkey", pin_arg, "--cacert"]);
+            cmd.arg(cert.as_os_str());
+        }
+        if body.is_some() {
+            cmd.args(["--data-binary", "@-"]);
+        }
+        cmd.arg(url)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::from(config_file));
+        let mut child = cmd.spawn().map_err(|_| "curl unavailable".to_owned())?;
+        let writer = match body {
+            Some(data) => {
+                let data = data.to_vec();
+                let mut pipe = child.stdin.take();
+                Some(std::thread::spawn(move || {
+                    if let Some(mut pipe) = pipe.take() {
+                        let _ = pipe.write_all(&data);
+                    }
+                }))
+            }
+            None => {
+                drop(child.stdin.take());
+                None
+            }
+        };
+        let mut stdout_pipe = child.stdout.take();
+        let stdout_limit = BODY_LIMIT + JAR_LIMIT + 4096;
+        let stdout_thread = std::thread::spawn(move || match stdout_pipe.take() {
+            Some(pipe) => drain_limited(pipe, stdout_limit),
+            None => (Vec::new(), false),
+        });
+        let status = child.wait().map_err(|_| "curl failed".to_owned())?;
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
+        let (stdout, overflow) = stdout_thread.join().unwrap_or_default();
+        if !status.success() || overflow {
+            return Err("curl failed".to_owned());
+        }
+        let Some((status, head, response_body)) = split_dump(&stdout, &marker) else {
+            return Err("curl response is missing its status".to_owned());
+        };
+        let response_body = String::from_utf8_lossy(&response_body).into_owned();
+        if jarred {
+            if status == 401 {
+                if logout_jar.is_some() {
+                    self.session.clear_if_epoch(epoch);
+                } else {
+                    self.session.clear_if_snapshot(
+                        key.as_ref().expect("jarred key"),
+                        epoch,
+                        rev,
+                    );
+                }
+                return Ok(erpx_client::TransportResponse {
+                    status,
+                    body: response_body,
+                });
+            }
+            if logout_jar.is_none() {
+                if let Some(new_jar) = jar_from_set_cookies(
+                    &head,
+                    &jar_text,
+                    &scheme,
+                    &host,
+                    request_path,
+                    now,
+                ) {
+                    self.session.replace_if_epoch(
+                        key.expect("jarred key"),
+                        epoch,
+                        rev,
+                        new_jar,
+                    );
+                }
+            }
+        }
+        Ok(erpx_client::TransportResponse {
+            status,
+            body: response_body,
+        })
+    }
+
     fn send(
         &self,
         method: &str,
@@ -3317,7 +4352,45 @@ impl Live {
         headers: &[(String, String)],
         body: Option<&[u8]>,
     ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.blocked {
+            return Err(error.clone());
+        }
+        require_safe_url(url)?;
+        let transition = auth_transition(url);
+        let mut logout_jar = None;
+        match transition {
+            Some(AuthTransition::SignOut) if jar_active(headers) => {
+                match session_jar_key(url, self.fingerprint.as_deref()) {
+                    Some(key) => logout_jar = Some(self.session.detach_for_logout(&key)),
+                    None => self.session.clear(),
+                }
+            }
+            Some(AuthTransition::SignOut) | Some(AuthTransition::SignIn) => self.session.clear(),
+            None => {}
+        }
+        let after_epoch = self.session.epoch();
+        let result = self.send_inner(method, url, headers, body, logout_jar);
+        if transition == Some(AuthTransition::SignOut) {
+            self.session.clear_if_epoch(after_epoch);
+        }
+        result
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(unix)))]
+    fn send_inner(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        _logout_jar: Option<String>,
+    ) -> Result<erpx_client::TransportResponse, String> {
         use std::io::Write;
+        if jar_active(headers) {
+            return Err(
+                "native in-memory cookie transport unavailable on this platform".into(),
+            );
+        }
         if let Some(error) = &self.blocked {
             return Err(error.clone());
         }
@@ -3327,6 +4400,19 @@ impl Live {
             None => None,
         };
         let config = curl_config(headers)?;
+        let key = jar_key(url);
+        let jarred = key.is_some() && jar_active(headers);
+        let config_file = if jarred {
+            Some(write_private_temp(config.as_bytes())?)
+        } else {
+            None
+        };
+        let out_file = if jarred {
+            Some(create_download_temp()?)
+        } else {
+            None
+        };
+        let stdin_data: Vec<u8> = if jarred { Vec::new() } else { config.into_bytes() };
         let body_file = match body {
             Some(data) => Some(write_private_temp(data)?),
             None => None,
@@ -3345,9 +4431,29 @@ impl Live {
             "20",
             "--max-filesize",
             "16777216",
-            "-K",
-            "-",
+            "--max-redirs",
+            "0",
         ]);
+        if jarred {
+            cmd.arg("-K");
+            cmd.arg(
+                config_file
+                    .as_ref()
+                    .expect("jarred config")
+                    .0
+                    .as_os_str(),
+            );
+            cmd.args(["-b", "-", "-c", "-", "-o"]);
+            cmd.arg(
+                out_file
+                    .as_ref()
+                    .expect("jarred output")
+                    .0
+                    .as_os_str(),
+            );
+        } else {
+            cmd.args(["-K", "-"]);
+        }
         if let Some((pin_arg, cert)) = &pinned {
             cmd.args(["--pinnedpubkey", pin_arg, "--cacert"]);
             cmd.arg(cert.as_os_str());
@@ -3362,27 +4468,37 @@ impl Live {
             .stderr(std::process::Stdio::piped());
         let mut child = cmd
             .spawn()
-            .map_err(|error| format!("curl unavailable: {error}"))?;
+            .map_err(|_| "curl unavailable".to_owned())?;
         let mut stdin = child.stdin.take();
         let writer = std::thread::spawn(move || {
             if let Some(mut pipe) = stdin.take() {
-                let _ = pipe.write_all(config.as_bytes());
+                let _ = pipe.write_all(&stdin_data);
             }
         });
         let output = child
             .wait_with_output()
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| "curl failed".to_owned())?;
         let _ = writer.join();
         drop(body_file);
         if !output.status.success() {
-            let text = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(if text.is_empty() {
-                "curl failed".to_owned()
-            } else {
-                text
-            });
+            return Err("curl failed".to_owned());
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        if jarred {
+            let Some((status, jar)) = split_status_jar(&text) else {
+                return Err("curl response is missing its status".to_owned());
+            };
+            let _ = jar;
+            let out = out_file.as_ref().expect("jarred output");
+            let bytes = std::fs::read(&out.0)
+                .map_err(|_| "curl response body is unavailable".to_owned())?;
+            drop(out_file);
+            drop(config_file);
+            return Ok(erpx_client::TransportResponse {
+                status,
+                body: String::from_utf8_lossy(&bytes).into_owned(),
+            });
+        }
         let Some(split) = text.rfind('\n') else {
             return Err("curl response is missing its status".to_owned());
         };
@@ -3421,6 +4537,7 @@ impl Live {
         if let Some(error) = &self.blocked {
             return Err(error.clone());
         }
+        require_safe_url(url).map_err(|_| refused())?;
         let tool = curl_tool().ok_or_else(|| "curl unavailable at a trusted path".to_owned())?;
         let pinned = match &self.fingerprint {
             Some(pin) => Some(pinned_curl_args(url, pin)?),
@@ -4411,7 +5528,45 @@ fn held_for_snapshot(
         .filter(|context| context.department() == snapshot.department_slug.as_deref())
 }
 
-fn live_inbox_with(selector: Option<CompanySelector>) -> (
+#[cfg(not(target_arch = "wasm32"))]
+type SessionArg = Arc<LiveSession>;
+
+#[cfg(target_arch = "wasm32")]
+type SessionArg = SessionHandle;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn client_for(session: &Option<Arc<LiveSession>>, fingerprint: Option<String>) -> Live {
+    match session {
+        Some(session) => client_transport_with(fingerprint, Arc::clone(session)),
+        None => client_transport(fingerprint),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn client_for(session: &Option<SessionHandle>, fingerprint: Option<String>) -> Live {
+    let _ = session;
+    client_transport(fingerprint)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn blocked_for(session: &Option<Arc<LiveSession>>, message: String) -> Live {
+    match session {
+        Some(session) => blocked_transport_with(message, Arc::clone(session)),
+        None => blocked_transport(message),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn blocked_for(session: &Option<SessionHandle>, message: String) -> Live {
+    let _ = session;
+    blocked_transport(message)
+}
+
+fn live_inbox_with(
+    selector: Option<CompanySelector>,
+    session: Option<SessionArg>,
+    apply: bool,
+) -> (
     erpx_client::Inbox<erpx_client::HttpInbox<Live>>,
     Option<String>,
     String,
@@ -4428,15 +5583,17 @@ fn live_inbox_with(selector: Option<CompanySelector>) -> (
                 default_base(),
                 String::new(),
                 headers,
-                blocked_transport(message.clone()),
+                blocked_for(&session, message.clone()),
             );
             let wrapped = erpx_client::Inbox::new(http);
-            apply_selector(selector.as_ref(), wrapped.work_context(), wrapped.session_expired(), false);
+            if apply {
+                apply_selector(selector.as_ref(), wrapped.work_context(), wrapped.session_expired(), false);
+            }
             return (wrapped, Some(message), String::new(), None);
         }
     };
     let slug = config.slug.clone();
-    let transport = client_transport(config.fingerprint.clone());
+    let transport = client_for(&session, config.fingerprint.clone());
     let mut http =
         erpx_client::HttpInbox::new(config.base.clone(), slug.clone(), headers, transport)
             .with_origin(config.anchor.clone())
@@ -4451,7 +5608,9 @@ fn live_inbox_with(selector: Option<CompanySelector>) -> (
     load_preference(&mut wrapped);
     let denied = error.as_deref().is_some_and(is_denial_message)
         || wrapped.work_error().is_some_and(is_denial_message);
-    apply_selector(selector.as_ref(), wrapped.work_context(), wrapped.session_expired(), denied);
+    if apply {
+        apply_selector(selector.as_ref(), wrapped.work_context(), wrapped.session_expired(), denied);
+    }
     (wrapped, error, slug, held)
 }
 
@@ -4462,7 +5621,7 @@ type InboxState = (
     Option<erpx_client::Context>,
 );
 
-fn live_inbox_shell() -> InboxState {
+fn live_inbox_shell_with(session: &Option<SessionArg>) -> InboxState {
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
@@ -4474,7 +5633,7 @@ fn live_inbox_shell() -> InboxState {
                 config.base.clone(),
                 slug.clone(),
                 headers,
-                client_transport(config.fingerprint.clone()),
+                client_for(session, config.fingerprint.clone()),
             )
             .with_origin(config.anchor.clone())
             .with_requested_company(stored_company_selector());
@@ -4488,7 +5647,7 @@ fn live_inbox_shell() -> InboxState {
                 default_base(),
                 String::new(),
                 headers,
-                blocked_transport(String::new()),
+                blocked_for(session, String::new()),
             );
             (erpx_client::Inbox::new(http), None, String::new(), None)
         }
@@ -4548,6 +5707,168 @@ fn defer_after_paints(run: impl FnOnce() + 'static) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct InboxSlot {
+    value: Option<InboxState>,
+    waker: Option<std::task::Waker>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct InboxRecv {
+    slot: Arc<std::sync::Mutex<InboxSlot>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::future::Future for InboxRecv {
+    type Output = Option<InboxState>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(value) = slot.value.take() {
+            return std::task::Poll::Ready(Some(value));
+        }
+        slot.waker = Some(cx.waker().clone());
+        std::task::Poll::Pending
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn inbox_denied(state: &InboxState) -> bool {
+    state.1.as_deref().is_some_and(is_denial_message)
+        || state.0.work_error().is_some_and(is_denial_message)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InboxEpochAction {
+    Drop,
+    Apply,
+    Refresh,
+    FailClosed,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn inbox_epoch_action(
+    current: bool,
+    loading: bool,
+    epoch_changed: bool,
+    denied: bool,
+    refreshes_left: u8,
+) -> InboxEpochAction {
+    if !current || !loading {
+        InboxEpochAction::Drop
+    } else if !epoch_changed {
+        InboxEpochAction::Apply
+    } else if !denied && refreshes_left > 0 {
+        InboxEpochAction::Refresh
+    } else {
+        InboxEpochAction::FailClosed
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_inbox_load(
+    state: Signal<InboxState>,
+    loading: Signal<bool>,
+    generation: Signal<u64>,
+    selector: Option<CompanySelector>,
+    session: Arc<LiveSession>,
+) {
+    spawn_inbox_load_bounded(state, loading, generation, selector, session, 1);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_inbox_load_bounded(
+    mut state: Signal<InboxState>,
+    mut loading: Signal<bool>,
+    mut generation: Signal<u64>,
+    selector: Option<CompanySelector>,
+    session: Arc<LiveSession>,
+    refreshes_left: u8,
+) {
+    let mine = *generation.peek() + 1;
+    generation.set(mine);
+    let epoch = session.epoch();
+    let slot = Arc::new(std::sync::Mutex::new(InboxSlot {
+        value: None,
+        waker: None,
+    }));
+    let thread_slot = Arc::clone(&slot);
+    let thread_session = Arc::clone(&session);
+    let shell_session = Arc::clone(&session);
+    let spawned = std::thread::Builder::new()
+        .name("erpx-inbox-load".to_owned())
+        .spawn(move || {
+            let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                live_inbox_with(None, Some(thread_session), false)
+            }))
+            .unwrap_or_else(move |_| live_inbox_shell_with(&Some(shell_session)));
+            let mut slot = thread_slot
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            slot.value = Some(loaded);
+            if let Some(waker) = slot.waker.take() {
+                drop(slot);
+                waker.wake();
+            }
+        });
+    if spawned.is_err() {
+        let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
+        slot.value = Some(live_inbox_shell_with(&Some(Arc::clone(&session))));
+    }
+    spawn(async move {
+        let Some(loaded) = InboxRecv { slot }.await else {
+            return;
+        };
+        let loading_now = *loading.peek();
+        match inbox_epoch_action(
+            *generation.peek() == mine,
+            loading_now,
+            session.epoch() != epoch,
+            inbox_denied(&loaded),
+            refreshes_left,
+        ) {
+            InboxEpochAction::Drop => return,
+            InboxEpochAction::Refresh => {
+                spawn_inbox_load_bounded(
+                    state,
+                    loading,
+                    generation,
+                    selector,
+                    session,
+                    refreshes_left - 1,
+                );
+                return;
+            }
+            InboxEpochAction::FailClosed => {
+                if *generation.peek() != mine || !*loading.peek() {
+                    return;
+                }
+                apply_selector(selector.as_ref(), None, true, true);
+                state.set(live_inbox_shell_with(&Some(Arc::clone(&session))));
+                loading.set(false);
+                return;
+            }
+            InboxEpochAction::Apply => {}
+        }
+        let denied = inbox_denied(&loaded);
+        apply_selector(
+            selector.as_ref(),
+            loaded.0.work_context(),
+            loaded.0.session_expired(),
+            denied,
+        );
+        state.set(loaded);
+        loading.set(false);
+    });
+}
+
 #[derive(Clone)]
 struct FinPort(Arc<dyn erpx_finance_product_ui::FinancePort>);
 
@@ -4557,24 +5878,142 @@ impl PartialEq for FinPort {
     }
 }
 
+struct FinanceBytes {
+    inner: Live,
+    base: String,
+    slug: String,
+}
+
+fn finance_upload_ok(base: &str, slug: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if !erpx_client::slug(slug)
+        || url.is_empty()
+        || url.bytes().any(|byte| {
+            byte <= b' ' || byte == b'\\' || byte == b'?' || byte == b'#'
+        })
+    {
+        return false;
+    }
+    let prefix = format!("{base}/api/v1/holdings/{slug}/uploads/");
+    let Some(intent) = url
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("/content"))
+    else {
+        return false;
+    };
+    let lower = intent.to_ascii_lowercase();
+    !intent.is_empty()
+        && !intent.contains('/')
+        && !intent.contains('@')
+        && intent != "."
+        && intent != ".."
+        && !intent.contains("..")
+        && !lower.contains("%2f")
+        && !lower.contains("%5c")
+        && !lower.contains("%2e")
+        && upload_segment_ok(intent)
+}
+
+fn finance_bytes(
+    inner: Live,
+    base: String,
+    slug: String,
+) -> Arc<dyn erpx_finance_product_ui::port::BytesTransport> {
+    Arc::new(FinanceBytes { inner, base, slug })
+}
+
+impl Live {
+    pub fn finance_upload_transport(
+        self,
+        base: &str,
+        slug: &str,
+    ) -> Option<Arc<dyn erpx_finance_product_ui::port::BytesTransport>> {
+        let base = base.trim_end_matches('/');
+        (self.blocked.is_none() && erpx_client::slug(slug))
+            .then(|| finance_bytes(self, base.to_owned(), slug.to_owned()))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_finance_product_ui::port::BytesTransport for FinanceBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !finance_upload_ok(&self.base, &self.slug, url) {
+            return Err("document upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_finance_product_ui::port::BytesTransport for FinanceBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !finance_upload_ok(&self.base, &self.slug, url) {
+            return Err("document upload URL refused".to_owned());
+        }
+        let xhr = web_sys::XmlHttpRequest::new().map_err(recruit_xhr_text)?;
+        xhr.open_with_async("PUT", url, false)
+            .map_err(recruit_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(recruit_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(recruit_xhr_text)?;
+        Ok(erpx_client::TransportResponse {
+            status: xhr.status().map_err(recruit_xhr_text)?,
+            body: xhr
+                .response_text()
+                .map_err(recruit_xhr_text)?
+                .unwrap_or_default(),
+        })
+    }
+}
+
 fn live_finance_port(held: Option<erpx_client::Context>) -> FinPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor, transport) = match live_config() {
-        Ok(config) => (
-            config.base.clone(),
-            config.slug.clone(),
-            config.anchor.clone(),
-            client_transport(config.fingerprint.clone()),
-        ),
+    let (base, slug, anchor, transport, bytes) = match live_config() {
+        Ok(config) => {
+            let transport = client_transport(config.fingerprint.clone());
+            let bytes = Some(finance_bytes(
+                transport.clone(),
+                config.base.clone(),
+                config.slug.clone(),
+            ));
+            (
+                config.base.clone(),
+                config.slug.clone(),
+                config.anchor.clone(),
+                transport,
+                bytes,
+            )
+        }
         Err(error) => (
             default_base(),
             String::new(),
             String::new(),
             blocked_transport(error),
+            None,
         ),
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -4589,6 +6028,9 @@ fn live_finance_port(held: Option<erpx_client::Context>) -> FinPort {
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_finance_product_ui::HttpFinancePort::new(base, slug, headers, transport);
+    if let Some(bytes) = bytes {
+        http = http.with_document_transport(bytes);
+    }
     if let Some(context) = context {
         http = http.with_context(context);
     }
@@ -4618,15 +6060,20 @@ pub fn standalone_finance_port(
     headers: Vec<(String, String)>,
     fallback: Option<erpx_client::Context>,
 ) -> Arc<dyn erpx_finance_product_ui::FinancePort> {
+    let transport = live_transport();
     let inbox = erpx_client::HttpInbox::new(
         base.clone(),
         slug.clone(),
         headers.clone(),
-        live_transport(),
+        transport.clone(),
     )
     .with_requested_company(stored_company_selector());
-    let finance =
-        erpx_finance_product_ui::HttpFinancePort::new(base, slug, headers, live_transport());
+    let bytes = transport.clone().finance_upload_transport(&base, &slug);
+    let mut finance =
+        erpx_finance_product_ui::HttpFinancePort::new(base, slug, headers, transport);
+    if let Some(bytes) = bytes {
+        finance = finance.with_document_transport(bytes);
+    }
     Arc::new(bootstrapped_finance_port(inbox, finance, fallback))
 }
 
@@ -5187,6 +6634,7 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
     let mut screen = use_signal(|| match &record {
         Some(FinanceRecord::Bank) => FinanceScreen::Bank,
         Some(FinanceRecord::YearClosings) => FinanceScreen::YearClosings,
+        Some(FinanceRecord::Reports) => FinanceScreen::Reports,
         _ => FinanceScreen::Home,
     });
     let filter_slug = slug.clone();
@@ -5995,7 +7443,34 @@ impl PartialEq for SalesPort {
     }
 }
 
-fn live_sales_port(held: Option<erpx_client::Context>) -> SalesPort {
+fn sales_context_user(
+    held: Option<&erpx_client::Context>,
+    work: Option<&erpx_client::WorkContext>,
+    blocked: bool,
+    now: i64,
+) -> Option<String> {
+    let context = held?;
+    let work = work?;
+    if blocked || !live_at(work, now)
+        || work.company_id() != Some(context.company())
+        || work.branch_slug() != context.branch()
+        || work.department_slug() != context.department()
+    {
+        return None;
+    }
+    work.user_id().map(str::to_owned)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sales_native_origin(base: &str, anchor: &str) -> Option<String> {
+    let origin = origin_of(base)?;
+    if origin != anchor || require_safe_url(base).is_err() {
+        return None;
+    }
+    Some(origin)
+}
+
+fn live_sales_port(held: Option<erpx_client::Context>, user_id: Option<String>) -> SalesPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -6016,12 +7491,18 @@ fn live_sales_port(held: Option<erpx_client::Context>) -> SalesPort {
         ),
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let headers = {
+    let (headers, transport) = {
         let mut headers = headers;
-        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
-            headers.push(("host".to_owned(), host.to_owned()));
+        match sales_native_origin(&base, &anchor) {
+            Some(origin) => {
+                if let Some((_, authority)) = origin.split_once("://") {
+                    headers.push(("host".to_owned(), authority.to_owned()));
+                }
+                headers.push(("origin".to_owned(), origin));
+                (headers, transport)
+            }
+            None => (headers, blocked_transport("invalid sales origin".to_owned())),
         }
-        headers
     };
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
@@ -6029,6 +7510,9 @@ fn live_sales_port(held: Option<erpx_client::Context>) -> SalesPort {
     let mut http = erpx_sales_product_ui::HttpSalesPort::new(base, slug, headers, transport);
     if let Some(context) = context {
         http = http.with_context(context);
+        if let Some(user_id) = user_id {
+            http = http.with_context_user(user_id);
+        }
     }
     SalesPort(Arc::new(http))
 }
@@ -6350,7 +7834,7 @@ fn InvoiceSettlementView(port: SalesPort, slug: String) -> Element {
 }
 
 #[component]
-fn SalesPanel(port: SalesPort, crm: CrmPort, engagement: EngagementPort, candidate_read: bool, slug: String, record: Option<SalesRecord>) -> Element {
+fn SalesPanel(port: SalesPort, crm: CrmPort, engagement: EngagementPort, candidate_read: bool, candidate_cost: bool, slug: String, record: Option<SalesRecord>) -> Element {
     let mut screen = use_signal(|| SalesScreen::Home);
     let mut quote_text = use_signal(String::new);
     let mut quote_id = use_signal(|| None::<String>);
@@ -6870,7 +8354,7 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, engagement: EngagementPort, candida
                     }
                     if candidate_read {
                         div { key: "sales-record-candidate-{slug}-{id}",
-                            CandidateView { port: crm.clone(), engagement: engagement.clone(), slug: slug.clone(), id: id.clone() }
+                            CandidateView { port: crm.clone(), engagement: engagement.clone(), slug: slug.clone(), id: id.clone(), candidate_cost }
                         }
                     }
                 },
@@ -7841,6 +9325,46 @@ fn marketing_path_matches_only_the_exact_public_route() {
         assert!(!marketing_path(Some(raw)), "{raw}");
     }
     assert!(!marketing_path(None));
+}
+
+#[cfg(test)]
+#[test]
+fn marketing_asset_from_route_binds_only_the_scoped_supported_url() {
+    assert_eq!(
+        marketing_asset_from_route("acme", "/holdings/acme/marketing?assetId=asset-1"),
+        Some(Some("asset-1".to_owned()))
+    );
+    assert_eq!(
+        marketing_asset_from_route("", "/marketing?assetId=asset-1"),
+        Some(Some("asset-1".to_owned()))
+    );
+    assert_eq!(
+        marketing_asset_from_route("acme", "/holdings/acme/marketing?assetId=a%201"),
+        Some(Some("a 1".to_owned()))
+    );
+    assert_eq!(
+        marketing_asset_from_route("acme", "/holdings/other/marketing?assetId=asset-1"),
+        Some(None)
+    );
+    assert_eq!(
+        marketing_asset_from_route("acme", "/holdings/acme/other?assetId=asset-1"),
+        Some(None)
+    );
+    assert_eq!(marketing_asset_from_route("acme", "/holdings/acme/marketing"), None);
+    assert_eq!(
+        marketing_asset_from_route("acme", "/holdings/acme/marketing?kind=marketing"),
+        None
+    );
+    for raw in [
+        "/holdings/acme/marketing?assetId=",
+        "/holdings/acme/marketing?assetId=a%01b",
+        "/holdings/acme/marketing?assetId=a1&assetId=a2",
+        "/holdings/acme/marketing?assetId=%zz",
+    ] {
+        assert_eq!(marketing_asset_from_route("acme", raw), Some(None), "{raw}");
+    }
+    let oversized = format!("/holdings/acme/marketing?assetId={}", "x".repeat(201));
+    assert_eq!(marketing_asset_from_route("acme", &oversized), Some(None));
 }
 
 #[cfg(test)]
@@ -14644,11 +16168,16 @@ impl PartialEq for CrmPort {
 struct EngagementPort(
     Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>,
     Arc<dyn erpx_marketing_product_ui::MarketingLeadCandidatePort>,
+    Arc<dyn erpx_marketing_product_ui::MarketingCampaignCostPort>,
+    Arc<dyn erpx_marketing_product_ui::MarketingCandidateHandoffPort>,
 );
 
 impl PartialEq for EngagementPort {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) && Arc::ptr_eq(&self.1, &other.1)
+        Arc::ptr_eq(&self.0, &other.0)
+            && Arc::ptr_eq(&self.1, &other.1)
+            && Arc::ptr_eq(&self.2, &other.2)
+            && Arc::ptr_eq(&self.3, &other.3)
     }
 }
 
@@ -14689,7 +16218,51 @@ fn live_engagement_port(held: Option<erpx_client::Context>) -> EngagementPort {
         None => http,
     };
     let http = Arc::new(http);
-    EngagementPort(http.clone(), http)
+    EngagementPort(http.clone(), http.clone(), http.clone(), http)
+}
+
+fn live_marketing_asset_port(
+    held: Option<erpx_client::Context>,
+    actor: Option<String>,
+) -> erpx_marketing_product_ui::AssetPort {
+    let context = held_context(held);
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
+    let mut http = erpx_marketing_product_ui::HttpMarketingAssetPort::new(base, slug, headers, transport);
+    if let Some(held) = context {
+        http = http.with_context(held);
+    }
+    if let Some(actor) = actor {
+        http = http.with_actor(actor);
+    }
+    erpx_marketing_product_ui::AssetPort(Arc::new(http))
 }
 
 fn live_crm_port(held: Option<erpx_client::Context>) -> CrmPort {
@@ -14838,9 +16411,156 @@ fn MarketingReportsView(port: CrmPort, slug: String) -> Element {
     erpx_crm_product_ui::screens::MarketingReportsPanel(port.0, slug)
 }
 
+fn candidate_campaign(rows: &[erpx_marketing_product_ui::CandidateRow], id: &str) -> Option<String> {
+    rows.iter()
+        .find(|row| row.id == id)
+        .and_then(|row| row.attribution.get("campaignId"))
+        .filter(|held| {
+            !held.trim().is_empty()
+                && held.trim() == held.as_str()
+                && held.chars().count() <= 200
+                && !held.chars().any(char::is_control)
+        })
+        .cloned()
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_campaign_reads_only_the_persisted_campaign() {
+    let row = |id: &str, campaign: Option<&str>| erpx_marketing_product_ui::CandidateRow {
+        id: id.to_owned(),
+        status: "pending".to_owned(),
+        version: 1,
+        form_id: "form-1".to_owned(),
+        form_version: 1,
+        form_name: "Form".to_owned(),
+        branch_id: "branch-1".to_owned(),
+        department_id: None,
+        contact_name: "Ada".to_owned(),
+        contact_detail: "ada@example.com".to_owned(),
+        consent_evidence: "consented".to_owned(),
+        attribution: campaign
+            .map(|value| {
+                std::collections::BTreeMap::from([("campaignId".to_owned(), value.to_owned())])
+            })
+            .unwrap_or_default(),
+        brief: "brief".to_owned(),
+        created_by: "creator-1".to_owned(),
+        created_at: 0,
+        updated_at: 0,
+        crm_lead_id: None,
+    };
+    let rows = vec![row("cand-1", Some("camp-1"))];
+    assert_eq!(candidate_campaign(&rows, "cand-1").as_deref(), Some("camp-1"));
+    assert_eq!(candidate_campaign(&rows, "cand-2"), None);
+    assert_eq!(candidate_campaign(&[row("cand-1", None)], "cand-1"), None);
+    assert_eq!(candidate_campaign(&[row("cand-1", Some(" camp-1"))], "cand-1"), None);
+    assert_eq!(candidate_campaign(&[row("cand-1", Some("camp\n1"))], "cand-1"), None);
+    let long = "c".repeat(201);
+    assert_eq!(candidate_campaign(&[row("cand-1", Some(&long))], "cand-1"), None);
+}
+
+fn candidate_cost_allowed(
+    write: bool,
+    company: Option<&str>,
+    work: Option<&erpx_client::WorkContext>,
+) -> bool {
+    write
+        && company.is_some_and(|company| !company.is_empty())
+        && work
+            .filter(|work| context_live(work))
+            .is_some_and(|work| {
+                work.company_id() == company
+                    && work.modules().iter().any(|module| module.as_str() == "marketing")
+                    && work
+                        .permissions()
+                        .iter()
+                        .any(|permission| permission.as_str() == "finance.read")
+            })
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_cost_needs_live_marketing_finance_read_write_and_same_company() {
+    fn work(
+        valid: bool,
+        permissions: &[&str],
+        modules: &[&str],
+        company: Option<&str>,
+    ) -> erpx_client::WorkContext {
+        erpx_client::WorkContext::new(
+            valid,
+            permissions.iter().map(|p| p.to_string()).collect(),
+            modules.iter().map(|m| m.to_string()).collect(),
+            Some("payroll_approver".to_owned()),
+            Some("bangkok".to_owned()),
+            Some("payroll".to_owned()),
+            Some(1893456000000),
+        )
+        .with_company(company.map(str::to_owned), None, None)
+    }
+    let live = work(true, &["finance.read"], &["marketing"], Some("co-acme"));
+    assert!(candidate_cost_allowed(true, Some("co-acme"), Some(&live)));
+    assert!(!candidate_cost_allowed(false, Some("co-acme"), Some(&live)));
+    assert!(!candidate_cost_allowed(true, None, Some(&live)));
+    assert!(!candidate_cost_allowed(true, Some(""), Some(&live)));
+    assert!(!candidate_cost_allowed(true, Some("co-south"), Some(&live)));
+    assert!(!candidate_cost_allowed(
+        true,
+        Some("co-acme"),
+        Some(&work(true, &["finance.read"], &[], Some("co-acme")))
+    ));
+    assert!(!candidate_cost_allowed(
+        true,
+        Some("co-acme"),
+        Some(&work(
+            true,
+            &["finance.read"],
+            &["marketing"],
+            Some("co-south")
+        ))
+    ));
+    assert!(!candidate_cost_allowed(
+        true,
+        Some("co-acme"),
+        Some(&work(true, &["records.read"], &["marketing"], Some("co-acme")))
+    ));
+    assert!(!candidate_cost_allowed(
+        true,
+        Some("co-acme"),
+        Some(&work(
+            false,
+            &["finance.read"],
+            &["marketing"],
+            Some("co-acme")
+        ))
+    ));
+    assert!(!candidate_cost_allowed(true, Some("co-acme"), None));
+}
+
 #[component]
-fn CandidateView(port: CrmPort, engagement: EngagementPort, slug: String, id: String) -> Element {
-    erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(engagement.0.clone()))
+fn CandidateView(port: CrmPort, engagement: EngagementPort, slug: String, id: String, candidate_cost: bool) -> Element {
+    let first = engagement.1.clone();
+    let want = id.clone();
+    let campaign = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            match p.list_candidates().await {
+                Ok(rows) => candidate_campaign(&rows, &want),
+                Err(_) => None,
+            }
+        }
+    });
+    let campaign_id = (*campaign.read()).clone().flatten();
+    let (campaign_cost_port, campaign_id) = match campaign_id {
+        Some(campaign) if candidate_cost => (
+            Some(erpx_marketing_product_ui::CostPort(engagement.2.clone())),
+            Some(campaign),
+        ),
+        _ => (None, None),
+    };
+    erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(engagement.0.clone()), campaign_cost_port, campaign_id)
 }
 
 #[component]
@@ -14945,18 +16665,18 @@ fn crm_destination(row: &Row, slug: &str) -> Option<CrmDestination> {
 }
 
 #[component]
-fn CrmWindow(port: CrmPort, engagement: EngagementPort, slug: String, destination: Option<CrmDestination>, candidate_read: bool, candidate_write: bool) -> Element {
+fn CrmWindow(port: CrmPort, engagement: EngagementPort, slug: String, destination: Option<CrmDestination>, candidate_read: bool, candidate_write: bool, candidate_cost: bool, can_handoff: bool, actor_id: Option<String>) -> Element {
     let scope = erpx_crm_product_ui::screens::lead_scope_key(&port.0, &slug);
     let key = format!("{scope}:{destination:?}");
     rsx! {
         for identity in [key] {
-            CrmPanel { key: "{identity}", port: port.clone(), engagement: engagement.clone(), slug: slug.clone(), destination: destination.clone(), candidate_read, candidate_write }
+            CrmPanel { key: "{identity}", port: port.clone(), engagement: engagement.clone(), slug: slug.clone(), destination: destination.clone(), candidate_read, candidate_write, candidate_cost, can_handoff, actor_id: actor_id.clone() }
         }
     }
 }
 
 #[component]
-fn CrmPanel(port: CrmPort, engagement: EngagementPort, slug: String, destination: Option<CrmDestination>, candidate_read: bool, candidate_write: bool) -> Element {
+fn CrmPanel(port: CrmPort, engagement: EngagementPort, slug: String, destination: Option<CrmDestination>, candidate_read: bool, candidate_write: bool, candidate_cost: bool, can_handoff: bool, actor_id: Option<String>) -> Element {
     let mut screen = use_signal(|| match &destination {
         Some(CrmDestination::Page(_)) => CrmScreen::Lead,
         Some(CrmDestination::Activities(_)) => CrmScreen::Activities,
@@ -15128,12 +16848,17 @@ fn CrmPanel(port: CrmPort, engagement: EngagementPort, slug: String, destination
                         port: erpx_marketing_product_ui::feature_lead_candidates::LeadCandidatePort(
                             engagement.1.clone(),
                         ),
+                        handoff_port: erpx_marketing_product_ui::feature_lead_candidates::LeadCandidateHandoffPort(
+                            engagement.3.clone(),
+                        ),
                         access: erpx_marketing_product_ui::CandidateAccess {
                             company_id: candidate_company.clone(),
                             can_read: candidate_read,
                             can_write: candidate_write,
                         },
                         holding_slug: slug.clone(),
+                        can_handoff,
+                        actor_id: actor_id.clone(),
                     }
                 },
                 CrmScreen::Lead => rsx! {
@@ -15159,7 +16884,7 @@ fn CrmPanel(port: CrmPort, engagement: EngagementPort, slug: String, destination
                             LeadRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                         }
                         div { key: "crm-candidate-{id}",
-                            CandidateView { port: port.clone(), engagement: engagement.clone(), slug: slug.clone(), id: id.clone() }
+                            CandidateView { port: port.clone(), engagement: engagement.clone(), slug: slug.clone(), id: id.clone(), candidate_cost }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a lead ID to open the lead record." }
@@ -18644,6 +20369,79 @@ fn QualityPanel(port: QualityPort) -> Element {
 }
 
 #[derive(Clone)]
+struct CommercialPort(Arc<dyn erpx_commercial_product_ui::CatalogPort>);
+
+impl PartialEq for CommercialPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn commercial_native_origin(base: &str, anchor: &str) -> Option<String> {
+    let origin = origin_of(base)?;
+    if origin != anchor || require_safe_url(base).is_err() {
+        return None;
+    }
+    Some(origin)
+}
+
+fn live_commercial_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> CommercialPort {
+    let context = held_context(held);
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (headers, transport) = {
+        let mut headers = headers;
+        match commercial_native_origin(&base, &anchor) {
+            Some(origin) => {
+                if let Some((_, authority)) = origin.split_once("://") {
+                    headers.push(("host".to_owned(), authority.to_owned()));
+                }
+                headers.push(("origin".to_owned(), origin));
+                (headers, transport)
+            }
+            None => (headers, blocked_transport("invalid commercial origin".to_owned())),
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
+    let mut http = erpx_commercial_product_ui::HttpCatalogPort::new(base, slug, headers, transport);
+    if let Some(context) = context {
+        http = http.with_context(context);
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
+    }
+    CommercialPort(Arc::new(http))
+}
+
+#[component]
+fn CommercialPanel(port: CommercialPort) -> Element {
+    erpx_commercial_product_ui::CatalogPlans(port.0.clone())
+}
+
+#[derive(Clone)]
 struct AccountPort(Arc<dyn erpx_account_product_ui::AccountPort>);
 
 impl PartialEq for AccountPort {
@@ -19009,6 +20807,50 @@ fn verify_email_param(raw: &str, key: &str) -> Option<String> {
 
 fn marketing_path(raw: Option<&str>) -> bool {
     raw.map(|raw| raw.split(['?', '#']).next().unwrap_or_default()) == Some("/marketing")
+}
+
+fn marketing_asset_from_route(slug: &str, raw: &str) -> Option<Option<String>> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let path = bare.split('?').next().unwrap_or_default();
+    let query = bare.split_once('?').map(|(_, query)| query).unwrap_or_default();
+    let mut found = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let Some(key) = pct_decode(raw_key) else {
+            continue;
+        };
+        if key != "assetId" {
+            continue;
+        }
+        if found.is_some() {
+            return Some(None);
+        }
+        found = Some(raw_value);
+    }
+    let raw_value = found?;
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    let scoped = match parts.as_slice() {
+        ["marketing"] => slug.is_empty(),
+        ["holdings", owner, "marketing"] => {
+            !slug.is_empty() && pct_decode(owner).as_deref() == Some(slug)
+        }
+        _ => false,
+    };
+    if !scoped {
+        return Some(None);
+    }
+    let spaced = raw_value.replace('+', " ");
+    let Some(decoded) = pct_decode(&spaced) else {
+        return Some(None);
+    };
+    let id = decoded.trim();
+    if id.is_empty() || id.chars().count() > 200 || id.chars().any(char::is_control) {
+        return Some(None);
+    }
+    Some(Some(id.to_owned()))
 }
 
 fn marketing_raw_route() -> String {
@@ -29399,7 +31241,7 @@ fn live_service_port(
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     #[cfg(not(target_arch = "wasm32"))]
     let upload = if context.is_some() && user_id.is_some() {
-        live_transport().visit_upload_transport(&base, &slug)
+        transport.clone().visit_upload_transport(&base, &slug)
     } else {
         None
     };
@@ -31657,6 +33499,68 @@ fn choice_go(choice: &WorkspaceChoice) -> bool {
     role_go(&choice_launch_path(choice))
 }
 
+fn role_list_candidate<'a>(list: &'a RoleList, company: &str) -> Option<&'a RoleOption> {
+    if role_options_revoked(list, company) {
+        return None;
+    }
+    let selected = list.selected.as_deref()?;
+    list.options
+        .iter()
+        .find(|option| option.id == selected && role_option_ok(option))
+}
+
+fn role_activation_error(error: &RoleError) -> String {
+    match error {
+        RoleError::Conflict(_) => ROLE_CHANGED_TEXT.to_owned(),
+        RoleError::Unauthenticated(_) => SIGN_IN_TEXT.to_owned(),
+        _ => ROLE_FAIL_TEXT.to_owned(),
+    }
+}
+
+fn activate_choice_company(role: &RoleWrap, company: &str) -> Result<(), String> {
+    if !role_entry_company_ok(company) {
+        return Err(ROLE_FAIL_TEXT.to_owned());
+    }
+    let list = role
+        .0
+        .list_for(company)
+        .map_err(|error| role_activation_error(&error))?;
+    let Some(candidate) = role_list_candidate(&list, company).cloned() else {
+        return Err(ROLE_CHANGED_TEXT.to_owned());
+    };
+    let selected = role
+        .0
+        .select_for(company, &candidate.id, candidate.version, list.revision)
+        .map_err(|error| role_activation_error(&error))?;
+    (selected.id == candidate.id)
+        .then_some(())
+        .ok_or_else(|| ROLE_CHANGED_TEXT.to_owned())
+}
+
+fn activate_preview_role(
+    role: &RoleWrap,
+    company: &str,
+    revision: i64,
+    pick: &ChoicePreviewRole,
+) -> Result<(), String> {
+    if !role_entry_company_ok(company) {
+        return Err(ROLE_FAIL_TEXT.to_owned());
+    }
+    let Ok(version) = pick.version.parse::<i64>() else {
+        return Err(ROLE_FAIL_TEXT.to_owned());
+    };
+    if version <= 0 || revision < 0 {
+        return Err(ROLE_FAIL_TEXT.to_owned());
+    }
+    let selected = role
+        .0
+        .select_for(company, &pick.id, version, revision)
+        .map_err(|error| role_activation_error(&error))?;
+    (selected.id == pick.id)
+        .then_some(())
+        .ok_or_else(|| ROLE_CHANGED_TEXT.to_owned())
+}
+
 #[cfg(any(target_arch = "wasm32", test))]
 fn choice_launcher_open_from_search(search: &str) -> bool {
     for pair in search.trim_start_matches('?').split('&') {
@@ -32121,17 +34025,157 @@ fn apps_notifications_entry(slug: &str, raw: &str) -> AppsEntry {
     AppsEntry::Link(AppsLink::Notifications)
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn chooser_initial_route(
+    live: &str,
+    initial: Option<&str>,
+    origin: Option<&str>,
+) -> Option<String> {
+    let live_head = live.split('#').next().unwrap_or_default();
+    let (live_path, live_query) = match live_head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (live_head, None),
+    };
+    if live_path != "/choose-work-role" || live_query.is_some_and(|query| !query.is_empty()) {
+        return None;
+    }
+    let initial = initial?;
+    if initial.is_empty()
+        || initial.chars().count() > 8192
+        || initial.chars().any(|ch| (ch as u32) <= 0x20 || ch == '\\')
+    {
+        return None;
+    }
+    let path_search = if let Some(rest) = initial.strip_prefix('/') {
+        if rest.starts_with('/') {
+            return None;
+        }
+        initial
+    } else {
+        let (scheme, after) = initial.split_once("://")?;
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return None;
+        }
+        let authority_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let authority = &after[..authority_end];
+        if authority.is_empty() || authority.contains('@') {
+            return None;
+        }
+        let origin = origin.filter(|value| !value.is_empty() && *value != "null")?;
+        if !format!("{scheme}://{authority}").eq_ignore_ascii_case(origin) {
+            return None;
+        }
+        &after[authority_end..]
+    };
+    let path_search = path_search.split('#').next().unwrap_or_default();
+    let (path, query) = path_search.split_once('?')?;
+    if path != "/choose-work-role" || query.is_empty() {
+        return None;
+    }
+    Some(path_search.to_owned())
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Clone, Copy, Default)]
+struct ChooserLatch {
+    stale: bool,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl ChooserLatch {
+    fn route(
+        &mut self,
+        live: &str,
+        initial: Option<&str>,
+        origin: Option<&str>,
+    ) -> Option<String> {
+        let live_head = live.split('#').next().unwrap_or_default();
+        let (path, query) = match live_head.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (live_head, None),
+        };
+        if path != "/choose-work-role" || query.is_some_and(|query| !query.is_empty()) {
+            self.stale = true;
+            return None;
+        }
+        if self.stale {
+            return None;
+        }
+        chooser_initial_route(live, initial, origin)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn chooser_initial_route_latched(
+    live: &str,
+    initial: Option<&str>,
+    origin: Option<&str>,
+) -> Option<String> {
+    thread_local! {
+        static CHOOSER_LATCH: std::cell::Cell<ChooserLatch> =
+            const { std::cell::Cell::new(ChooserLatch { stale: false }) };
+    }
+    CHOOSER_LATCH.with(|latch| {
+        let mut value = latch.get();
+        let route = value.route(live, initial, origin);
+        latch.set(value);
+        route
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn navigation_entry_name() -> Option<String> {
+    use web_sys::wasm_bindgen::JsCast;
+    let window = web_sys::window()?;
+    let performance = window.performance()?;
+    let performance = performance.unchecked_ref::<web_sys::wasm_bindgen::JsValue>();
+    let method = web_sys::js_sys::Reflect::get(
+        performance,
+        &web_sys::wasm_bindgen::JsValue::from("getEntriesByType"),
+    )
+    .ok()?;
+    let method = method.dyn_into::<web_sys::js_sys::Function>().ok()?;
+    let entries = method
+        .call1(
+            performance,
+            &web_sys::wasm_bindgen::JsValue::from("navigation"),
+        )
+        .ok()?;
+    let length =
+        web_sys::js_sys::Reflect::get(&entries, &web_sys::wasm_bindgen::JsValue::from("length"))
+            .ok()?
+            .as_f64()?;
+    if length < 1.0 {
+        return None;
+    }
+    let first =
+        web_sys::js_sys::Reflect::get(&entries, &web_sys::wasm_bindgen::JsValue::from(0u32))
+            .ok()?;
+    web_sys::js_sys::Reflect::get(&first, &web_sys::wasm_bindgen::JsValue::from("name"))
+        .ok()
+        .and_then(|value| value.as_string())
+}
+
 fn apps_raw_route(slug: &str) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = slug;
         let location = web_sys::window()?.location();
-        Some(format!(
+        let origin = location.origin().ok();
+        let live = format!(
             "{}{}{}",
             location.pathname().ok()?,
             location.search().unwrap_or_default(),
             location.hash().unwrap_or_default()
-        ))
+        );
+        if let Some(route) = chooser_initial_route_latched(
+            &live,
+            navigation_entry_name().as_deref(),
+            origin.as_deref(),
+        ) {
+            return Some(route);
+        }
+        Some(live)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -32962,20 +35006,70 @@ fn AppsRoleConfirmView(
 }
 
 #[component]
+fn AppsWorkspacePreviewRoleRow(
+    pick: ChoicePreviewRole,
+    company: String,
+    revision: i64,
+    role: RoleWrap,
+    on_activate: Callback<()>,
+    mut failed: Signal<String>,
+) -> Element {
+    let opener_role = role.clone();
+    let pick_clone = pick.clone();
+    let company_clone = company.clone();
+    let mut activate = on_activate;
+    rsx! {
+        div { key: "{pick.id}",
+            strong { "{pick.label}" }
+            if pick.selected {
+                span { class: "fx-muted", "Current role" }
+            }
+            span { class: "fx-muted", "version {pick.version}" }
+            if !cfg!(target_arch = "wasm32") {
+                button {
+                    class: "fx-btn fx-btn-ghost",
+                    type: "button",
+                    aria_label: "Use role {pick.label}",
+                    onclick: move |_| {
+                        failed.set(String::new());
+                        match activate_preview_role(&opener_role, &company_clone, revision, &pick_clone) {
+                            Ok(()) => activate.call(()),
+                            Err(message) => failed.set(message),
+                        }
+                    },
+                    "Use this role"
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn AppsWorkspaceChoiceRow(
     choice: WorkspaceChoice,
     port: ChoiceWrap,
+    role: RoleWrap,
+    on_activate: Callback<()>,
     mut shown: Signal<Option<(String, Result<ChoicePreview, String>)>>,
 ) -> Element {
     let preview_key = choice.key.clone();
     let preview_port = port.0.clone();
     let opener = choice.clone();
+    let opener_role = role.clone();
+    let opener_company = choice.company_id.clone();
+    let mut on_open = on_activate.clone();
+    let mut failed = use_signal(String::new);
     let branch = choice.branch.clone();
     let mine = shown
         .read()
         .as_ref()
         .is_some_and(|(key, _)| key == &choice.key);
     let preview_now = shown.read().clone();
+    let preview_revision = match &preview_now {
+        Some((_, Ok(preview))) => preview.revision,
+        _ => 0,
+    };
+    let failed_now = failed.read().clone();
     rsx! {
         div { key: "{choice.key}",
             strong { "{choice.label}" }
@@ -32997,14 +35091,34 @@ fn AppsWorkspaceChoiceRow(
                 },
                 "Preview"
             }
-            a {
-                class: "fx-btn",
-                href: "{choice_launch_path(&choice)}",
-                aria_label: "Open {choice.label}",
-                onclick: move |_| {
-                    choice_go(&opener);
-                },
-                "Open"
+            if cfg!(target_arch = "wasm32") {
+                a {
+                    class: "fx-btn",
+                    href: "{choice_launch_path(&choice)}",
+                    aria_label: "Open {choice.label}",
+                    onclick: move |_| {
+                        choice_go(&opener);
+                    },
+                    "Open"
+                }
+            }
+            if !cfg!(target_arch = "wasm32") {
+                button {
+                    class: "fx-btn",
+                    type: "button",
+                    aria_label: "Open {choice.label}",
+                    onclick: move |_| {
+                        failed.set(String::new());
+                        match activate_choice_company(&opener_role, &opener_company) {
+                            Ok(()) => on_open.call(()),
+                            Err(message) => failed.set(message),
+                        }
+                    },
+                    "Open"
+                }
+            }
+            if !failed_now.is_empty() {
+                p { class: "fx-error", role: "alert", "{failed_now}" }
             }
         }
         if mine {
@@ -33012,14 +35126,8 @@ fn AppsWorkspaceChoiceRow(
                 match preview_now {
                     Some((_, Ok(preview))) => rsx! {
                         p { class: "fx-muted", "Preview only — nothing is selected." }
-                        for role in preview.roles.clone() {
-                            div { key: "{role.id}",
-                                strong { "{role.label}" }
-                                if role.selected {
-                                    span { class: "fx-muted", "Current role" }
-                                }
-                                span { class: "fx-muted", "version {role.version}" }
-                            }
+                        for pick in preview.roles.clone() {
+                            AppsWorkspacePreviewRoleRow { key: "{pick.id}", pick: pick, company: choice.company_id.clone(), revision: preview_revision, role: role.clone(), on_activate: on_activate.clone(), failed: failed }
                         }
                     },
                     Some((_, Err(message))) => rsx! {
@@ -33033,7 +35141,13 @@ fn AppsWorkspaceChoiceRow(
 }
 
 #[component]
-fn AppsWorkspaceChoiceView(port: ChoiceWrap, mut epoch: Signal<u64>, open: bool) -> Element {
+fn AppsWorkspaceChoiceView(
+    port: ChoiceWrap,
+    role: RoleWrap,
+    on_activate: Callback<()>,
+    mut epoch: Signal<u64>,
+    open: bool,
+) -> Element {
     let first = port.0.clone();
     let list = use_resource(move || {
         let p = first.clone();
@@ -33078,7 +35192,7 @@ fn AppsWorkspaceChoiceView(port: ChoiceWrap, mut epoch: Signal<u64>, open: bool)
                     },
                     Some(Ok(choices)) => rsx! {
                         for choice in choices.clone() {
-                            AppsWorkspaceChoiceRow { key: "{choice.key}", choice: choice, port: port.clone(), shown: shown }
+                            AppsWorkspaceChoiceRow { key: "{choice.key}", choice: choice, port: port.clone(), role: role.clone(), on_activate: on_activate.clone(), shown: shown }
                         }
                     },
                 }
@@ -34777,7 +36891,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
                     AppsRoleConfirmView { port: role.clone(), company: role_company, next: confirm_next.clone(), pick: role_pick, revision: role_revision, notice: role_notice, epoch: role_epoch, screen: screen }
                 },
                 AppsScreen::WorkspaceChoice => rsx! {
-                    AppsWorkspaceChoiceView { port: choice.clone(), epoch: choice_epoch, open: choice_launcher_open() }
+                    AppsWorkspaceChoiceView { port: choice.clone(), role: role.clone(), on_activate: Callback::new(move |_| { let mut tick = choice_epoch; let next = tick.read().wrapping_add(1); tick.set(next); }), epoch: choice_epoch, open: choice_launcher_open() }
                 },
                 AppsScreen::StaffTasks => rsx! {
                     div { key: "{staff_key}",
@@ -36028,18 +38142,33 @@ fn AgentPanel(
 
 #[component]
 pub fn FoundationScreen() -> Element {
-    let mut state = use_signal(live_inbox_shell);
+    let session = subtree_live_session();
+    #[cfg(not(target_arch = "wasm32"))]
+    let session_arg = Some(session.session());
+    #[cfg(target_arch = "wasm32")]
+    let session_arg = Some(session.clone());
+    let shell_arg = session_arg.clone();
+    let mut state = use_signal(move || live_inbox_shell_with(&shell_arg));
     let mut loading = use_signal(|| true);
+    #[cfg(not(target_arch = "wasm32"))]
+    let generation = use_signal(|| 0u64);
     let selector = try_consume_context::<CompanySelector>();
     use_effect(move || {
         if !*loading.read() {
             return;
         }
-        let selector = selector.clone();
-        defer_after_paints(move || {
-            *state.write() = live_inbox_with(selector);
-            loading.set(false);
-        });
+        #[cfg(target_arch = "wasm32")]
+        {
+            let selector = selector.clone();
+            defer_after_paints(move || {
+                *state.write() = live_inbox_with(selector, None, true);
+                loading.set(false);
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            spawn_inbox_load(state, loading, generation, selector.clone(), session.session());
+        }
     });
     #[cfg(target_arch = "wasm32")]
     let login_host = location_host();
@@ -36310,7 +38439,16 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let session_port = use_signal(live_session_port);
     let signed_out = use_signal(|| false);
     let mut finance_port = use_signal(|| live_finance_port(state.read().3.clone()));
-    let mut sales_port = use_signal(|| live_sales_port(state.read().3.clone()));
+    let mut sales_port = use_signal(|| {
+        let initial = state.read();
+        let actor = sales_context_user(
+            initial.3.as_ref(),
+            initial.0.work_context(),
+            initial.0.session_expired() || initial.1.is_some() || initial.0.work_error().is_some(),
+            now_millis(),
+        );
+        live_sales_port(initial.3.clone(), actor)
+    });
     let mut assets_port = use_signal(|| {
         live_assets_port(
             state.read().3.clone(),
@@ -36355,6 +38493,17 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let mut pms_port = use_signal(|| live_pms_port(state.read().3.clone()));
     let mut crm_port = use_signal(|| live_crm_port(state.read().3.clone()));
     let mut engagement_port = use_signal(|| live_engagement_port(state.read().3.clone()));
+    let mut marketing_asset_port = use_signal(|| {
+        live_marketing_asset_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .filter(|work| context_live(work))
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut customer_port = use_signal(|| {
         live_customer_port(
             state.read().3.clone(),
@@ -36446,6 +38595,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let mut apps_port = use_signal(|| live_apps_port(state.read().3.clone()));
     let mut role_port = use_signal(|| live_role_port(state.read().3.clone()));
     let mut choice_port = use_signal(|| live_choice_port(state.read().3.clone()));
+    let choice_epoch = use_signal(|| 0u64);
     let mut booking_port = use_signal(|| live_booking_port(state.read().3.clone()));
     let mut agent_port = use_signal(|| {
         live_agent_port(
@@ -36459,6 +38609,16 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     });
     let mut agent_workspace_port = use_signal(|| {
         live_agent_workspace_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
+    let mut commercial_port = use_signal(|| {
+        live_commercial_port(
             state.read().3.clone(),
             state
                 .read()
@@ -36746,23 +38906,16 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             .clone()
             .as_deref()
             .is_some_and(is_expiry_message);
-    let conflict_message = error
-        .read()
-        .clone()
-        .filter(|message| is_context_conflict_message(message))
-        .or_else(|| {
-            load_error
-                .clone()
-                .filter(|message| is_context_conflict_message(message))
-        })
-        .or_else(|| {
-            state
-                .read()
-                .0
-                .work_error()
-                .filter(|message| is_context_conflict_message(message))
-                .map(str::to_owned)
-        });
+    let error_now = error.read().clone();
+    let work_error_now = state.read().0.work_error().map(str::to_owned);
+    let less_now = company_less(state.read().0.work_context());
+    let conflict_message = picked_conflict(
+        error_now.as_deref(),
+        load_error.as_deref(),
+        work_error_now.as_deref(),
+        choice_message.read().clone().as_deref(),
+        less_now,
+    );
     let conflict = conflict_message.is_some();
     use_effect(move || {
         let (work_now, expired_now, denied_now, held_now) = {
@@ -36776,20 +38929,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         .read()
                         .clone()
                         .as_deref()
-                        .is_some_and(is_expiry_message)
-                    || choice_message
-                        .read()
-                        .clone()
-                        .as_deref()
                         .is_some_and(is_expiry_message),
                 guard.1.as_deref().is_some_and(is_denial_message)
                     || guard.0.work_error().is_some_and(is_denial_message)
                     || error
-                        .read()
-                        .clone()
-                        .as_deref()
-                        .is_some_and(is_denial_message)
-                    || choice_message
                         .read()
                         .clone()
                         .as_deref()
@@ -36848,7 +38991,15 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         };
         let agent_user_now = user_now.clone();
         let quality_user_now = user_now.clone();
+        let commercial_user_now = user_now.clone();
         let admin_user_now = legal_user_now.clone();
+        let marketing_user_now = legal_user_now.clone();
+        let sales_user_now = sales_context_user(
+            held_now.as_ref(),
+            work_now.as_ref(),
+            expired_now || denied_now || *signed_out.read(),
+            now_millis(),
+        );
         let assets_user_now = user_now.clone();
         let support_user_now = user_now.clone();
         let service_user_now = user_now.clone();
@@ -36856,18 +39007,19 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         let customer_user_now = user_now.clone();
         let projects_user_now = user_now.clone();
         let ports_key = format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             state.read().2,
             people_key(&held_now),
             selector_stamp(snapshot_now.as_ref()),
             user_now.as_deref().unwrap_or_default(),
-            legal_user_now.as_deref().unwrap_or_default()
+            legal_user_now.as_deref().unwrap_or_default(),
+            sales_user_now.as_deref().unwrap_or_default()
         );
         let bound_now = ports_bound.read().clone();
         if ports_stale(bound_now.as_deref(), Some(&ports_key)) {
             ports_bound.set(Some(ports_key));
             finance_port.set(live_finance_port(held_now.clone()));
-            sales_port.set(live_sales_port(held_now.clone()));
+            sales_port.set(live_sales_port(held_now.clone(), sales_user_now));
             assets_port.set(live_assets_port(held_now.clone(), assets_user_now));
             pos_port.set(live_pos_port(held_now.clone(), pos_user_now));
             projects_port.set(live_projects_port(held_now.clone(), projects_user_now));
@@ -36876,6 +39028,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             pms_port.set(live_pms_port(held_now.clone()));
             crm_port.set(live_crm_port(held_now.clone()));
             engagement_port.set(live_engagement_port(held_now.clone()));
+            marketing_asset_port.set(live_marketing_asset_port(
+                held_now.clone(),
+                marketing_user_now.clone(),
+            ));
             customer_port.set(live_customer_port(held_now.clone(), customer_user_now));
             legal_port.set(live_legal_port(held_now.clone(), legal_user_now.clone()));
             portal_port.set(live_portal_port(held_now.clone()));
@@ -36895,6 +39051,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 held_now.clone(),
                 agent_user_now.clone(),
             ));
+            commercial_port.set(live_commercial_port(held_now.clone(), commercial_user_now));
             agent_port.set(live_agent_port(held_now, agent_user_now));
         }
         let user_stale = user_bound.read().as_ref() != user_now.as_ref();
@@ -36911,6 +39068,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             crm_bound.set(people_now.clone());
             crm_port.set(live_crm_port(people_now.clone()));
             engagement_port.set(live_engagement_port(people_now.clone()));
+            marketing_asset_port.set(live_marketing_asset_port(
+                people_now.clone(),
+                marketing_user_now.clone(),
+            ));
         }
         let bound_projects = projects_bound.read().clone();
         if people_context_stale(bound_projects.as_ref(), people_now.as_ref()) || user_stale {
@@ -36971,20 +39132,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     .read()
                     .clone()
                     .as_deref()
-                    .is_some_and(is_expiry_message)
-                || choice_message
-                    .read()
-                    .clone()
-                    .as_deref()
                     .is_some_and(is_expiry_message),
             guard.1.as_deref().is_some_and(is_denial_message)
                 || guard.0.work_error().is_some_and(is_denial_message)
                 || error
-                    .read()
-                    .clone()
-                    .as_deref()
-                    .is_some_and(is_denial_message)
-                || choice_message
                     .read()
                     .clone()
                     .as_deref()
@@ -36998,13 +39149,20 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             .filter(|work| context_live(work))
             .and_then(|work| work.user_id().map(str::to_owned))
     };
+    let sales_user_now = sales_context_user(
+        held_now.as_ref(),
+        work.as_ref(),
+        expired_now || denied_now || *signed_out.read(),
+        now_millis(),
+    );
     let ports_now = format!(
-        "{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}",
         panel_slug,
         people_key(&held_now),
         selector_stamp(snap_now.as_ref()),
         user_now.as_deref().unwrap_or_default(),
-        legal_user_now.as_deref().unwrap_or_default()
+        legal_user_now.as_deref().unwrap_or_default(),
+        sales_user_now.as_deref().unwrap_or_default()
     );
     let ports_fresh = !ports_stale(ports_bound.read().as_deref(), Some(&ports_now));
     let mount_stamp = work_stamp(work.as_ref());
@@ -37069,6 +39227,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let crm_on = crm_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let crm = crm_port.read().clone();
     let engagement = engagement_port.read().clone();
+    let marketing_asset = marketing_asset_port.read().clone();
     let candidate_read = work
         .as_ref()
         .filter(|work| context_live(work))
@@ -37077,6 +39236,33 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .as_ref()
         .filter(|work| context_live(work))
         .is_some_and(|work| work.permissions().iter().any(|permission| permission.as_str() == "records.write"));
+    let candidate_cost = candidate_cost_allowed(
+        candidate_write,
+        held_now.as_ref().map(|held| held.company()),
+        work.as_ref(),
+    );
+    let marketing_selected: Option<String> = if candidate_read {
+        match marketing_asset_from_route(&panel_slug, &marketing_raw_route()) {
+            Some(Some(id)) => Some(id),
+            Some(None) => Some(String::new()),
+            None => None,
+        }
+    } else {
+        None
+    };
+    let actor_id = legal_user_now
+        .clone()
+        .filter(|actor| !actor.trim().is_empty());
+    let can_handoff = actor_id.is_some()
+        && candidate_write
+        && work
+            .as_ref()
+            .filter(|work| context_live(work))
+            .is_some_and(|work| work.permissions().iter().any(|permission| permission.as_str() == "commerce.read"))
+        && work
+            .as_ref()
+            .filter(|work| context_live(work))
+            .is_some_and(|work| work.permissions().iter().any(|permission| permission.as_str() == "commerce.sales"));
     let customer_on = customer_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let customer = customer_port.read().clone();
     let legal_on = legal_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
@@ -37127,6 +39313,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let agent_on = agent_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let agent = agent_port.read().clone();
     let agent_workspace = agent_workspace_port.read().clone();
+    let commercial_on = commercial_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
+    let commercial = commercial_port.read().clone();
     let catalog_on = catalog_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let insights_on = insights_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let tasks_index_on = tasks_entry_now == TasksEntry::Index && ports_fresh;
@@ -37166,6 +39354,13 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .work_error()
         .filter(|message| is_origin_error(message))
         .map(str::to_owned);
+    let company_switch = company_switch_needed(
+        recovery,
+        expired,
+        origin_error.is_some(),
+        company_less(work.as_ref()),
+        conflict_message.as_deref(),
+    );
     let area_denied = denied.clone();
     let inbox_forced = *inbox_denied.read()
         && area.read().is_none()
@@ -37263,7 +39458,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .as_ref()
         .and_then(|row| recruit_record(row, &panel_slug));
     let active_pos_record = active.as_ref().and_then(|row| pos_record(row, &panel_slug));
-    let active_sales_record = active.as_ref().and_then(sales_record);
+    let active_sales_record =
+        active.as_ref().and_then(|row| sales_record_scoped(row, &panel_slug));
     let active_service_record = active
         .as_ref()
         .and_then(|row| service_record(row, &panel_slug));
@@ -37305,8 +39501,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let sec_ids: Vec<String> = (0..secs.len()).map(|i| format!("fx-tile-sec-{i}")).collect();
     let query_text = live.read().clone();
     let detail_error = preserved_error(error.read().clone().as_deref());
-    let load_retry = preserved_error(load_error.as_deref())
-        .filter(|message| Some(message.as_str()) != conflict_message.as_deref());
+    let load_retry = visible_load_retry(
+        company_switch,
+        load_error.as_deref(),
+        conflict_message.as_deref(),
+    );
     let notice_now = if rows_ok {
         notice.read().clone()
     } else {
@@ -37450,6 +39649,15 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 people_bound.set(state.read().0.context().cloned());
                                 crm_port.set(live_crm_port(state.read().3.clone()));
                                 engagement_port.set(live_engagement_port(state.read().3.clone()));
+                                marketing_asset_port.set(live_marketing_asset_port(
+                                    state.read().3.clone(),
+                                    state
+                                        .read()
+                                        .0
+                                        .work_context()
+                                        .filter(|work| context_live(work))
+                                        .and_then(|work| work.user_id().map(str::to_owned)),
+                                ));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(item.term.clone()));
                                 focus_target(focus_mounts, TASKS_ID);
@@ -37614,6 +39822,15 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 people_bound.set(state.read().0.context().cloned());
                                 crm_port.set(live_crm_port(state.read().3.clone()));
                                 engagement_port.set(live_engagement_port(state.read().3.clone()));
+                                marketing_asset_port.set(live_marketing_asset_port(
+                                    state.read().3.clone(),
+                                    state
+                                        .read()
+                                        .0
+                                        .work_context()
+                                        .filter(|work| context_live(work))
+                                        .and_then(|work| work.user_id().map(str::to_owned)),
+                                ));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
                                 focus_target(focus_mounts, TASKS_ID);
@@ -37663,6 +39880,15 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 people_bound.set(state.read().0.context().cloned());
                                 crm_port.set(live_crm_port(state.read().3.clone()));
                                 engagement_port.set(live_engagement_port(state.read().3.clone()));
+                                marketing_asset_port.set(live_marketing_asset_port(
+                                    state.read().3.clone(),
+                                    state
+                                        .read()
+                                        .0
+                                        .work_context()
+                                        .filter(|work| context_live(work))
+                                        .and_then(|work| work.user_id().map(str::to_owned)),
+                                ));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
                                 focus_target(focus_mounts, TASKS_ID);
@@ -37739,7 +39965,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if sales_on {
                     div { key: "sales-{mount_stamp}",
-                        SalesPanel { port: sales.clone(), crm: crm.clone(), engagement: engagement.clone(), candidate_read, slug: panel_slug.clone(), record: active_sales_record.clone() }
+                        SalesPanel { port: sales.clone(), crm: crm.clone(), engagement: engagement.clone(), candidate_read, candidate_cost, slug: panel_slug.clone(), record: active_sales_record.clone() }
                     }
                 }
                 if assets_on {
@@ -37774,7 +40000,12 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if crm_on {
                     div { key: "crm-{mount_stamp}",
-                        CrmWindow { port: crm.clone(), engagement: engagement.clone(), slug: panel_slug.clone(), destination: active_crm, candidate_read, candidate_write }
+                        CrmWindow { port: crm.clone(), engagement: engagement.clone(), slug: panel_slug.clone(), destination: active_crm, candidate_read, candidate_write, candidate_cost, can_handoff, actor_id: actor_id.clone() }
+                    }
+                }
+                if crm_on && candidate_read {
+                    div { key: "marketing-assets-{mount_stamp}",
+                        erpx_marketing_product_ui::MarketingAssetsPanel { port: marketing_asset.clone(), can_write: candidate_write, selected_asset: marketing_selected }
                     }
                 }
                 if customer_on {
@@ -37859,6 +40090,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         AgentPanel { port: agent.clone(), workspace_port: agent_workspace.clone(), slug: panel_slug.clone(), work: work.clone() }
                     }
                 }
+                if commercial_on {
+                    div { key: "commercial-{mount_stamp}",
+                        CommercialPanel { port: commercial.clone() }
+                    }
+                }
                 if catalog_on {
                     div { key: "catalogue-{mount_stamp}",
                         CataloguePanel { work: work.clone(), preference: held_preference.clone() }
@@ -37879,7 +40115,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         RecordDetailsIndexPanel { work: work.clone() }
                     }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !insights_on && !tasks_index_on && !record_details_index_on && !account_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !commercial_on && !catalog_on && !insights_on && !tasks_index_on && !record_details_index_on && !account_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", onmounted: move |evt| register_focus_mount(focus_mounts, TASKS_ID, evt), "Tasks" }
@@ -37905,7 +40141,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                             }
                         }
                     }
-                    if conflict {
+                    if company_switch {
+                        AppsWorkspaceChoiceView { port: choice.clone(), role: role.clone(), on_activate: Callback::new(move |_| refresh_context_task(state, selected, error, notice, gone, rows_stamp)), epoch: choice_epoch, open: true }
+                    }
+                    if conflict && !company_switch {
                         if let Some(message) = conflict_message.clone() {
                             RetryState {
                                 title: "Couldn't load tasks".to_owned(),
@@ -38163,7 +40402,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !tasks_index_on && !record_details_index_on && !account_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !commercial_on && !catalog_on && !tasks_index_on && !record_details_index_on && !account_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -38244,7 +40483,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !tasks_index_on && !record_details_index_on && !account_on {
+            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !commercial_on && !tasks_index_on && !record_details_index_on && !account_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -38370,6 +40609,9 @@ mod tests {
         let view = &rest[..end];
         assert!(view.contains("live_inbox_shell"));
         assert!(view.contains("defer_after_paints"));
+        assert!(view.contains("spawn_inbox_load"));
+        assert!(source.contains("erpx-inbox-load"));
+        assert!(source.contains("session.epoch() != epoch"));
         assert!(view.contains("InboxLoading"));
         assert!(view.contains("FoundationBody"));
         let css = include_str!("foundation.css");
@@ -41532,6 +43774,56 @@ mod tests {
         assert!(!quality_active(Some("legal"), &sections, &tiles));
         assert!(!quality_active(Some("legal_portal"), &sections, &tiles));
         assert!(!quality_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn commercial_active_requires_the_commercial_area_and_an_entitlement() {
+        let work = work_context(true, &["commercial.read"]).with_sections(vec![
+            erpx_client::Section::new(
+                "commercial",
+                "Commercial",
+                Some("commercial.read".to_owned()),
+            ),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(commercial_active(Some("commercial"), &sections, &tiles));
+        assert!(!commercial_active(Some("catalogue"), &sections, &tiles));
+        assert!(!commercial_active(Some("admin"), &sections, &tiles));
+        assert!(!commercial_active(None, &sections, &tiles));
+        assert!(!commercial_active(Some("commercial"), &[], &[]));
+    }
+
+    #[test]
+    fn commercial_live_port_wires_the_typed_catalog_port_with_native_origin() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn live_commercial_port(").expect("commercial port");
+        let rest = &source[start..];
+        let end = rest.find("fn CommercialPanel").expect("commercial panel");
+        let body = &rest[..end];
+        assert!(body.contains("HttpCatalogPort::new(base, slug, headers, transport)"));
+        assert!(body.contains("commercial_native_origin(&base, &anchor)"));
+        assert!(body.contains("blocked_transport(\"invalid commercial origin\".to_owned())"));
+        assert!(body.contains("with_selector_header(headers, context.as_ref(), stored_company_selector())"));
+        assert!(body.contains("http = http.with_context(context)"));
+        assert!(body.contains("http = http.with_context_user(user_id)"));
+        assert!(body.contains("fn live_commercial_port(\n    held: Option<erpx_client::Context>,\n    user_id: Option<String>"));
+        assert!(body.contains("client_transport(config.fingerprint.clone())"));
+        assert!(source.contains("erpx_commercial_product_ui::CatalogPlans(port.0.clone())"));
+        assert!(source.contains("live_commercial_port(held_now.clone(), commercial_user_now)"));
+        assert!(source.contains("CommercialPanel { port: commercial.clone() }"));
+        assert!(source.contains("let commercial_on = commercial_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;"));
+        let init_start = source
+            .find("let mut commercial_port = use_signal")
+            .expect("commercial init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest.find("let mut ports_bound").expect("ports bound");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains("live_commercial_port("));
+        assert!(init_body.contains("state.read().3.clone()"));
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id().map(str::to_owned)"));
     }
 
     #[test]
@@ -45045,21 +47337,31 @@ mod tests {
                 Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1?recordSection=history"),
                 Some("rcpt-1"),
             ),
+            fin_item(
+                317,
+                "Receipt scoped holdings",
+                "finance · sales",
+                Some("/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts/rcpt-8"),
+                Some("rcpt-8"),
+            ),
         ]);
-        for (index, id) in [(0usize, "rcpt-1"), (1, "rcpt-2"), (2, "rcpt-3"), (3, "rcpt-4"), (4, "rcpt-5"), (5, "rcpt-6"), (6, "rcpt-7")] {
+        for (index, id) in [(0usize, "rcpt-1"), (1, "rcpt-2"), (4, "rcpt-5"), (5, "rcpt-6"), (16, "rcpt-8")] {
             assert_eq!(
                 finance_record(&rows[index], "acme"),
                 Some(FinanceRecord::SalesReceipt(id.to_owned())),
                 "sales receipt row {index}"
             );
         }
-        for index in [7usize, 8, 9, 10, 11, 12, 13, 14, 15] {
+        for index in [2usize, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
             assert_eq!(finance_record(&rows[index], "acme"), None, "row {index}");
         }
         assert_eq!(finance_record(&rows[0], "other"), None);
         assert_eq!(finance_record(&rows[0], ""), None);
         assert_eq!(finance_record(&rows[4], "other"), None);
         assert_eq!(finance_record(&rows[4], ""), None);
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("erpx_finance_product_ui::receipt_route::ReceiptRoute::parse"));
+        assert!(source.contains("ReceiptRoutePolicy::LEGACY"));
     }
 
     #[test]
@@ -45494,6 +47796,78 @@ mod tests {
         for row in &rows[4..] {
             assert_eq!(sales_record(row), None, "{}", row.title);
         }
+    }
+
+    #[test]
+    fn sales_record_wires_holding_sales_notes_only() {
+        let rows = snapshot(&[
+            fin_item(1, "Holding notes", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes"), Some("o1")),
+            fin_item(2, "Holding notes tab query", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?tab=lines"), Some("o1")),
+            fin_item(3, "Holding notes section query", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?recordSection=notes"), Some("o1")),
+            fin_item(4, "Holding notes section alias", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?section=notes"), Some("o1")),
+            fin_item(5, "Holding notes encoded section value", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?recordSection=%6Eotes"), Some("o1")),
+            fin_item(6, "Holding notes duplicate section", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?recordSection=notes&recordSection=notes"), Some("o1")),
+            fin_item(7, "Holding notes duplicate alias", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?section=notes&recordSection=notes"), Some("o1")),
+            fin_item(8, "Holding notes encoded duplicate", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?recordSection=notes&%72ecordSection=notes"), Some("o1")),
+            fin_item(9, "Holding notes malformed value", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?recordSection=%zz"), Some("o1")),
+            fin_item(10, "Holding notes malformed key", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?record%zz=notes"), Some("o1")),
+            fin_item(11, "Holding notes wrong section", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?recordSection=history"), Some("o1")),
+            fin_item(12, "Holding notes empty section", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?recordSection="), Some("o1")),
+            fin_item(13, "Holding notes mismatch", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes"), Some("o9")),
+            fin_item(14, "Holding quote notes", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/quote/q1/notes"), Some("q1")),
+            fin_item(15, "Bare sales notes", "sales · notes", Some("/customers-sales/sales/documents/sales/o1/notes"), Some("o1")),
+            fin_item(16, "Holding notes extra", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes/overview"), Some("o1")),
+            fin_item(17, "Holding notes encoded key", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?%72ecordSection=notes"), Some("o1")),
+            fin_item(18, "Holding notes fragment section", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes#section=notes"), Some("o1")),
+            fin_item(19, "Holding notes semicolon section", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?tab=lines;section=notes"), Some("o1")),
+            fin_item(20, "Legacy notes section query", "sales · notes", Some("/commerce/orders/o1/notes?section=notes"), Some("o1")),
+            fin_item(21, "Legacy notes recordSection query", "sales · notes", Some("/commerce/orders/o1/notes?recordSection=notes"), Some("o1")),
+            fin_item(22, "Legacy notes encoded key", "sales · notes", Some("/commerce/orders/o1/notes?%73ection=notes"), Some("o1")),
+            fin_item(23, "Legacy notes tab query", "sales · notes", Some("/commerce/orders/o1/notes?tab=lines"), Some("o1")),
+            fin_item(24, "Holding notes uppercase key", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes?SECTION=notes"), Some("o1")),
+            fin_item(25, "Legacy notes uppercase key", "sales · notes", Some("/commerce/orders/o1/notes?RECORDSECTION=notes"), Some("o1")),
+        ]);
+        for row in &rows[..2] {
+            assert_eq!(
+                sales_record(row),
+                Some(SalesRecord::Notes("o1".to_owned())),
+                "{}",
+                row.title
+            );
+        }
+        for row in &rows[2..22] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+        assert_eq!(
+            sales_record(&rows[22]),
+            Some(SalesRecord::Notes("o1".to_owned()))
+        );
+        for row in &rows[23..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
+    fn sales_record_scoped_requires_active_holding_for_holding_notes() {
+        let rows = snapshot(&[
+            fin_item(1, "Holding notes", "sales · notes", Some("/holdings/acme/customers-sales/sales/documents/sales/o1/notes"), Some("o1")),
+            fin_item(2, "Foreign holding notes", "sales · notes", Some("/holdings/other/customers-sales/sales/documents/sales/o1/notes"), Some("o1")),
+            fin_item(3, "Legacy notes", "sales · notes", Some("/commerce/orders/o1/notes"), Some("o1")),
+        ]);
+        assert_eq!(
+            sales_record_scoped(&rows[0], "acme"),
+            Some(SalesRecord::Notes("o1".to_owned()))
+        );
+        assert_eq!(sales_record_scoped(&rows[0], ""), None);
+        assert_eq!(sales_record_scoped(&rows[1], "acme"), None);
+        assert_eq!(
+            sales_record_scoped(&rows[2], "acme"),
+            Some(SalesRecord::Notes("o1".to_owned()))
+        );
+        assert_eq!(
+            sales_record_scoped(&rows[2], ""),
+            Some(SalesRecord::Notes("o1".to_owned()))
+        );
     }
 
     #[test]
@@ -45948,6 +48322,7 @@ mod tests {
         crm: CrmPort,
         engagement: EngagementPort,
         candidate_read: bool,
+        candidate_cost: bool,
         slug: String,
     }
 
@@ -45956,7 +48331,7 @@ mod tests {
         let current = record.read().clone();
         rsx! {
             button { aria_label: "Switch quote record", onclick: move |_| record.set(Some(SalesRecord::Quote("q2".to_owned()))), "Switch quote" }
-            SalesPanel { port: props.port, crm: props.crm, engagement: props.engagement, candidate_read: props.candidate_read, slug: props.slug, record: current }
+            SalesPanel { port: props.port, crm: props.crm, engagement: props.engagement, candidate_read: props.candidate_read, candidate_cost: props.candidate_cost, slug: props.slug, record: current }
         }
     }
 
@@ -45975,6 +48350,7 @@ mod tests {
                 crm: live_crm_port(None),
                 engagement: live_engagement_port(None),
                 candidate_read: false,
+                candidate_cost: false,
                 slug: "local".to_owned(),
             },
         );
@@ -45999,10 +48375,18 @@ mod tests {
         let gate_at = lead.find("if candidate_read").expect("candidate read gate");
         let view_at = lead.find("CandidateView { port: crm.clone(), engagement: engagement.clone()").expect("candidate view");
         assert!(gate_at < view_at);
-        assert!(source.contains("SalesPanel { port: sales.clone(), crm: crm.clone(), engagement: engagement.clone(), candidate_read, slug: panel_slug.clone(), record: active_sales_record.clone() }"));
+        assert!(source.contains("SalesPanel { port: sales.clone(), crm: crm.clone(), engagement: engagement.clone(), candidate_read, candidate_cost, slug: panel_slug.clone(), record: active_sales_record.clone() }"));
+        assert!(source.contains("held_now.as_ref().map(|held| held.company())"));
+        assert!(source.contains("module.as_str() == \"marketing\""));
+        assert!(source.contains("work.company_id() == company"));
+        assert!(source.contains("permission.as_str() == \"finance.read\""));
         assert!(source.contains("permission.as_str() == \"records.read\""));
-        assert!(source.contains("fn CandidateView(port: CrmPort, engagement: EngagementPort, slug: String, id: String)"));
-        assert!(source.contains("erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(engagement.0.clone()))"));
+        assert!(source.contains("fn CandidateView(port: CrmPort, engagement: EngagementPort, slug: String, id: String, candidate_cost: bool)"));
+        assert!(source.contains("Some(campaign) if candidate_cost =>"));
+        assert!(source.contains("erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(engagement.0.clone()), campaign_cost_port, campaign_id)"));
+        assert!(source.contains("erpx_marketing_product_ui::CostPort(engagement.2.clone())"));
+        assert!(source.contains("Arc<dyn erpx_marketing_product_ui::MarketingCampaignCostPort>"));
+        assert!(source.contains("candidate_campaign(&rows, &want)"));
     }
 
     struct SupportTicketTransport;
@@ -48312,6 +50696,7 @@ mod tests {
     }
 
     fn denied_shell_root(props: DeniedShellProps) -> Element {
+        subtree_live_session();
         let saved = props.saved;
         let state = use_signal(move || denied_shell_state(saved));
         screen_with(state, props.search.clone())
@@ -48399,6 +50784,7 @@ mod tests {
     }
 
     fn deep_link_root(props: DeepLinkProps) -> Element {
+        subtree_live_session();
         let page = props.page.clone();
         let context = props.context.clone();
         let state = use_signal(move || deep_link_state(page.clone(), context.clone()));
@@ -48507,6 +50893,7 @@ mod tests {
     }
 
     fn rejected_complete_root(props: RejectedCompleteProps) -> Element {
+        subtree_live_session();
         let state = use_signal(rejected_complete_state);
         screen_with(state, props.search.clone())
     }
@@ -49237,6 +51624,39 @@ mod tests {
         assert!(!link_stale(stamp_of(Some(&live)).as_ref(), None));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn sales_native_origin_requires_a_matching_safe_trust_anchor() {
+        let anchor = "https://sales.example.test";
+        assert_eq!(sales_native_origin("https://sales.example.test:443/", anchor).as_deref(), Some(anchor));
+        assert_eq!(sales_native_origin("https://other.example.test", anchor), None);
+        assert_eq!(sales_native_origin("https://sales.example.test:8443", anchor), None);
+        assert_eq!(sales_native_origin("https://user@sales.example.test", anchor), None);
+        assert_eq!(sales_native_origin("http://sales.example.test", "http://sales.example.test"), None);
+        assert_eq!(sales_native_origin("", ""), None);
+        let local = "http://127.0.0.1:3100";
+        assert_eq!(sales_native_origin(local, local).as_deref(), Some(local));
+    }
+
+    #[test]
+    fn sales_context_user_requires_a_matching_live_workspace() {
+        let context = erpx_client::Context::new(
+            "co-acme", "asg1", 7, 3, Some("bangkok".into()), Some("payroll".into()),
+        ).expect("context");
+        let work = work_context(true, &[])
+            .with_company(Some("co-acme".into()), None, None)
+            .with_user_id(Some("user-1".into()));
+        let actor = |candidate: &erpx_client::WorkContext, blocked, now| {
+            sales_context_user(Some(&context), Some(candidate), blocked, now)
+        };
+        assert_eq!(actor(&work, false, 1).as_deref(), Some("user-1"));
+        assert_eq!(actor(&work, true, 1), None);
+        assert_eq!(actor(&work, false, 1893456000000), None);
+        assert_eq!(sales_context_user(None, Some(&work), false, 1), None);
+        let foreign = work.with_company(Some("co-other".into()), None, None);
+        assert_eq!(actor(&foreign, false, 1), None);
+    }
+
     #[test]
     fn shell_ports_key_tracks_the_confirmed_snapshot_stamp() {
         let source = include_str!("foundation.rs");
@@ -49376,7 +51796,7 @@ mod tests {
             "let ports_fresh = !ports_stale(ports_bound.read().as_deref(), Some(&ports_now));"
         ));
         let ports_fresh_gates = production.matches("&& ports_fresh").count();
-        assert!(ports_fresh_gates == 25 || ports_fresh_gates == 30 || ports_fresh_gates == 33);
+        assert_eq!(ports_fresh_gates, 34);
         assert!(production.contains("let legal_on = legal_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;"));
         assert!(production.contains("let legal_allowed = legal_active(Some(\"legal\"), &sections, &tiles) && ports_fresh;"));
         let render_at = production
@@ -49732,7 +52152,7 @@ mod tests {
                 .any(|(_, value)| value == "co-acme")
         );
         assert!(live_finance_port(Some(old_context.clone())) != live_finance_port(None));
-        assert!(live_sales_port(Some(old_context.clone())) != live_sales_port(None));
+        assert!(live_sales_port(Some(old_context.clone()), None) != live_sales_port(None, None));
         assert!(live_people_port(Some(old_context.clone())) != live_people_port(None));
         assert!(
             live_manufacturing_port(Some(old_context.clone()))
@@ -50530,6 +52950,303 @@ mod tests {
         assert!(!is_context_conflict_message(
             "http 401 SESSION_EXPIRED: sign in"
         ));
+    }
+
+    #[test]
+    fn company_required_detection_covers_only_the_company_codes() {
+        assert!(is_company_required_message("http 409 COMPANY_REQUIRED: choose"));
+        assert!(is_company_required_message(
+            "http 409 COMPANY_CONTEXT_REQUIRED: choose"
+        ));
+        assert!(is_company_required_message("http 409 COMPANY_REQUIRED"));
+        assert!(!is_company_required_message(
+            "http 409 WORK_CONTEXT_CHANGED: changed"
+        ));
+        assert!(!is_company_required_message("http 401 SESSION_EXPIRED: sign in"));
+        assert!(!is_company_required_message("http 403 FORBIDDEN: no membership"));
+        assert!(!is_company_required_message("http 409 REVISION_CONFLICT: stale"));
+        assert!(!is_company_required_message(
+            "http 401 COMPANY_REQUIRED: choose"
+        ));
+        assert!(!is_company_required_message(
+            "http 403 COMPANY_CONTEXT_REQUIRED: choose"
+        ));
+        assert!(!is_company_required_message(
+            "http 422 COMPANY_CONTEXT_REQUIRED: choose"
+        ));
+        assert!(!is_company_required_message(
+            "http 409 COMPANY_REQUIREDX: choose"
+        ));
+        assert!(!is_company_required_message(
+            "http 409 XCOMPANY_REQUIRED: choose"
+        ));
+        assert!(!is_company_required_message(
+            "http 409 company_required: choose"
+        ));
+        assert!(!is_company_required_message(
+            "http 409 COMPANY_REQUIRED : choose"
+        ));
+        assert!(!is_company_required_message(
+            "transport: COMPANY_REQUIRED happened"
+        ));
+        assert!(!is_company_required_message(
+            "http 500 INTERNAL: COMPANY_REQUIRED happened"
+        ));
+        assert!(!is_company_required_message(
+            "writes blocked: COMPANY_REQUIRED: reload"
+        ));
+    }
+
+    #[test]
+    fn company_switch_needs_company_state_transitions() {
+        let required = Some("http 409 COMPANY_REQUIRED: choose");
+        assert!(company_switch_needed(false, false, false, true, required));
+        assert!(company_switch_needed(
+            false,
+            false,
+            false,
+            true,
+            Some("http 409 COMPANY_CONTEXT_REQUIRED: choose")
+        ));
+        assert!(!company_switch_needed(true, false, false, true, required));
+        assert!(!company_switch_needed(false, true, false, true, required));
+        assert!(!company_switch_needed(false, false, true, true, required));
+        assert!(!company_switch_needed(false, false, false, false, required));
+        assert!(!company_switch_needed(false, false, false, true, None));
+        assert!(!company_switch_needed(
+            false,
+            false,
+            false,
+            true,
+            Some("http 409 WORK_CONTEXT_CHANGED: changed")
+        ));
+        assert!(!company_switch_needed(
+            false,
+            false,
+            false,
+            true,
+            Some("http 401 SESSION_EXPIRED: sign in")
+        ));
+        assert!(!company_switch_needed(
+            false,
+            false,
+            false,
+            true,
+            Some("http 409 COMPANY_REQUIREDX: choose")
+        ));
+    }
+
+    #[test]
+    fn company_switch_hides_the_generic_retry_loop_only() {
+        let required = "http 409 COMPANY_REQUIRED: choose other wording";
+        assert_eq!(visible_load_retry(true, Some(required), Some(required)), None);
+        assert_eq!(
+            visible_load_retry(
+                true,
+                Some("http 409 COMPANY_CONTEXT_REQUIRED: choose"),
+                Some(required)
+            ),
+            None
+        );
+        assert_eq!(
+            visible_load_retry(
+                false,
+                Some("http 409 WORK_CONTEXT_CHANGED: changed"),
+                Some("http 409 WORK_CONTEXT_CHANGED: changed")
+            ),
+            None
+        );
+        assert_eq!(
+            visible_load_retry(
+                false,
+                Some("http 409 WORK_CONTEXT_CHANGED: changed"),
+                None
+            ),
+            Some("http 409 WORK_CONTEXT_CHANGED: changed".to_owned())
+        );
+        assert_eq!(
+            visible_load_retry(false, Some("http 401 SESSION_EXPIRED: sign in"), None),
+            None
+        );
+    }
+
+    #[test]
+    fn picked_conflict_preserves_typed_company_required_after_refresh_mask() {
+        let typed = "http 409 COMPANY_REQUIRED: choose a company";
+        let generic = "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing";
+        assert_eq!(
+            picked_conflict(Some(generic), Some(typed), None, None, true).as_deref(),
+            Some(typed)
+        );
+        assert_eq!(
+            picked_conflict(Some(generic), None, Some(typed), None, true).as_deref(),
+            Some(typed)
+        );
+        assert_eq!(
+            picked_conflict(Some(typed), Some(generic), None, None, true).as_deref(),
+            Some(typed)
+        );
+        assert_eq!(
+            picked_conflict(Some(generic), Some(typed), None, None, false).as_deref(),
+            Some(generic)
+        );
+        assert_eq!(
+            picked_conflict(Some(generic), None, None, None, true).as_deref(),
+            Some(generic)
+        );
+        assert_eq!(
+            picked_conflict(
+                None,
+                Some("http 409 REVISION_CONFLICT: stale"),
+                None,
+                None,
+                true
+            ),
+            None
+        );
+        assert_eq!(picked_conflict(None, None, None, None, true), None);
+        let picked = picked_conflict(Some(generic), Some(typed), None, None, true);
+        assert!(company_switch_needed(
+            false,
+            false,
+            false,
+            true,
+            picked.as_deref()
+        ));
+        let masked = picked_conflict(Some(generic), Some(typed), None, None, false);
+        assert!(!company_switch_needed(
+            false,
+            false,
+            false,
+            false,
+            masked.as_deref()
+        ));
+    }
+
+    #[test]
+    fn picked_conflict_takes_typed_company_required_from_choice_only() {
+        let typed = "http 409 COMPANY_REQUIRED: choose a company";
+        let generic = "writes blocked: work context changed (WORK_CONTEXT_CHANGED): reload before reading or writing";
+        let picked = picked_conflict(Some(generic), None, None, Some(typed), true);
+        assert_eq!(picked.as_deref(), Some(typed));
+        assert!(company_switch_needed(
+            false,
+            false,
+            false,
+            true,
+            picked.as_deref()
+        ));
+        assert_eq!(
+            picked_conflict(Some(generic), None, None, Some(typed), false).as_deref(),
+            Some(generic)
+        );
+        assert_eq!(
+            picked_conflict(None, None, None, Some(generic), true).as_deref(),
+            Some(generic)
+        );
+        assert!(!company_switch_needed(
+            false,
+            true,
+            false,
+            true,
+            picked.as_deref()
+        ));
+        assert!(!company_switch_needed(
+            false,
+            false,
+            true,
+            true,
+            picked.as_deref()
+        ));
+        assert!(!company_switch_needed(
+            true,
+            false,
+            false,
+            true,
+            picked.as_deref()
+        ));
+        assert!(!is_company_required_message(
+            "http 409 COMPANY_REQUIREDX: choose a company"
+        ));
+    }
+
+    #[test]
+    fn native_choice_candidate_is_the_server_selected_role_only() {
+        let good = RoleOption {
+            id: "r1".to_owned(),
+            version: 2,
+            label: "Manager".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        let other = RoleOption {
+            id: "r2".to_owned(),
+            version: 1,
+            label: "Clerk".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        let list = RoleList {
+            options: vec![good.clone(), other],
+            revision: 3,
+            selected: Some("r1".to_owned()),
+            valid: true,
+            company: "co-acme".to_owned(),
+        };
+        assert_eq!(role_list_candidate(&list, "co-acme"), Some(&good));
+        assert_eq!(role_list_candidate(&list, "co-other"), None);
+        assert_eq!(role_list_candidate(&list, ""), None);
+        let unselected = RoleList {
+            selected: None,
+            ..list.clone()
+        };
+        assert_eq!(role_list_candidate(&unselected, "co-acme"), None);
+        let revoked = RoleList {
+            valid: false,
+            ..list.clone()
+        };
+        assert_eq!(role_list_candidate(&revoked, "co-acme"), None);
+        let foreign = RoleList {
+            company: "co-other".to_owned(),
+            ..list
+        };
+        assert_eq!(role_list_candidate(&foreign, "co-acme"), None);
+    }
+
+    #[test]
+    fn company_less_needs_a_missing_or_invalid_company_only() {
+        assert!(company_less(None));
+        assert!(company_less(Some(&work_context(true, &[]))));
+        let with_company = work_context(true, &[]).with_company(
+            Some("co-acme".to_owned()),
+            Some("acme".to_owned()),
+            None,
+        );
+        assert!(!company_less(Some(&with_company)));
+        let bad_company = work_context(true, &[]).with_company(
+            Some(" co-acme".to_owned()),
+            None,
+            None,
+        );
+        assert!(company_less(Some(&bad_company)));
+    }
+
+    #[test]
+    fn shell_mounts_the_company_less_switcher_only_for_company_required() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("role: role.clone(), on_activate: Callback::new(move |_| refresh_context_task(state, selected, error, notice, gone, rows_stamp)), epoch: choice_epoch, open: true"));
+        assert!(source.contains("if conflict && !company_switch"));
+        assert!(source.contains("company_switch_needed("));
+        assert!(source.contains("picked_conflict("));
+        assert!(source.contains("choice_message.read().clone().as_deref(),"));
+        let expiry_at = source
+            .find("if is_expiry_message(&text)")
+            .unwrap_or(usize::MAX);
+        let context_at = source
+            .find("else if is_context_conflict_message(&text)")
+            .unwrap_or(usize::MAX);
+        assert!(expiry_at < context_at);
+        assert!(source.contains("visible_load_retry("));
+        assert!(source.contains("activate_choice_company(&opener_role, &opener_company)"));
+        assert!(source.contains("activate_preview_role(&opener_role, &company_clone, revision, &pick_clone)"));
     }
 
     #[test]
@@ -52169,11 +54886,13 @@ mod tests {
         let matching = Live {
             fingerprint: Some(pin.clone()),
             blocked: None,
+            session: Arc::new(LiveSession::new()),
         };
         let accepted = matching.get(&url, &[]);
         let refused = Live {
             fingerprint: Some("00".repeat(32)),
             blocked: None,
+            session: Arc::new(LiveSession::new()),
         }
         .get(&url, &[]);
         let _ = server.kill();
@@ -52325,6 +55044,740 @@ mod tests {
         assert!(config.contains("header = \"X-Test: plain\""));
         assert!(curl_config(&[("Bad Name".to_owned(), "v".to_owned())]).is_err());
         assert!(curl_config(&[("X-Test".to_owned(), "a\nb".to_owned())]).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn split_status_jar_reads_status_then_netscape_jar() {
+        let text = "\n200# Netscape HTTP Cookie File\n# https://curl.se/docs/http-cookies.html\n# This file was generated by libcurl! Edit at your own risk.\n\n#HttpOnly_127.0.0.1\tFALSE\t/api\tFALSE\t1798564453\tsess\tabc123\n";
+        let (status, jar) = split_status_jar(text).expect("status and jar");
+        assert_eq!(status, 200);
+        assert_eq!(
+            jar.expect("jar"),
+            "# Netscape HTTP Cookie File\n# https://curl.se/docs/http-cookies.html\n# This file was generated by libcurl! Edit at your own risk.\n\n#HttpOnly_127.0.0.1\tFALSE\t/api\tFALSE\t1798564453\tsess\tabc123\n"
+        );
+        assert_eq!(split_status_jar("\n204"), Some((204, Some(String::new()))));
+        assert_eq!(split_status_jar("\n404other"), Some((404, None)));
+        assert_eq!(split_status_jar("200"), None);
+        assert_eq!(split_status_jar("\nabc"), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn jar_key_scopes_exact_origin_and_jar_active_skips_explicit_cookie() {
+        assert_eq!(
+            jar_key("https://jar-a.invalid:8443/api/x"),
+            Some((
+                "https".to_owned(),
+                "jar-a.invalid".to_owned(),
+                8443
+            ))
+        );
+        assert_ne!(
+            jar_key("https://jar-a.invalid:8443/api/x"),
+            jar_key("https://jar-a.invalid:9443/api/x")
+        );
+        assert_ne!(
+            jar_key("https://jar-a.invalid/api/x"),
+            jar_key("https://jar-b.invalid/api/x")
+        );
+        assert_eq!(jar_key("/relative/path"), None);
+        assert!(jar_active(&[("origin".to_owned(), "https://jar-a.invalid".to_owned())]));
+        assert!(!jar_active(&[("cookie".to_owned(), "sess=synthetic".to_owned())]));
+        assert!(!jar_active(&[("Cookie".to_owned(), "sess=synthetic".to_owned())]));
+        assert!(jar_active(&[("cookie".to_owned(), "  ".to_owned())]));
+        let first = session_jar_key("https://jar-store-a.invalid/api", None).expect("first key");
+        let second =
+            session_jar_key("https://jar-store-b.invalid/api", None).expect("second key");
+        let pinned = session_jar_key("https://jar-store-a.invalid/api", Some("ab"))
+            .expect("pinned key");
+        assert_ne!(first, pinned);
+        let session = LiveSession::new();
+        let jar_a = "# Netscape HTTP Cookie File\njar-store-a.invalid\tFALSE\t/api\tFALSE\t1798564453\tsess\tone\n";
+        let jar_b = "# Netscape HTTP Cookie File\njar-store-b.invalid\tFALSE\t/api\tFALSE\t1798564453\tsess\ttwo\n";
+        assert!(session.replace_if_epoch(
+            first.clone(),
+            session.epoch(),
+            session.snapshot_with_epoch(&first).1,
+            jar_a.to_owned()
+        ));
+        assert!(session.replace_if_epoch(
+            second.clone(),
+            session.epoch(),
+            session.snapshot_with_epoch(&second).1,
+            jar_b.to_owned()
+        ));
+        assert_eq!(session.snapshot(&first), jar_a);
+        assert_eq!(session.snapshot(&second), jar_b);
+        assert_eq!(session.snapshot(&pinned), "");
+        let other = LiveSession::new();
+        assert_eq!(other.snapshot(&first), "");
+        let shared = Arc::new(LiveSession::new());
+        let clone = Arc::clone(&shared);
+        assert!(shared.replace_if_epoch(
+            first.clone(),
+            shared.epoch(),
+            shared.snapshot_with_epoch(&first).1,
+            jar_a.to_owned()
+        ));
+        assert_eq!(clone.snapshot(&first), jar_a);
+        session.clear();
+        assert_eq!(session.snapshot(&first), "");
+        assert_eq!(session.snapshot(&second), "");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn stale_epoch_completion_is_discarded_after_clear() {
+        let session = LiveSession::new();
+        let key =
+            session_jar_key("https://jar-epoch.invalid/api", None).expect("epoch key");
+        let jar = "# Netscape HTTP Cookie File\njar-epoch.invalid\tFALSE\t/api\tFALSE\t1798564453\tsess\tstale\n";
+        let (started, started_rev, _) = session.snapshot_with_epoch(&key);
+        session.clear();
+        assert!(!session.replace_if_epoch(
+            key.clone(),
+            started,
+            started_rev,
+            jar.to_owned()
+        ));
+        assert_eq!(session.snapshot(&key), "");
+        assert!(session.replace_if_epoch(
+            key.clone(),
+            session.epoch(),
+            session.snapshot_with_epoch(&key).1,
+            jar.to_owned()
+        ));
+        assert_eq!(session.snapshot(&key), jar);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn logout_detach_sends_previous_identity_only_to_matching_origin_and_never_reuses_it() {
+        let session = LiveSession::new();
+        let key_a =
+            session_jar_key("https://jar-logout-a.invalid/api/logout", None).expect("logout key");
+        let key_b = session_jar_key("https://jar-logout-b.invalid/api", None).expect("other key");
+        let key_pinned = session_jar_key("https://jar-logout-a.invalid/api", Some("ab"))
+            .expect("pinned key");
+        let jar_a = "# Netscape HTTP Cookie File\njar-logout-a.invalid\tFALSE\t/api\tFALSE\t1798564453\tsess\tprevious\n";
+        let jar_b = "# Netscape HTTP Cookie File\njar-logout-b.invalid\tFALSE\t/api\tFALSE\t1798564453\tsess\tother\n";
+        let jar_pinned = "# Netscape HTTP Cookie File\njar-logout-a.invalid\tFALSE\t/api\tFALSE\t1798564453\tsess\tpinned\n";
+        let (started, started_rev, _) = session.snapshot_with_epoch(&key_a);
+        assert!(session.replace_if_epoch(
+            key_a.clone(),
+            started,
+            started_rev,
+            jar_a.to_owned()
+        ));
+        assert!(session.replace_if_epoch(
+            key_b.clone(),
+            started,
+            session.snapshot_with_epoch(&key_b).1,
+            jar_b.to_owned()
+        ));
+        assert!(session.replace_if_epoch(
+            key_pinned.clone(),
+            started,
+            session.snapshot_with_epoch(&key_pinned).1,
+            jar_pinned.to_owned()
+        ));
+        assert_eq!(session.detach_for_logout(&key_a), jar_a);
+        assert_eq!(session.snapshot(&key_a), "");
+        assert_eq!(session.snapshot(&key_b), "");
+        assert_eq!(session.snapshot(&key_pinned), "");
+        assert!(!session.replace_if_epoch(
+            key_a.clone(),
+            started,
+            started_rev,
+            jar_a.to_owned()
+        ));
+        assert_eq!(session.snapshot(&key_a), "");
+        assert_eq!(session.detach_for_logout(&key_a), "");
+        assert!(session.replace_if_epoch(
+            key_a.clone(),
+            session.epoch(),
+            session.snapshot_with_epoch(&key_a).1,
+            jar_a.to_owned()
+        ));
+        let wrong = session_jar_key("https://jar-logout-other.invalid/api/logout", None)
+            .expect("wrong-origin key");
+        assert_eq!(session.detach_for_logout(&wrong), "");
+        assert_eq!(session.snapshot(&key_a), "");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn valid_jar_rejects_malformed_and_oversized_updates() {
+        let good = "# Netscape HTTP Cookie File\n#HttpOnly_example.invalid\tFALSE\t/api\tTRUE\t0\tsess\tabc\n";
+        assert!(valid_jar(good));
+        assert!(valid_jar(""));
+        assert!(!valid_jar("example.invalid\tFALSE\t/api\tFALSE\t1798564453\tsess\n"));
+        assert!(!valid_jar("example.invalid\tMAYBE\t/api\tFALSE\t1798564453\tsess\tabc\n"));
+        assert!(!valid_jar("example.invalid\tFALSE\tapi\tFALSE\t1798564453\tsess\tabc\n"));
+        assert!(!valid_jar("example.invalid\tFALSE\t/api\tFALSE\tsoon\tsess\tabc\n"));
+        assert!(!valid_jar("example.invalid\tFALSE\t/api\tFALSE\t1798564453\tse ss\tabc\n"));
+        assert!(!valid_jar("example.invalid FALSE /api FALSE 1798564453 sess abc\n"));
+        let session = LiveSession::new();
+        let key = session_jar_key("https://jar-malformed.invalid/api", None).expect("key");
+        assert!(session.replace_if_epoch(
+            key.clone(),
+            session.epoch(),
+            session.snapshot_with_epoch(&key).1,
+            good.to_owned()
+        ));
+        assert!(!session.replace_if_epoch(
+            key.clone(),
+            session.epoch(),
+            session.snapshot_with_epoch(&key).1,
+            "not a jar\n".to_owned()
+        ));
+        assert_eq!(session.snapshot(&key), good);
+        let oversized = format!("# {}\n", "x".repeat(JAR_LIMIT));
+        assert!(!valid_jar(&oversized));
+        assert!(!session.replace_if_epoch(
+            key.clone(),
+            session.epoch(),
+            session.snapshot_with_epoch(&key).1,
+            oversized
+        ));
+        assert_eq!(session.snapshot(&key), good);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn jar_request_path_keeps_root_and_cookie_directory_boundaries() {
+        let url = "https://jar-a.invalid/api/v1/holdings/acme/ecommerce/carts/cart-1?next=/other#x";
+        let path = jar_request_path(url).expect("cart path");
+        assert_eq!(path, "/api/v1/holdings/acme/ecommerce/carts/cart-1");
+        assert_eq!(jar_request_path("https://jar-a.invalid?next=/api").expect("root"), "/");
+        assert_eq!(jar_request_path("https://jar-a.invalid/#/api").expect("fragment"), "/");
+        assert!(jar_request_path("https://jar-a.invalid/api/../other").is_err());
+        let cookies = b"HTTP/1.1 200 OK\r\nSet-Cookie: root=1; Path=/; Secure; HttpOnly\r\nSet-Cookie: api=2; Secure\r\nSet-Cookie: child=3; Path=/api/; Secure\r\n\r\n";
+        let jar = jar_from_set_cookies(cookies, "", "https", "jar-a.invalid", "/api/sign-in", 1000)
+            .expect("cookies");
+        let sent = |path: &str| jar_cookie_header(&jar, "https", "jar-a.invalid", path, 1000);
+        assert_eq!(sent(path), "root=1; api=2; child=3");
+        assert_eq!(sent("/api"), "root=1; api=2");
+        assert_eq!(sent("/apix"), "root=1");
+        assert_eq!(sent("/api%2Fv1"), "root=1");
+        assert_eq!(sent("/"), "root=1");
+        assert!(jar_cookie_header(&jar, "http", "jar-a.invalid", path, 1000).is_empty());
+        assert!(jar_cookie_header(&jar, "https", "jar-b.invalid", path, 1000).is_empty());
+        assert_ne!(session_jar_key(url, Some("pin-a")), session_jar_key(url, Some("pin-b")));
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn jar_cookies_never_cross_origin_path_scheme_or_expiry() {
+        let jar = "# Netscape HTTP Cookie File\n            jar-a.invalid\tFALSE\t/api\tTRUE\t0\tsess\tone\n            jar-b.invalid\tFALSE\t/api\tFALSE\t0\tsess\ttwo\n            jar-a.invalid\tFALSE\t/other\tFALSE\t0\tother\tthree\n            jar-a.invalid\tFALSE\t/api\tFALSE\t1\told\tfour\n";
+        assert_eq!(
+            jar_cookie_header(jar, "https", "jar-a.invalid", "/api/tasks", 1_800_000_000),
+            "sess=one"
+        );
+        assert_eq!(
+            jar_cookie_header(jar, "http", "jar-a.invalid", "/api/tasks", 1_800_000_000),
+            ""
+        );
+        assert_eq!(
+            jar_cookie_header(jar, "https", "jar-a.invalid", "/other/x", 1_800_000_000),
+            "other=three"
+        );
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn set_cookie_jar_merges_deletes_and_rejects_other_domains() {
+        let previous = "# Netscape HTTP Cookie File\n            jar-a.invalid\tFALSE\t/api\tFALSE\t0\tkeep\t1\n            jar-a.invalid\tFALSE\t/api\tFALSE\t0\tgone\t2\n";
+        let head = b"HTTP/1.1 200 OK\r\nSet-Cookie: gone=; Path=/api; Max-Age=0\r\nSet-Cookie: fresh=3; Path=/api; HttpOnly; Max-Age=60\r\nSet-Cookie: foreign=9; Domain=jar-b.invalid; Path=/api\r\n\r\n";
+        let jar = jar_from_set_cookies(head, previous, "https", "jar-a.invalid", "/api/x", 1000)
+            .expect("merged jar");
+        assert!(valid_jar(&jar), "{jar}");
+        assert!(jar.contains("\tkeep\t1\n"), "{jar}");
+        assert!(!jar.contains("gone"), "{jar}");
+        assert!(jar.contains("#HttpOnly_jar-a.invalid\tFALSE\t/api\tFALSE\t1060\tfresh\t3\n"), "{jar}");
+        assert!(!jar.contains("foreign"), "{jar}");
+        assert_eq!(
+            jar_from_set_cookies(b"HTTP/1.1 200 OK\r\n\r\n", previous, "https", "jar-a.invalid", "/api/x", 1000),
+            None
+        );
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn set_cookie_expires_without_max_age_stores_future_and_deletes_past() {
+        let previous = "# Netscape HTTP Cookie File\njar-a.invalid\tFALSE\t/api\tFALSE\t0\tgone\t2\njar-a.invalid\tFALSE\t/api\tFALSE\t999\tstale\t1\n";
+        let head = b"HTTP/1.1 200 OK\r\nSet-Cookie: gone=; Path=/api; Expires=Thu, 01 Jan 1970 00:00:00 GMT\r\nSet-Cookie: fresh=3; Path=/api; Expires=Tue, 01 Jan 2030 00:00:00 GMT\r\nSet-Cookie: legacy=4; Path=/api; Expires=Wednesday, 01-Jan-30 00:00:00 GMT\r\n\r\n";
+        let jar = jar_from_set_cookies(head, previous, "https", "jar-a.invalid", "/api/x", 1000)
+            .expect("merged jar");
+        assert!(valid_jar(&jar), "{jar}");
+        assert!(!jar.contains("gone"), "{jar}");
+        assert!(!jar.contains("stale"), "{jar}");
+        assert!(jar.contains("\t/api\tFALSE\t1893456000\tfresh\t3\n"), "{jar}");
+        assert!(jar.contains("\t/api\tFALSE\t1893456000\tlegacy\t4\n"), "{jar}");
+        let pruned_only = jar_from_set_cookies(
+            b"HTTP/1.1 200 OK\r\n\r\n",
+            previous,
+            "https",
+            "jar-a.invalid",
+            "/api/x",
+            1000,
+        )
+        .expect("pruned jar");
+        assert!(!pruned_only.contains("stale"), "{pruned_only}");
+        assert!(pruned_only.contains("\tgone\t2\n"), "{pruned_only}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn stale_epoch_clear_never_wipes_newer_session() {
+        let session = LiveSession::new();
+        let key = session_jar_key("https://jar-clear.invalid/api", None).expect("key");
+        let jar = "# Netscape HTTP Cookie File\njar-clear.invalid\tFALSE\t/api\tFALSE\t0\tsess\tone\n";
+        let (started, started_rev, _) = session.snapshot_with_epoch(&key);
+        assert!(session.replace_if_epoch(
+            key.clone(),
+            started,
+            started_rev,
+            jar.to_owned()
+        ));
+        session.clear();
+        assert!(session.replace_if_epoch(
+            key.clone(),
+            session.epoch(),
+            session.snapshot_with_epoch(&key).1,
+            jar.to_owned()
+        ));
+        assert!(!session.clear_if_epoch(started));
+        assert_eq!(session.snapshot(&key), jar);
+        assert!(session.clear_if_epoch(session.epoch()));
+        assert_eq!(session.snapshot(&key), "");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn shared_session_handle_scopes_jars_by_exact_origin_and_pin() {
+        let handle = SessionHandle::new();
+        let other_handle = SessionHandle::new();
+        let first = client_transport_with(None, handle.session());
+        let second = client_transport_with(Some("ab".repeat(32)), handle.session());
+        let isolated = client_transport_with(None, other_handle.session());
+        let key = session_jar_key("https://jar-shared.invalid:3100/api", None).expect("key");
+        let pinned_key =
+            session_jar_key("https://jar-shared.invalid:3100/api", Some(&"ab".repeat(32)))
+                .expect("pinned key");
+        let other_port_key =
+            session_jar_key("https://jar-shared.invalid:3300/api", None).expect("port key");
+        let jar = "# Netscape HTTP Cookie File\njar-shared.invalid\tFALSE\t/api\tFALSE\t0\tsess\tone\n";
+        assert!(first.session.replace_if_epoch(
+            key.clone(),
+            first.session.epoch(),
+            first.session.snapshot_with_epoch(&key).1,
+            jar.to_owned()
+        ));
+        assert_eq!(second.session.snapshot(&key), jar);
+        assert_eq!(second.session.snapshot(&pinned_key), "");
+        assert_eq!(second.session.snapshot(&other_port_key), "");
+        assert_eq!(isolated.session.snapshot(&key), "");
+        second.session.clear();
+        assert_eq!(first.session.snapshot(&key), "");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn same_epoch_delayed_rotation_and_401_are_discarded_after_newer_rotation() {
+        let session = LiveSession::new();
+        let key =
+            session_jar_key("https://jar-race.invalid/api", None).expect("race key");
+        let jar_new = "# Netscape HTTP Cookie File\njar-race.invalid\tFALSE\t/api\tFALSE\t0\tsess\tnew\n";
+        let jar_old = "# Netscape HTTP Cookie File\njar-race.invalid\tFALSE\t/api\tFALSE\t0\tsess\told\n";
+        let (epoch_a, rev_a, _) = session.snapshot_with_epoch(&key);
+        let (epoch_b, rev_b, _) = session.snapshot_with_epoch(&key);
+        assert_eq!((epoch_a, rev_a), (epoch_b, rev_b));
+        assert!(session.replace_if_epoch(key.clone(), epoch_a, rev_a, jar_new.to_owned()));
+        assert!(!session.replace_if_epoch(key.clone(), epoch_b, rev_b, jar_old.to_owned()));
+        assert_eq!(session.snapshot(&key), jar_new);
+        assert!(!session.clear_if_snapshot(&key, epoch_b, rev_b));
+        assert_eq!(session.snapshot(&key), jar_new);
+        let (epoch_c, rev_c, _) = session.snapshot_with_epoch(&key);
+        assert!(session.clear_if_snapshot(&key, epoch_c, rev_c));
+        assert_eq!(session.snapshot(&key), "");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn inbox_epoch_action_bounds_401_loop_and_preserves_new_sign_in() {
+        use InboxEpochAction::*;
+        assert_eq!(inbox_epoch_action(true, true, false, false, 1), Apply);
+        assert_eq!(inbox_epoch_action(true, true, false, true, 1), Apply);
+        assert_eq!(inbox_epoch_action(true, true, true, false, 1), Refresh);
+        assert_eq!(inbox_epoch_action(true, true, true, false, 0), FailClosed);
+        assert_eq!(inbox_epoch_action(true, true, true, true, 1), FailClosed);
+        assert_eq!(inbox_epoch_action(true, true, true, true, 0), FailClosed);
+        assert_eq!(inbox_epoch_action(false, true, false, false, 1), Drop);
+        assert_eq!(inbox_epoch_action(false, true, true, false, 1), Drop);
+        assert_eq!(inbox_epoch_action(true, false, false, false, 1), Drop);
+        assert_eq!(inbox_epoch_action(true, false, true, true, 1), Drop);
+        let session = LiveSession::new();
+        let key =
+            session_jar_key("https://jar-loop.invalid/api", None).expect("loop key");
+        let jar_new = "# Netscape HTTP Cookie File\njar-loop.invalid\tFALSE\t/api\tFALSE\t0\tsess\tnew\n";
+        let mut epoch = session.epoch();
+        let mut left = 1u8;
+        let mut loads = 0u8;
+        loop {
+            loads += 1;
+            assert!(loads <= 8);
+            let (_, rev, _) = session.snapshot_with_epoch(&key);
+            assert!(session.clear_if_snapshot(&key, epoch, rev));
+            match inbox_epoch_action(true, true, session.epoch() != epoch, true, left) {
+                Refresh => {
+                    left -= 1;
+                    epoch = session.epoch();
+                }
+                action => {
+                    assert_eq!(action, FailClosed);
+                    break;
+                }
+            }
+        }
+        assert_eq!(loads, 1);
+        let signed = LiveSession::new();
+        let key =
+            session_jar_key("https://jar-loop.invalid/api", None).expect("loop key");
+        let stale_epoch = signed.epoch();
+        signed.clear();
+        let (epoch_now, rev_now, _) = signed.snapshot_with_epoch(&key);
+        assert!(signed.replace_if_epoch(key.clone(), epoch_now, rev_now, jar_new.to_owned()));
+        assert_eq!(
+            inbox_epoch_action(true, true, signed.epoch() != stale_epoch, false, 1),
+            Refresh
+        );
+        let refreshed_epoch = signed.epoch();
+        assert_eq!(
+            inbox_epoch_action(true, true, signed.epoch() != refreshed_epoch, false, 0),
+            Apply
+        );
+        assert_eq!(signed.snapshot(&key), jar_new);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn anon_temp_remove_failure_propagates_before_writing() {
+        use std::io::Read as _;
+        let seen: Arc<std::sync::Mutex<Option<std::path::PathBuf>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let seen_in_remove = Arc::clone(&seen);
+        let result = anon_temp_with(b"synthetic-config", move |path| {
+            *seen_in_remove.lock().expect("seen lock") = Some(path.to_owned());
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "blocked",
+            ))
+        });
+        assert!(result.is_err());
+        let path = seen
+            .lock()
+            .expect("seen lock")
+            .clone()
+            .expect("temp path seen");
+        let mut content = Vec::new();
+        std::fs::File::open(&path)
+            .expect("created temp")
+            .read_to_end(&mut content)
+            .expect("read temp");
+        assert!(content.is_empty());
+        std::fs::remove_file(&path).expect("remove orphan temp");
+        let mut file = anon_temp(b"synthetic-config").expect("anon temp");
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).expect("read anon temp");
+        assert_eq!(content, b"synthetic-config");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn provider_component_transports_share_one_session_logout_clears_all_windows_isolated() {
+        #[derive(Clone)]
+        struct SessionProbeInput {
+            slot: Arc<std::sync::Mutex<Vec<Live>>>,
+        }
+
+        thread_local! {
+            static SESSION_PROBE: std::cell::RefCell<Option<SessionProbeInput>> =
+                const { std::cell::RefCell::new(None) };
+        }
+
+        fn probe_build() {
+            let input = SESSION_PROBE
+                .with(|probe| probe.borrow().clone())
+                .expect("session probe input");
+            let mut slot = input.slot.lock().expect("probe slot");
+            if slot.is_empty() {
+                let _ = live_finance_port(None);
+                slot.push(live_transport());
+                slot.push(account_transport("https://session-probe.invalid"));
+                slot.push(client_transport(None));
+            }
+        }
+
+        fn probe_provided() -> Element {
+            provide_live_session();
+            probe_build();
+            rsx! {}
+        }
+
+        fn probe_unprovided() -> Element {
+            probe_build();
+            rsx! {}
+        }
+
+        fn run(root: fn() -> Element) -> Vec<Live> {
+            let slot: Arc<std::sync::Mutex<Vec<Live>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            SESSION_PROBE.with(|probe| {
+                *probe.borrow_mut() = Some(SessionProbeInput {
+                    slot: Arc::clone(&slot),
+                })
+            });
+            let mut dom = dioxus::dioxus_vdom::VirtualDom::new(root);
+            let _ = dom.rebuild_to_vec();
+            SESSION_PROBE.with(|probe| *probe.borrow_mut() = None);
+            let built = slot.lock().expect("probe slot").clone();
+            std::mem::forget(dom);
+            built
+        }
+
+        let ports = run(probe_provided);
+        assert_eq!(ports.len(), 3);
+        assert!(Arc::ptr_eq(&ports[0].session, &ports[1].session));
+        assert!(Arc::ptr_eq(&ports[0].session, &ports[2].session));
+        let key = session_jar_key("https://session-probe.invalid/api", None).expect("key");
+        let jar = "# Netscape HTTP Cookie File\nsession-probe.invalid\tFALSE\t/api\tFALSE\t0\tsess\tone\n";
+        let (epoch, rev, _) = ports[0].session.snapshot_with_epoch(&key);
+        assert!(
+            ports[0]
+                .session
+                .replace_if_epoch(key.clone(), epoch, rev, jar.to_owned())
+        );
+        assert_eq!(ports[1].session.snapshot(&key), jar);
+        assert_eq!(ports[2].session.snapshot(&key), jar);
+        let other_window = run(probe_unprovided);
+        assert!(!Arc::ptr_eq(&ports[0].session, &other_window[0].session));
+        assert_eq!(other_window[0].session.snapshot(&key), "");
+        assert_eq!(ports[1].session.detach_for_logout(&key), jar);
+        assert_eq!(ports[0].session.snapshot(&key), "");
+        assert_eq!(ports[2].session.snapshot(&key), "");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn subtree_session_survives_rerenders_reuses_ancestor_and_replaces_per_window() {
+        #[derive(Clone)]
+        struct ProbeInput {
+            handles: Arc<std::sync::Mutex<Vec<Arc<LiveSession>>>>,
+            transports: Arc<std::sync::Mutex<Vec<Live>>>,
+            ancestors: Arc<std::sync::Mutex<Vec<Arc<LiveSession>>>>,
+        }
+
+        thread_local! {
+            static SUBTREE_SESSION_PROBE: std::cell::RefCell<Option<ProbeInput>> =
+                const { std::cell::RefCell::new(None) };
+        }
+
+        fn input() -> ProbeInput {
+            SUBTREE_SESSION_PROBE
+                .with(|probe| probe.borrow().clone())
+                .expect("subtree session probe input")
+        }
+
+        fn capture(handle: &SessionHandle) {
+            let input = input();
+            input
+                .handles
+                .lock()
+                .expect("handles")
+                .push(handle.session());
+            input
+                .transports
+                .lock()
+                .expect("transports")
+                .push(client_transport(None));
+        }
+
+        fn bump_button(tick: Signal<u64>) -> Element {
+            let mut bump = tick.clone();
+            rsx! {
+                button {
+                    aria_label: "Bump subtree session probe",
+                    onclick: move |_| {
+                        let next = *bump.peek() + 1;
+                        bump.set(next);
+                    },
+                    "{tick.read()}"
+                }
+            }
+        }
+
+        fn plain_root(_props: ()) -> Element {
+            let tick = use_signal(|| 0u64);
+            let handle = subtree_live_session();
+            capture(&handle);
+            bump_button(tick)
+        }
+
+        fn ancestor_root(_props: ()) -> Element {
+            let ancestor = provide_live_session();
+            input()
+                .ancestors
+                .lock()
+                .expect("ancestors")
+                .push(ancestor.session());
+            let tick = use_signal(|| 0u64);
+            let handle = subtree_live_session();
+            capture(&handle);
+            bump_button(tick)
+        }
+
+        fn run(root: fn(()) -> Element) -> (ProbeInput, PanelLive) {
+            let input = ProbeInput {
+                handles: Arc::new(std::sync::Mutex::new(Vec::new())),
+                transports: Arc::new(std::sync::Mutex::new(Vec::new())),
+                ancestors: Arc::new(std::sync::Mutex::new(Vec::new())),
+            };
+            SUBTREE_SESSION_PROBE.with(|probe| *probe.borrow_mut() = Some(input.clone()));
+            let live = PanelLive::start(root, ());
+            (input, live)
+        }
+
+        fn clear() {
+            SUBTREE_SESSION_PROBE.with(|probe| *probe.borrow_mut() = None);
+        }
+
+        let (plain, mut plain_live) = run(plain_root);
+        plain_live.click("Bump subtree session probe");
+        plain_live.click("Bump subtree session probe");
+        clear();
+        let handles = plain.handles.lock().expect("handles").clone();
+        let transports = plain.transports.lock().expect("transports").clone();
+        assert!(handles.len() >= 3, "rerenders captured: {}", handles.len());
+        assert_eq!(transports.len(), handles.len());
+        for session in &handles[1..] {
+            assert!(Arc::ptr_eq(&handles[0], session));
+        }
+        for transport in &transports {
+            assert!(Arc::ptr_eq(&handles[0], &transport.session));
+        }
+        let key = session_jar_key("https://session-probe.invalid/api", None).expect("key");
+        let jar = "# Netscape HTTP Cookie File\nsession-probe.invalid\tFALSE\t/api\tFALSE\t0\tsess\tone\n";
+        let (epoch, rev, _) = handles[0].snapshot_with_epoch(&key);
+        assert!(handles[0].replace_if_epoch(key.clone(), epoch, rev, jar.to_owned()));
+        assert_eq!(transports[0].session.snapshot(&key), jar);
+
+        let (ancestor, mut ancestor_live) = run(ancestor_root);
+        ancestor_live.click("Bump subtree session probe");
+        clear();
+        let ancestors = ancestor.ancestors.lock().expect("ancestors").clone();
+        let ancestor_handles = ancestor.handles.lock().expect("handles").clone();
+        let ancestor_transports = ancestor.transports.lock().expect("transports").clone();
+        assert!(ancestor_handles.len() >= 2);
+        assert!(Arc::ptr_eq(&ancestors[0], &ancestor_handles[0]));
+        for session in &ancestor_handles[1..] {
+            assert!(Arc::ptr_eq(&ancestor_handles[0], session));
+        }
+        for transport in &ancestor_transports {
+            assert!(Arc::ptr_eq(&ancestor_handles[0], &transport.session));
+        }
+        assert!(!Arc::ptr_eq(&handles[0], &ancestor_handles[0]));
+        assert_eq!(ancestor_handles[0].snapshot(&key), "");
+
+        let (replacement, replacement_live) = run(plain_root);
+        clear();
+        let replacement_handles = replacement.handles.lock().expect("handles").clone();
+        assert!(!Arc::ptr_eq(&handles[0], &replacement_handles[0]));
+        assert_eq!(replacement_handles[0].snapshot(&key), "");
+        drop(replacement_live);
+
+        assert_eq!(transports[0].session.detach_for_logout(&key), jar);
+        assert_eq!(handles[0].snapshot(&key), "");
+        assert_eq!(transports[0].session.snapshot(&key), "");
+    }
+
+    #[test]
+    fn foundation_screen_and_ports_share_one_subtree_session() {
+        let source = include_str!("foundation.rs");
+        let production = &source[..source.find("mod tests {").expect("tests")];
+        assert_eq!(production.matches("provide_live_session();").count(), 0);
+        assert_eq!(production.matches("subtree_live_session()").count(), 2);
+        let screen_at = production.find("pub fn FoundationScreen").expect("screen");
+        let ports_at = production.find("fn screen_with").expect("ports");
+        let screen = &production[screen_at..ports_at];
+        assert!(screen.contains("let session = subtree_live_session();"));
+        assert!(screen.contains("live_inbox_shell_with(&shell_arg)"));
+        assert!(screen.contains("session.session()"));
+        assert!(!screen.contains("Arc::new(LiveSession::new())"));
+        assert!(!screen.contains("try_consume_context::<SessionHandle>"));
+        let fresh_at = production.find("let ports_fresh").expect("ports fresh");
+        let ports = &production[ports_at..fresh_at];
+        assert!(!ports.contains("provide_live_session"));
+        assert!(!ports.contains("subtree_live_session"));
+        assert!(production.contains("live_inbox_shell_with(&Some(shell_session))"));
+        assert_eq!(
+            production
+                .matches("live_inbox_shell_with(&Some(Arc::clone(&session)))")
+                .count(),
+            2
+        );
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), unix))]
+    #[test]
+    fn split_dump_reads_headers_body_and_marker_status() {
+        let data = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 201 Created\r\nContent-Length: 5\r\n\r\nhello\n__erpx_status_7_3__:201\n";
+        let (status, head, body) = split_dump(data, "__erpx_status_7_3__").expect("dump");
+        assert_eq!(status, 201);
+        assert!(String::from_utf8_lossy(&head).contains("201 Created"));
+        assert_eq!(body, b"hello");
+        assert!(split_dump(b"no marker", "__erpx_status_7_3__").is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn require_safe_url_allows_https_and_exact_loopback_only() {
+        assert!(require_safe_url("https://jar-a.invalid/api").is_ok());
+        assert!(require_safe_url("http://127.0.0.1:3100/api").is_ok());
+        assert!(require_safe_url("http://localhost:3100/api").is_ok());
+        assert!(require_safe_url("http://[::1]:3100/api").is_ok());
+        assert!(require_safe_url("http://jar-a.invalid/api").is_err());
+        assert!(require_safe_url("http://127.0.0.1.evil.invalid/api").is_err());
+        assert!(require_safe_url("http://2130706433/api").is_err());
+        assert!(require_safe_url("http://0.0.0.0/api").is_err());
+        assert!(require_safe_url("/relative/path").is_err());
+        assert!(require_safe_url("ftp://127.0.0.1/api").is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn auth_transition_detects_sign_in_and_sign_out_segments() {
+        assert_eq!(
+            auth_transition("https://jar-a.invalid/api/sign-in"),
+            Some(AuthTransition::SignIn)
+        );
+        assert_eq!(
+            auth_transition("https://jar-a.invalid/auth/login?next=/x"),
+            Some(AuthTransition::SignIn)
+        );
+        assert_eq!(
+            auth_transition("https://jar-a.invalid/api/logout"),
+            Some(AuthTransition::SignOut)
+        );
+        assert_eq!(
+            auth_transition("http://127.0.0.1:3100/account/sign-out"),
+            Some(AuthTransition::SignOut)
+        );
+        assert_eq!(auth_transition("https://jar-a.invalid/api/sign-in-page"), None);
+        assert_eq!(auth_transition("https://jar-a.invalid/api/tasks"), None);
+        assert_eq!(auth_transition("https://jar-a.invalid/api?q=logout"), None);
+        assert_eq!(auth_transition("/api/logout"), None);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -52931,6 +56384,187 @@ mod tests {
         assert!(live.text().contains("Assets home"));
     }
 
+    struct StubAssets;
+
+    fn stub_asset(id: &str) -> erpx_assets_product_ui::Asset {
+        erpx_assets_product_ui::Asset {
+            id: id.to_owned(),
+            code: "AST-1".to_owned(),
+            name: "Pump".to_owned(),
+            category: "Equipment".to_owned(),
+            cost_minor: 100,
+            currency: "THB".to_owned(),
+            condition: "good".to_owned(),
+            state: "active".to_owned(),
+            placement: "Bangkok".to_owned(),
+            custodian: "Ada".to_owned(),
+        }
+    }
+
+    fn stub_work(id: &str) -> erpx_assets_product_ui::Work {
+        erpx_assets_product_ui::Work {
+            id: id.to_owned(),
+            title: "Service".to_owned(),
+            asset_code: "AST-1".to_owned(),
+            asset_name: "Pump".to_owned(),
+            priority: "normal".to_owned(),
+            state: "open".to_owned(),
+            owner: "Ada".to_owned(),
+            scheduled_at: None,
+        }
+    }
+
+    impl erpx_assets_product_ui::AssetsPort for StubAssets {
+        fn list_assets<'a>(
+            &'a self,
+        ) -> erpx_assets_product_ui::port::Fut<'a, erpx_assets_product_ui::AssetPage> {
+            Box::pin(async move {
+                Ok(erpx_assets_product_ui::AssetPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_asset<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> erpx_assets_product_ui::port::Fut<'a, Option<erpx_assets_product_ui::Asset>> {
+            let asset = stub_asset(id);
+            Box::pin(async move { Ok(Some(asset)) })
+        }
+
+        fn list_work<'a>(
+            &'a self,
+        ) -> erpx_assets_product_ui::port::Fut<'a, erpx_assets_product_ui::WorkPage> {
+            Box::pin(async move {
+                Ok(erpx_assets_product_ui::WorkPage {
+                    items: Vec::new(),
+                })
+            })
+        }
+
+        fn get_work<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> erpx_assets_product_ui::port::Fut<'a, Option<erpx_assets_product_ui::Work>> {
+            let work = stub_work(id);
+            Box::pin(async move { Ok(Some(work)) })
+        }
+
+        fn get_asset_detail<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> erpx_assets_product_ui::port::Fut<
+            'a,
+            Option<erpx_assets_product_ui::AssetDetailView>,
+        > {
+            let view = erpx_assets_product_ui::AssetDetailView {
+                asset: stub_asset(id),
+                version: 1,
+                custodian_id: "us-1".to_owned(),
+                can_create: false,
+                register_settle_existing: None,
+                can_review: false,
+                can_link_finance: false,
+                finance_asset_id: String::new(),
+                finance_asset_version: None,
+                finance_options: Vec::new(),
+                people: Vec::new(),
+                actor_id: "us-1".to_owned(),
+                retire_requester: String::new(),
+                history: Vec::new(),
+                maintenance: Vec::new(),
+                linked_finance: None,
+            };
+            Box::pin(async move { Ok(Some(view)) })
+        }
+
+        fn get_work_detail<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> erpx_assets_product_ui::port::Fut<
+            'a,
+            Option<erpx_assets_product_ui::WorkDetailView>,
+        > {
+            let view = erpx_assets_product_ui::WorkDetailView {
+                work: erpx_assets_product_ui::WorkDetail {
+                    id: id.to_owned(),
+                    title: "Service".to_owned(),
+                    asset_id: "a1".to_owned(),
+                    asset_code: "AST-1".to_owned(),
+                    asset_name: "Pump".to_owned(),
+                    priority: "normal".to_owned(),
+                    state: "open".to_owned(),
+                    owner: "Ada".to_owned(),
+                    owner_id: "us-1".to_owned(),
+                    scheduled_at: None,
+                    downtime_started_at: None,
+                    downtime_ended_at: None,
+                    version: 1,
+                    owner_eligible: false,
+                    can_review: false,
+                    blocked_reason: String::new(),
+                    completion_evidence: String::new(),
+                    resulting_condition: String::new(),
+                },
+                can_create: false,
+                maintenance_settle_existing: None,
+                people: Vec::new(),
+                assets: Vec::new(),
+                actor_id: "us-1".to_owned(),
+                history: Vec::new(),
+                stock: Vec::new(),
+                lots: Vec::new(),
+                consumptions: Vec::new(),
+            };
+            Box::pin(async move { Ok(Some(view)) })
+        }
+
+        fn get_plan_detail<'a>(
+            &'a self,
+            id: &'a str,
+        ) -> erpx_assets_product_ui::port::Fut<
+            'a,
+            Option<erpx_assets_product_ui::PlanDetailView>,
+        > {
+            let view = erpx_assets_product_ui::PlanDetailView {
+                plan: erpx_assets_product_ui::Plan {
+                    id: id.to_owned(),
+                    title: "Monthly service".to_owned(),
+                    asset_id: "a1".to_owned(),
+                    asset_code: "AST-1".to_owned(),
+                    asset_name: "Pump".to_owned(),
+                    priority: "normal".to_owned(),
+                    owner: "Ada".to_owned(),
+                    owner_id: "us-1".to_owned(),
+                    interval_days: 30,
+                    time_zone: "Asia/Bangkok".to_owned(),
+                    first_due_local: "2030-01-01".to_owned(),
+                    next_due_local: "2030-01-31".to_owned(),
+                    next_due_at: 1893456000,
+                    lead_days: 1,
+                    state: "active".to_owned(),
+                    version: 1,
+                    created_by: "us-1".to_owned(),
+                    edited_by: "us-1".to_owned(),
+                    owner_eligible: false,
+                },
+                can_write: false,
+                can_review: false,
+                asset_version: None,
+                people: Vec::new(),
+                actor_id: "us-1".to_owned(),
+                history: Vec::new(),
+                occurrences: Vec::new(),
+            };
+            Box::pin(async move { Ok(Some(view)) })
+        }
+    }
+
+    fn assets_stub_port() -> AssetPort {
+        AssetPort(Arc::new(StubAssets))
+    }
+
     fn assets_fail_port() -> AssetPort {
         AssetPort(Arc::new(erpx_assets_product_ui::HttpAssetsPort::new(
             "https://localhost:57325",
@@ -52956,7 +56590,7 @@ mod tests {
             assert_eq!(route(&format!("@record/{alias}")), AssetsEntry::Unavailable);
             assert_eq!(route(&format!("{alias}/a1/bogus")), AssetsEntry::Unavailable);
             let mut live = PanelLive::start(assets_seeded_root, AssetsSeededRootProps {
-                port: assets_fail_port(), slug: "local".to_owned(), entry: target,
+                port: assets_stub_port(), slug: "local".to_owned(), entry: target,
             });
             assert!(live.text().contains(heading), "{}", live.text());
             live.click("Close asset drawer");
@@ -52973,7 +56607,7 @@ mod tests {
         let live = PanelLive::start(
             assets_seeded_root,
             AssetsSeededRootProps {
-                port: assets_fail_port(),
+                port: assets_stub_port(),
                 slug: "local".to_owned(),
                 entry: AssetsEntry::Link(AssetsLink::Asset("a1".to_owned())),
             },
@@ -52988,7 +56622,7 @@ mod tests {
         let live = PanelLive::start(
             assets_seeded_root,
             AssetsSeededRootProps {
-                port: assets_fail_port(),
+                port: assets_stub_port(),
                 slug: "local".to_owned(),
                 entry: AssetsEntry::Link(AssetsLink::WorkOrder("w1".to_owned())),
             },
@@ -53003,7 +56637,7 @@ mod tests {
         let live = PanelLive::start(
             assets_seeded_root,
             AssetsSeededRootProps {
-                port: assets_fail_port(),
+                port: assets_stub_port(),
                 slug: "local".to_owned(),
                 entry: AssetsEntry::Unavailable,
             },
@@ -53014,11 +56648,42 @@ mod tests {
     }
 
     #[test]
+    fn assets_panel_seeded_links_surface_transport_failure_without_stub_data() {
+        for (entry, seeded_heading, seeded_name) in [
+            (
+                AssetsEntry::Link(AssetsLink::Asset("a1".to_owned())),
+                "Asset a1",
+                "Pump",
+            ),
+            (
+                AssetsEntry::Link(AssetsLink::WorkOrder("w1".to_owned())),
+                "Work w1",
+                "Service",
+            ),
+        ] {
+            let live = PanelLive::start(
+                assets_seeded_root,
+                AssetsSeededRootProps {
+                    port: assets_fail_port(),
+                    slug: "local".to_owned(),
+                    entry,
+                },
+            );
+            let text = live.text();
+            assert!(text.contains("transport down"), "{text}");
+            assert!(text.contains("Try again"), "{text}");
+            assert!(!text.contains(seeded_heading), "{text}");
+            assert!(!text.contains(seeded_name), "{text}");
+            assert!(!text.contains("Assets home"), "{text}");
+        }
+    }
+
+    #[test]
     fn assets_panel_link_entry_switch_replaces_record_for_same_holding() {
         let mut live = PanelLive::start(
             assets_switch_root,
             AssetsSwitchRootProps {
-                port: assets_fail_port(),
+                port: assets_stub_port(),
                 slug: "local".to_owned(),
                 entry: AssetsEntry::Nav,
             },
@@ -53040,7 +56705,7 @@ mod tests {
         let mut live = PanelLive::start(
             assets_switch_root,
             AssetsSwitchRootProps {
-                port: assets_fail_port(),
+                port: assets_stub_port(),
                 slug: "local".to_owned(),
                 entry: AssetsEntry::Link(AssetsLink::Asset("a1".to_owned())),
             },
@@ -53366,6 +57031,8 @@ mod tests {
         ) -> Result<erpx_client::TransportResponse, String> {
             let body = if url.ends_with("/finance/today") {
                 r#"{"data":{"canApprove":false,"canPay":false,"canPrepare":true,"currency":"THB","totalAttention":1,"attention":[{"id":"att-1","label":"Draft invoices","description":"Invoices still in draft","count":1,"amountMinor":null,"currency":null,"href":"finance/invoices?status=draft","tone":"urgent"}]}}"#
+            } else if url.contains("/finance/invoices?status=draft") {
+                r#"{"data":{"items":[{"id":"inv-draft","invoice_number":"INV-DRAFT","party_name":"Acme","total_minor":500,"currency":"THB","status":"draft"}],"nextCursor":null}}"#
             } else if url.ends_with("/finance/invoices") {
                 r#"{"data":{"items":[{"id":"inv-draft","invoice_number":"INV-DRAFT","party_name":"Acme","total_minor":500,"currency":"THB","status":"draft"},{"id":"inv-posted","invoice_number":"INV-POSTED","party_name":"Beta","total_minor":700,"currency":"THB","status":"posted"}],"nextCursor":null}}"#
             } else {
@@ -54741,6 +58408,48 @@ mod tests {
     }
 
     #[test]
+    fn finance_shell_opens_reports_from_exact_deep_link() {
+        for href in [
+            "/holdings/acme/finance/reports",
+            "/holdings/acme/@record/finance/reports",
+            "/finance/reports",
+            "/finance/acme/reports",
+            "/holdings/acme/finance/reports?chart=chart-1",
+        ] {
+            assert_eq!(
+                finance_link(href, None),
+                Some(FinanceRecord::Reports),
+                "{href}"
+            );
+        }
+        for href in [
+            "/holdings/other/finance/reports",
+            "/holdings/acme/finance/reports/company",
+            "/holdings/acme/finance/reports/group",
+            "/holdings/acme/finance/reports/",
+            "/holdings/acme/finance/report",
+            "/holdings/acme/finance/reports?recordSection=overview",
+            "/finance/other/reports",
+        ] {
+            assert_eq!(finance_link(href, None), None, "{href}");
+        }
+        assert_eq!(
+            finance_link("/holdings/acme/finance/reports", Some("chart-1")),
+            None
+        );
+        let record = finance_link("/holdings/acme/finance/reports", None).expect("finance destination");
+        let window = finance_window("acme", Some(record));
+        assert!(
+            window.text().contains("Trial balance, balance sheet and profit and loss"),
+            "{}",
+            window.text()
+        );
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("Some(FinanceRecord::Reports) => FinanceScreen::Reports"));
+        assert!(source.contains("FinanceReportsView { port: port.clone(), slug: slug.clone() }"));
+    }
+
+    #[test]
     fn finance_shell_resolves_invoice_sections_before_rendering() {
         let path = "/holdings/acme/@record/finance/documents/invoices/i1";
         let resolved = finance_link(&format!("{path}?recordSection=overview"), Some("i1"));
@@ -55471,7 +59180,7 @@ mod tests {
                 button { aria_label: "Company", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "east", true)))), "Company" }
                 button { aria_label: "Branch", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "west", true)))), "Branch" }
                 button { aria_label: "Revoke", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "west", false)))), "Revoke" }
-                CrmWindow { port: current, engagement: live_engagement_port(None), slug: "acme", destination: target, candidate_read: false, candidate_write: false }
+                CrmWindow { port: current, engagement: live_engagement_port(None), slug: "acme", destination: target, candidate_read: false, candidate_write: false, candidate_cost: false, can_handoff: false, actor_id: None }
             }
         }
 
@@ -55978,6 +59687,123 @@ mod tests {
                 "non-route must stay absent: {raw:?}"
             );
         }
+    }
+
+    #[test]
+    fn chooser_initial_route_recovers_stripped_query_only_on_the_live_chooser() {
+        let origin = Some("https://acme.example.test");
+        let initial = "https://acme.example.test/choose-work-role?renderer=self&companyId=company&next=%2Fholdings%2Facme%2Fhome#frag";
+        let recovered = chooser_initial_route("/choose-work-role", Some(initial), origin);
+        assert_eq!(
+            recovered.as_deref(),
+            Some(
+                "/choose-work-role?renderer=self&companyId=company&next=%2Fholdings%2Facme%2Fhome"
+            )
+        );
+        assert_eq!(
+            role_choice_entry("acme", recovered.as_deref()),
+            RoleChoiceEntry::Ready {
+                company: "company".to_owned(),
+                next: "/holdings/acme/home".to_owned(),
+                changed: false,
+            }
+        );
+        assert_eq!(
+            chooser_initial_route(
+                "/choose-work-role?companyId=live&next=%2Fholdings%2Facme%2Fsales",
+                Some(initial),
+                origin,
+            ),
+            None
+        );
+        assert_eq!(
+            chooser_initial_route("/holdings/acme/home", Some(initial), origin),
+            None
+        );
+        assert_eq!(
+            chooser_initial_route("/choose-work-role", None, origin),
+            None
+        );
+        assert_eq!(
+            chooser_initial_route(
+                "/choose-work-role",
+                Some("/choose-work-role?companyId=company&next=%2Fholdings%2Facme%2Fsales"),
+                None,
+            )
+            .as_deref(),
+            Some("/choose-work-role?companyId=company&next=%2Fholdings%2Facme%2Fsales")
+        );
+        for rejected in [
+            "https://evil.example.test/choose-work-role?companyId=company&next=%2Fholdings%2Facme%2Fhome",
+            "https://user@acme.example.test/choose-work-role?companyId=company&next=%2Fholdings%2Facme%2Fhome",
+            "https://acme.example.test@evil.example.test/choose-work-role?companyId=company&next=%2Fholdings%2Facme%2Fhome",
+            "//evil.example.test/choose-work-role?companyId=company&next=%2Fholdings%2Facme%2Fhome",
+            "https://acme.example.test/holdings/acme/home?companyId=company",
+            "https://acme.example.test/choose-work-role",
+            "https://acme.example.test/choose-work-role?companyId=company\\next=%2Fholdings%2Facme%2Fhome",
+        ] {
+            assert_eq!(
+                chooser_initial_route("/choose-work-role", Some(rejected), origin),
+                None,
+                "rejected initial route: {rejected}"
+            );
+        }
+        let unsafe_next = chooser_initial_route(
+            "/choose-work-role",
+            Some(
+                "https://acme.example.test/choose-work-role?companyId=company&next=%2Fholdings%2Fother%2Fhome",
+            ),
+            origin,
+        );
+        assert_eq!(
+            role_choice_entry("acme", unsafe_next.as_deref()),
+            RoleChoiceEntry::Denied
+        );
+    }
+
+    #[test]
+    fn chooser_latch_keeps_rerenders_but_blocks_stale_replay_after_history_reset() {
+        let origin = Some("https://acme.example.test");
+        let initial =
+            "https://acme.example.test/choose-work-role?companyId=stale&next=%2Fholdings%2Facme%2Fhome";
+        let mut latch = ChooserLatch::default();
+        for _ in 0..2 {
+            let recovered = latch.route("/choose-work-role", Some(initial), origin);
+            assert_eq!(
+                role_choice_entry("acme", recovered.as_deref()),
+                RoleChoiceEntry::Ready {
+                    company: "stale".to_owned(),
+                    next: "/holdings/acme/home".to_owned(),
+                    changed: false,
+                }
+            );
+        }
+        let fresh = "/choose-work-role?companyId=fresh&next=%2Fholdings%2Facme%2Fsales";
+        assert_eq!(latch.route(fresh, Some(initial), origin), None);
+        assert_eq!(
+            role_choice_entry("acme", Some(fresh)),
+            RoleChoiceEntry::Ready {
+                company: "fresh".to_owned(),
+                next: "/holdings/acme/sales".to_owned(),
+                changed: false,
+            }
+        );
+        let reset = latch
+            .route("/choose-work-role", Some(initial), origin)
+            .unwrap_or_else(|| "/choose-work-role".to_owned());
+        assert_eq!(
+            role_choice_entry("acme", Some(&reset)),
+            RoleChoiceEntry::Denied
+        );
+        let mut left = ChooserLatch::default();
+        assert!(left
+            .route("/choose-work-role", Some(initial), origin)
+            .is_some());
+        assert_eq!(left.route("/holdings/acme/home", Some(initial), origin), None);
+        assert_eq!(
+            left.route("/choose-work-role", Some(initial), origin),
+            None
+        );
     }
 
     #[test]

@@ -16,7 +16,8 @@ use erpx_crm_product_ui::port::{
 };
 use erpx_crm_product_ui::screens::{
     ActivityChangePanel, ActivityList, ActivityRecord, CrmHome, IdentitiesPanel, LeadCapture,
-    LeadList, LeadRecord, MarketingReportsPanel, OpportunityPanel, ReportsPanel, WorkPanel,
+    LeadList, LeadRecord, MarketingReportsPanel, OpportunitiesPanel, OpportunityPanel,
+    ReportsPanel, WorkPanel,
 };
 
 #[derive(Clone)]
@@ -57,6 +58,10 @@ fn activity_record_root(props: RootProps) -> Element {
 
 fn opportunity_root(props: RootProps) -> Element {
     OpportunityPanel(props.port.0, props.holding_slug, props.id)
+}
+
+fn opportunities_root(props: RootProps) -> Element {
+    OpportunitiesPanel(props.port.0, props.holding_slug)
 }
 
 fn activity_change_root(props: RootProps) -> Element {
@@ -1321,6 +1326,58 @@ impl CrmPort for Fake {
         })
     }
 
+    fn list_leads_filtered<'a>(
+        &'a self,
+        cursor: Option<&'a str>,
+        search: &'a str,
+        stage: Option<&'a str>,
+    ) -> Fut<'a, LeadPage> {
+        let needle = search.trim().to_lowercase();
+        let mut items = self.leads.clone();
+        if !needle.is_empty() {
+            items.retain(|lead| {
+                lead.title.to_lowercase().contains(&needle)
+                    || lead.contact_name.to_lowercase().contains(&needle)
+                    || lead.customer_name.to_lowercase().contains(&needle)
+            });
+        }
+        if let Some(stage) = stage.filter(|value| !value.is_empty()) {
+            if stage == "qualified" {
+                items.retain(|lead| {
+                    matches!(lead.state.as_str(), "discovery" | "proposal" | "negotiation" | "won" | "lost")
+                });
+            } else if stage == "open" {
+                items.retain(|lead| lead.state == "open");
+            } else if stage == "disqualified" {
+                items.retain(|lead| lead.state == "disqualified");
+            } else {
+                items.retain(|lead| lead.state == stage);
+            }
+        }
+        let start = cursor
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(items.len());
+        let end = (start + 30).min(items.len());
+        let page = LeadPage {
+            next_cursor: if end < items.len() {
+                Some(end.to_string())
+            } else {
+                None
+            },
+            items: items[start..end].to_vec(),
+        };
+        let fail = self.fail.clone();
+        let gate = self.list_gate.clone();
+        Box::pin(async move {
+            gate.wait().await;
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+
     fn get_lead<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Lead>> {
         let found = self.leads.iter().find(|lead| lead.id == id).cloned();
         let fail = self.fail.clone();
@@ -1630,6 +1687,77 @@ fn opportunity_panel_reassign_is_manager_gated() {
     assert_has(&allowed, "Eligible salesperson");
     assert_has(&allowed, "Record reassignment");
     assert_lacks(&allowed, "Only a sales manager can change ownership");
+}
+
+#[test]
+fn opportunities_panel_groups_by_stage_with_forecast() {
+    let rendered = render(opportunities_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Opportunities");
+    assert_has(&rendered, "Discovery");
+    assert_has(&rendered, "Proposal");
+    assert_has(&rendered, "Negotiation");
+    assert_has(&rendered, "Won");
+    assert_has(&rendered, "Lost");
+    assert_has(&rendered, "Acme expansion");
+    assert_has(&rendered, "Forecast 2,500.00 THB");
+    assert_has(&rendered, "No opportunities in this stage yet.");
+    assert_lacks(&rendered, "Northstar booth");
+}
+
+#[test]
+fn opportunities_panel_follows_pagination_beyond_first_page() {
+    let mut fake = Fake::sample();
+    fake.leads = (1..=35)
+        .map(|index| Lead {
+            id: format!("paged{index}"),
+            title: format!("Paged opportunity {index:02}"),
+            contact_name: "Niran".to_owned(),
+            state: "discovery".to_owned(),
+            owner_name: "Somsri".to_owned(),
+            customer_name: "Acme Co".to_owned(),
+            expected_minor: Some(10_000),
+            currency: "THB".to_owned(),
+            due_date: "2026-12-18".to_owned(),
+            close_date: "2027-01-15".to_owned(),
+        })
+        .collect();
+    let rendered = render(opportunities_root, props(fake, ""));
+    assert_has(&rendered, "Paged opportunity 01");
+    assert_has(&rendered, "Paged opportunity 35");
+    assert_has(&rendered, "35 opportunities");
+    assert_has(&rendered, "Forecast 3,500.00 THB");
+}
+
+#[test]
+fn opportunities_panel_forecast_keeps_i64_boundary_sum_lossless() {
+    let mut fake = Fake::sample();
+    fake.leads = ["bound-1", "bound-2"]
+        .iter()
+        .map(|id| Lead {
+            id: (*id).to_owned(),
+            title: format!("Boundary opportunity {id}"),
+            contact_name: "Niran".to_owned(),
+            state: "discovery".to_owned(),
+            owner_name: "Somsri".to_owned(),
+            customer_name: "Acme Co".to_owned(),
+            expected_minor: Some(i64::MAX),
+            currency: "THB".to_owned(),
+            due_date: "2026-12-18".to_owned(),
+            close_date: "2027-01-15".to_owned(),
+        })
+        .collect();
+    let rendered = render(opportunities_root, props(fake, ""));
+    assert_has(&rendered, "92,233,720,368,547,758.07 THB");
+    assert_has(&rendered, "Forecast 184,467,440,737,095,516.14 THB");
+}
+
+#[test]
+fn opportunities_panel_denied_shows_error_without_rows() {
+    let mut fake = Fake::sample();
+    fake.fail = Some(CrmError::Denied("CRM access denied".to_owned()));
+    let rendered = render(opportunities_root, props(fake, ""));
+    assert_has(&rendered, "CRM access denied");
+    assert_lacks(&rendered, "Acme expansion");
 }
 
 #[test]

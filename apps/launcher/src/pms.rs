@@ -406,6 +406,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         if let Some(entry) = entry_for_holding_housekeeping_record(path, slug) {
             return entry;
         }
+        if let Some(entry) = entry_for_holding_rooms(path, slug) {
+            return entry;
+        }
         if let Some(entry) = entry_for_holding_settings(path, slug) {
             return entry;
         }
@@ -1000,6 +1003,29 @@ fn entry_for_holding_housekeeping_record(path: &str, slug: &str) -> Option<Entry
     } else {
         Link::HousekeepingEntry(id)
     }))
+}
+
+fn entry_for_holding_rooms(path: &str, slug: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let base = match parts.get(3) {
+        Some(&"pms") => 3,
+        Some(&"@record") if parts.get(4) == Some(&"pms") => 4,
+        _ => return None,
+    };
+    if parts.len() != base + 2
+        || parts[1] != "holdings"
+        || pct(parts[base + 1]) != Some("rooms".to_owned())
+    {
+        return None;
+    }
+    if slug.is_empty() || pct(parts[2]) != Some(slug.to_owned()) {
+        return Some(Entry::Unavailable);
+    }
+    Some(if base == 3 {
+        Entry::Link(Link::Rooms)
+    } else {
+        Entry::Nav
+    })
 }
 
 fn entry_for_holding_settings(path: &str, slug: &str) -> Option<Entry> {
@@ -9164,6 +9190,71 @@ mod screen_tests {
         let source = include_str!("pms.rs");
         assert!(source.contains("fn entry_for_holding_housekeeping(path: &str, slug: &str) -> Option<Entry>"));
         assert!(source.contains("entry_for_holding_housekeeping(path, slug)"));
+    }
+
+    #[test]
+    fn holding_rooms_link_opens_typed_rooms_after_scope_checks() {
+        for raw in [
+            "/holdings/acme/pms/rooms",
+            "/holdings/%61cme/pms/rooms",
+            "/holdings/acme/pms/rooms?tab=board",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Rooms),
+                "{raw}"
+            );
+        }
+        let nav = entry_for("acme", None);
+        let link = entry_for("acme", Some("/holdings/acme/pms/rooms".to_owned()));
+        assert_eq!(
+            follow(&nav, &link),
+            Some((Screen::Rooms, Some(Link::Rooms)))
+        );
+        assert_eq!(follow(&link, &Entry::Unavailable), None);
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/pms/rooms".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/pms/roomsx".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/pms/rooms/records/pms_record/room-1/overview".to_owned())
+            ),
+            Entry::Link(Link::RoomsRecord(
+                "pms_record".to_owned(),
+                "room-1".to_owned()
+            ))
+        );
+        for (slug, raw) in [
+            ("beacon", "/holdings/acme/pms/rooms"),
+            ("acme", "/holdings/other/pms/rooms"),
+            ("", "/holdings//pms/rooms"),
+        ] {
+            assert_eq!(
+                entry_for(slug, Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let source = include_str!("pms.rs");
+        assert!(source.contains("fn entry_for_holding_rooms(path: &str, slug: &str) -> Option<Entry>"));
+        assert!(source.contains("entry_for_holding_rooms(path, slug)"));
+        assert!(source.contains("Link::Rooms => Screen::Rooms"));
+        assert!(source.contains("Entry::Link(Link::Rooms) => Screen::Rooms"));
+        assert!(source.contains("Some(Link::Rooms) => {}"));
+        assert!(source.contains("RoomsView { port: view.clone(), slug: slug.clone() }"));
+        assert!(source.contains("RoomList(port.0, slug)"));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use erpx_client::wire::{
 };
 use erpx_client::{Context, ContextIdentity, Transport, TransportResponse};
 use serde_json::Value;
+mod sales_receipts;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invoice {
@@ -1024,6 +1025,173 @@ pub struct BankReadPage {
     pub statement_next_cursor: Option<String>,
 }
 
+pub const BANK_STATEMENT_DOCUMENT_TARGET_TYPE: &str = "finance_bank_statement";
+pub const BANK_STATEMENT_DOCUMENT_PURPOSE: &str = "bank_statement";
+pub const BANK_STATEMENT_DOCUMENT_MAX_VERSION: i64 = 9_007_199_254_740_991;
+pub const BANK_STATEMENT_DOCUMENT_MAX_BYTES: i64 = 10 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementDocumentLink {
+    pub id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub preview_available: bool,
+    pub caption: Option<String>,
+    pub bound_at: Option<i64>,
+}
+
+impl BankStatementDocumentLink {
+    pub fn active(&self) -> bool {
+        !matches!(self.link_state.as_str(), "withdrawn" | "expired")
+    }
+
+    pub fn ready(&self) -> bool {
+        self.active() && self.source_state.as_deref() == Some("available")
+    }
+
+    pub fn bound_ready(&self) -> bool {
+        self.ready() && self.link_state == "bound"
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementDocumentSet {
+    pub id: String,
+    pub state: String,
+    pub required_count: i64,
+    pub expected_target_version: i64,
+    pub links: Vec<BankStatementDocumentLink>,
+}
+
+impl BankStatementDocumentSet {
+    pub fn active_links(&self) -> Vec<BankStatementDocumentLink> {
+        self.links.iter().filter(|link| link.active()).cloned().collect()
+    }
+
+    pub fn bindable(&self) -> bool {
+        if self.state != "draft" {
+            return false;
+        }
+        let active: Vec<&BankStatementDocumentLink> =
+            self.links.iter().filter(|link| link.active()).collect();
+        !active.is_empty()
+            && active.iter().all(|link| link.ready())
+            && active.iter().filter(|link| link.ready()).count() as i64 >= self.required_count
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementDocumentPage {
+    pub items: Vec<BankStatementDocumentSet>,
+}
+
+impl BankStatementDocumentPage {
+    pub fn current_draft(&self, version: i64) -> Option<BankStatementDocumentSet> {
+        self.items
+            .iter()
+            .find(|set| set.expected_target_version == version && set.state == "draft")
+            .cloned()
+    }
+
+    pub fn bindable_set(&self, version: i64) -> Option<String> {
+        self.items
+            .iter()
+            .find(|set| set.expected_target_version == version && set.bindable())
+            .map(|set| set.id.clone())
+    }
+}
+
+pub fn bank_statement_document_key(parts: &[&str]) -> String {
+    wire_command_key("finance-bank-statement-document", parts)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct BankStatementDocumentFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+impl BankStatementDocumentFile {
+    pub fn new(name: String, media_type: String, bytes: Vec<u8>) -> Option<Self> {
+        let file = Self {
+            name,
+            media_type,
+            bytes,
+        };
+        bank_statement_document_file_ok(&file).then_some(file)
+    }
+}
+
+impl fmt::Debug for BankStatementDocumentFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BankStatementDocumentFile")
+            .field("name", &self.name)
+            .field("media_type", &self.media_type)
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+pub fn bank_statement_document_media_type(
+    name: &str,
+    content_type: Option<&str>,
+) -> Option<String> {
+    const MEDIA: [&str; 6] = [
+        "application/pdf",
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+        "image/heif",
+    ];
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if MEDIA.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    let media = if lowered.ends_with(".pdf") {
+        "application/pdf"
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lowered.ends_with(".png") {
+        "image/png"
+    } else if lowered.ends_with(".webp") {
+        "image/webp"
+    } else if lowered.ends_with(".heic") {
+        "image/heic"
+    } else if lowered.ends_with(".heif") {
+        "image/heif"
+    } else {
+        return None;
+    };
+    Some(media.to_owned())
+}
+
+pub fn bank_statement_document_file_ok(file: &BankStatementDocumentFile) -> bool {
+    let name = file.name.trim();
+    !name.is_empty()
+        && name.chars().count() <= 255
+        && !name.chars().any(char::is_control)
+        && bank_statement_document_media_type(&file.name, Some(&file.media_type)).as_deref()
+            == Some(file.media_type.as_str())
+        && (1..=BANK_STATEMENT_DOCUMENT_MAX_BYTES as usize).contains(&file.bytes.len())
+}
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentCandidate {
     pub id: String,
@@ -1315,6 +1483,15 @@ pub struct PaymentObligation {
 pub struct PaymentObligationPage {
     pub items: Vec<PaymentObligation>,
     pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportedPaymentFile {
+    pub format: String,
+    pub rows: i64,
+    pub sha256: String,
+    pub content: String,
+    pub settlement_required: bool,
 }
 
 pub const PAYMENT_RECORDS_PAGE_SIZE: usize = 30;
@@ -6642,6 +6819,63 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn list_bank_statement_documents<'a>(
+        &'a self,
+        _statement_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, BankStatementDocumentPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "bank statement documents are unavailable here.".into(),
+            ))
+        })
+    }
+    fn bank_statement_document_upload_available<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { Ok(false) })
+    }
+    fn bank_statement_document_href(&self, _link_id: &str, _preview: bool) -> Option<String> {
+        None
+    }
+    fn add_bank_statement_document<'a>(
+        &'a self,
+        _file: &'a BankStatementDocumentFile,
+        _statement_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, BankStatementDocumentPage> {
+        Box::pin(async move {
+            Err(FinanceError::Invalid(
+                "Adding bank statement documents is not available in this workspace.".into(),
+            ))
+        })
+    }
+    fn bind_bank_statement_documents<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _statement_id: &'a str,
+        _expected_version: i64,
+        _key: &'a str,
+    ) -> Fut<'a, BankStatementDocumentPage> {
+        Box::pin(async move {
+            Err(FinanceError::Invalid(
+                "Binding bank statement documents is not available in this workspace.".into(),
+            ))
+        })
+    }
+    fn withdraw_bank_statement_document<'a>(
+        &'a self,
+        _link_id: &'a str,
+        _statement_id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, BankStatementDocumentPage> {
+        Box::pin(async move {
+            Err(FinanceError::Invalid(
+                "Withdrawing bank statement documents is not available in this workspace.".into(),
+            ))
+        })
+    }
     fn get_bank_match<'a>(&'a self, id: &'a str) -> Fut<'a, BankMatch> {
         let _ = id;
         Box::pin(async move {
@@ -7036,6 +7270,18 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "payment create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn export_payment_file<'a>(
+        &'a self,
+        ids: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, ExportedPaymentFile> {
+        let _ = (ids, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "payment export is not available on this connection".into(),
             ))
         })
     }
@@ -9068,6 +9314,7 @@ pub struct HttpFinancePort<T: Transport> {
     context: std::sync::Arc<std::sync::Mutex<Option<Context>>>,
     context_user: Option<String>,
     transport: T,
+    documents: Option<std::sync::Arc<dyn BytesTransport>>,
     seen: std::sync::Mutex<Access>,
 }
 
@@ -9085,8 +9332,17 @@ impl<T: Transport> HttpFinancePort<T> {
             context: std::sync::Arc::new(std::sync::Mutex::new(None)),
             context_user: None,
             transport,
+            documents: None,
             seen: std::sync::Mutex::new(Access::none()),
         }
+    }
+
+    pub fn with_document_transport(
+        mut self,
+        transport: std::sync::Arc<dyn BytesTransport>,
+    ) -> Self {
+        self.documents = Some(transport);
+        self
     }
 
     pub fn with_context(self, context: Context) -> Self {
@@ -9218,6 +9474,481 @@ impl<T: Transport> HttpFinancePort<T> {
             escape(&self.slug),
             suffix
         )
+    }
+
+    fn files_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn send_files(&self, suffix: &str) -> Result<TransportResponse, FetchError> {
+        if self.slug.is_empty() {
+            return Err(FetchError::Invalid("holding slug is required".into()));
+        }
+        let (stamp, headers) = self.stamp_and_headers();
+        let reply = match self.transport.get(&self.files_url(suffix), &headers) {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(&stamp) {
+                    FetchError::Transport(message)
+                } else {
+                    FetchError::Stale
+                });
+            }
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FetchError::Stale);
+        }
+        if (200..300).contains(&reply.status) {
+            if let Some(access) = access_of_body(&reply.body) {
+                if let Ok(mut slot) = self.seen.lock() {
+                    *slot = access;
+                }
+            }
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        })
+    }
+
+    fn post_files(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, FinanceError> {
+        if self.slug.is_empty() {
+            return Err(FinanceError::Invalid("holding slug is required".into()));
+        }
+        let (stamp, mut headers) = self.stamp_and_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = match self.transport.post(&self.files_url(suffix), &headers, body) {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(&stamp) {
+                    FetchError::Transport(message).into_error()
+                } else {
+                    FinanceError::Unavailable(STALE_SCOPE.into())
+                });
+            }
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn bank_statement_documents_page(
+        &self,
+        statement_id: &str,
+        expected_version: i64,
+    ) -> Result<BankStatementDocumentPage, FinanceError> {
+        let statement_id = statement_id.trim();
+        if !bank_doc_id(statement_id) {
+            return Err(FinanceError::Invalid("statement id is required".into()));
+        }
+        if !(1..=BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(&expected_version) {
+            return Err(FinanceError::Invalid(
+                "Refresh the statement before viewing its documents.".into(),
+            ));
+        }
+        let suffix = format!(
+            "/attachment-sets?targetType={}&purposeKey={}&componentKind=record&targetId={}",
+            escape(BANK_STATEMENT_DOCUMENT_TARGET_TYPE),
+            escape(BANK_STATEMENT_DOCUMENT_PURPOSE),
+            escape(statement_id),
+        );
+        match self.send_files(&suffix) {
+            Ok(reply) => bank_statement_document_page_of(
+                &data_of(&reply.body)?,
+                BANK_STATEMENT_DOCUMENT_TARGET_TYPE,
+                statement_id,
+                BANK_STATEMENT_DOCUMENT_PURPOSE,
+            ),
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if code == "ATTACHMENTS_DISABLED" => Ok(BankStatementDocumentPage {
+                items: Vec::new(),
+            }),
+            Err(error) => Err(error.into_error()),
+        }
+    }
+
+    fn bank_statement_document_write_key(
+        &self,
+        statement_id: &str,
+        expected_version: i64,
+        key: &str,
+        refresh_message: &str,
+    ) -> Result<String, FinanceError> {
+        if !bank_doc_id(statement_id.trim()) {
+            return Err(FinanceError::Invalid("statement id is required".into()));
+        }
+        if self.slug.is_empty() {
+            return Err(FinanceError::Invalid("holding slug is required".into()));
+        }
+        if !(1..=BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(&expected_version) {
+            return Err(FinanceError::Invalid(refresh_message.to_owned()));
+        }
+        let key = key.trim();
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid(
+                "Use a valid Idempotency-Key for this action.".into(),
+            ));
+        }
+        Ok(key.to_owned())
+    }
+
+    fn bank_statement_document_create_set(
+        &self,
+        statement_id: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<String, FinanceError> {
+        let body = serde_json::json!({
+            "targetType": BANK_STATEMENT_DOCUMENT_TARGET_TYPE,
+            "targetId": statement_id,
+            "componentKind": "record",
+            "purposeKey": BANK_STATEMENT_DOCUMENT_PURPOSE,
+            "expectedTargetVersion": expected_version,
+        });
+        let reply = self.post_files("/attachment-sets", &body.to_string(), key)?;
+        bank_statement_document_created_set_id_of(
+            &data_of(&reply.body)?,
+            BANK_STATEMENT_DOCUMENT_TARGET_TYPE,
+            statement_id,
+            BANK_STATEMENT_DOCUMENT_PURPOSE,
+            expected_version,
+        )
+    }
+
+    fn bank_statement_document_reserve(
+        &self,
+        set_id: &str,
+        file: &BankStatementDocumentFile,
+        key: &str,
+    ) -> Result<BankStatementDocumentReservation, FinanceError> {
+        let body = serde_json::json!({
+            "filename": file.name.trim(),
+            "mediaType": file.media_type,
+            "bytes": file.bytes.len() as i64,
+        });
+        let suffix = format!("/attachment-sets/{}/files", escape(set_id));
+        let reply = self.post_files(&suffix, &body.to_string(), key)?;
+        bank_statement_document_reservation_of(&data_of(&reply.body)?)
+    }
+
+    fn bank_statement_document_upload_url_for(
+        &self,
+        reservation: &BankStatementDocumentReservation,
+    ) -> Result<String, FinanceError> {
+        let malformed = || FinanceError::Unavailable("malformed document response".into());
+        let expected = format!(
+            "/api/v1/holdings/{}/uploads/{}/content",
+            escape(&self.slug),
+            escape(&reservation.upload_intent_id)
+        );
+        if reservation.upload_url == expected {
+            return Ok(format!("{}{expected}", self.base));
+        }
+        if reservation
+            .upload_url
+            .strip_prefix(self.base.as_str())
+            .is_some_and(|path| path == expected)
+        {
+            return Ok(reservation.upload_url.clone());
+        }
+        Err(malformed())
+    }
+
+    fn bank_statement_document_upload_bytes(
+        &self,
+        reservation: &BankStatementDocumentReservation,
+        file: &BankStatementDocumentFile,
+    ) -> Result<BankStatementDocumentUpload, FinanceError> {
+        let transport = self.documents.as_ref().ok_or_else(|| {
+            FinanceError::Invalid(
+                "Adding documents is not available in this workspace.".into(),
+            )
+        })?;
+        let url = self.bank_statement_document_upload_url_for(reservation)?;
+        let (stamp, mut headers) = self.stamp_and_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("content-length")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), file.media_type.clone()));
+        headers.push((
+            "content-length".to_owned(),
+            file.bytes.len().to_string(),
+        ));
+        let reply = transport
+            .put_bytes(&url, &headers, &file.bytes)
+            .map_err(|message| {
+                if self.stamp_live(&stamp) {
+                    FetchError::Transport(message).into_error()
+                } else {
+                    FinanceError::Unavailable(STALE_SCOPE.into())
+                }
+            })?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if !(200..300).contains(&reply.status) {
+            let status = reply.status;
+            return Err(FetchError::Http {
+                status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {status}")),
+            }
+            .into_error());
+        }
+        bank_statement_document_upload_of(&data_of(&reply.body)?, reservation)
+    }
+
+    fn bank_statement_document_add_record(
+        &self,
+        file: &BankStatementDocumentFile,
+        statement_id: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<BankStatementDocumentPage, FinanceError> {
+        let key = self.bank_statement_document_write_key(
+            statement_id,
+            expected_version,
+            key,
+            "Refresh the statement before adding documents.",
+        )?;
+        if !bank_statement_document_file_ok(file) {
+            return Err(FinanceError::Invalid(
+                "Select a document between 1 byte and 10 MB.".into(),
+            ));
+        }
+        if self.documents.is_none() {
+            return Err(FinanceError::Invalid(
+                "Adding documents is not available in this workspace.".into(),
+            ));
+        }
+        let statement_id = statement_id.trim();
+        let page = self
+            .bank_statement_documents_page(statement_id, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The documents could not be confirmed: {err}. Retry the submitted document action before adding it again, or refresh the documents if this keeps failing."
+                );
+                bank_doc_confirm_err(err, message)
+            })?;
+        let set_id = match page.current_draft(expected_version) {
+            Some(set) => set.id,
+            None => {
+                let version = expected_version.to_string();
+                let create_key = bank_statement_document_key(&[
+                    "create",
+                    BANK_STATEMENT_DOCUMENT_TARGET_TYPE,
+                    statement_id,
+                    BANK_STATEMENT_DOCUMENT_PURPOSE,
+                    version.as_str(),
+                    key.as_str(),
+                ]);
+                self.bank_statement_document_create_set(
+                    statement_id,
+                    expected_version,
+                    &create_key,
+                )?
+            }
+        };
+        let len = file.bytes.len().to_string();
+        let reserve_key = bank_statement_document_key(&[
+            "reserve",
+            set_id.as_str(),
+            file.name.trim(),
+            len.as_str(),
+            key.as_str(),
+        ]);
+        let reservation = self.bank_statement_document_reserve(&set_id, file, &reserve_key)?;
+        self.bank_statement_document_upload_bytes(&reservation, file)?;
+        let page = self
+            .bank_statement_documents_page(statement_id, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The uploaded document was saved, but its confirmation could not be read: {err}. Retry the submitted document action before adding it again."
+                );
+                bank_doc_read_err(err, message)
+            })?;
+        let appeared = page.items.iter().any(|set| {
+            set.id == set_id
+                && set.links.iter().any(|link| {
+                    link.id == reservation.attachment_link_id
+                        && link.filename == file.name.trim()
+                        && link.media_type == file.media_type
+                        && link.bytes == Some(file.bytes.len() as i64)
+                })
+        });
+        if !appeared {
+            return Err(FinanceError::Unavailable(
+                "The uploaded document did not appear after saving. Refresh the documents."
+                    .into(),
+            ));
+        }
+        Ok(page)
+    }
+
+    fn bank_statement_document_bind_record(
+        &self,
+        set_id: &str,
+        statement_id: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<BankStatementDocumentPage, FinanceError> {
+        let key = self.bank_statement_document_write_key(
+            statement_id,
+            expected_version,
+            key,
+            "Refresh the statement before binding documents.",
+        )?;
+        if !bank_doc_id(set_id) {
+            return Err(FinanceError::Invalid("document set is required".into()));
+        }
+        let set_id = set_id.trim();
+        let statement_id = statement_id.trim();
+        let page = self
+            .bank_statement_documents_page(statement_id, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The documents could not be confirmed: {err}. Retry the submitted document action before binding them again, or refresh the documents if this keeps failing."
+                );
+                bank_doc_confirm_err(err, message)
+            })?;
+        let set = page
+            .items
+            .iter()
+            .find(|item| item.id == set_id)
+            .ok_or_else(|| {
+                FinanceError::Unavailable("The document set is no longer available.".into())
+            })?;
+        let bound = set.state == "bound"
+            && !set.active_links().is_empty()
+            && set.active_links().iter().all(|link| link.bound_ready());
+        if bound {
+            return Ok(page);
+        }
+        if set.expected_target_version != expected_version {
+            return Err(FinanceError::Invalid(
+                "Refresh the statement before binding documents.".into(),
+            ));
+        }
+        if !set.bindable() {
+            return Err(FinanceError::Invalid(
+                "Wait for every selected file to pass its security scan.".into(),
+            ));
+        }
+        let link_ids: Vec<String> = set.active_links().iter().map(|link| link.id.clone()).collect();
+        let body = serde_json::json!({ "expectedTargetVersion": expected_version });
+        let suffix = format!("/attachment-sets/{}/bind", escape(set_id));
+        let reply = self.post_files(&suffix, &body.to_string(), &key)?;
+        bank_statement_document_bind_manifest_ok(
+            &data_of(&reply.body)?,
+            set_id,
+            BANK_STATEMENT_DOCUMENT_PURPOSE,
+            &link_ids,
+        )?;
+        let page = self
+            .bank_statement_documents_page(statement_id, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The documents were bound, but their confirmation could not be read: {err}. Retry the submitted document action before binding them again."
+                );
+                bank_doc_read_err(err, message)
+            })?;
+        let bound = page.items.iter().any(|item| {
+            item.id == set_id
+                && item.state == "bound"
+                && !item.active_links().is_empty()
+                && item.active_links().iter().all(|link| link.bound_ready())
+        });
+        if !bound {
+            return Err(FinanceError::Unavailable(
+                "The bound documents did not appear after saving. Refresh the documents.".into(),
+            ));
+        }
+        Ok(page)
+    }
+
+    fn bank_statement_document_withdraw_record(
+        &self,
+        link_id: &str,
+        statement_id: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<BankStatementDocumentPage, FinanceError> {
+        let key = self.bank_statement_document_write_key(
+            statement_id,
+            expected_version,
+            key,
+            "Refresh the statement before withdrawing documents.",
+        )?;
+        if !bank_doc_id(link_id) {
+            return Err(FinanceError::Invalid("document id is required".into()));
+        }
+        let reason = reason.trim();
+        if !(3..=1000).contains(&reason.chars().count()) {
+            return Err(FinanceError::Invalid(
+                "Give a reason of at least 3 characters for withdrawing this file.".into(),
+            ));
+        }
+        let link_id = link_id.trim();
+        let statement_id = statement_id.trim();
+        let body = serde_json::json!({ "reason": reason });
+        let suffix = format!("/attachment-links/{}/withdraw", escape(link_id));
+        let reply = self.post_files(&suffix, &body.to_string(), &key)?;
+        bank_statement_document_withdrawal_ok(&data_of(&reply.body)?, link_id)?;
+        let page = self
+            .bank_statement_documents_page(statement_id, expected_version)
+            .map_err(|err| {
+                let message = format!(
+                    "The document was withdrawn, but its confirmation could not be read: {err}. Retry the submitted document action before withdrawing it again."
+                );
+                bank_doc_read_err(err, message)
+            })?;
+        let still_active = page.items.iter().any(|set| {
+            set.links
+                .iter()
+                .any(|link| link.id == link_id && link.active())
+        });
+        if still_active {
+            return Err(FinanceError::Unavailable(
+                "The withdrawn document did not appear after saving. Refresh the documents."
+                    .into(),
+            ));
+        }
+        Ok(page)
     }
 
     fn work_url(&self, suffix: &str) -> String {
@@ -10514,6 +11245,24 @@ impl<T: Transport> HttpFinancePort<T> {
         ];
         let reply = self.post("/payments", &body, &extra)?;
         created_payment_of(&data_of(&reply.body)?)
+    }
+
+    fn payment_export(
+        &self,
+        ids: &[String],
+        key: &str,
+    ) -> Result<ExportedPaymentFile, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = payment_export_body(ids).map_err(FinanceError::Invalid)?;
+        let wanted: Vec<String> = ids.iter().map(|id| id.trim().to_owned()).collect();
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/payments/export", &body, &extra)?;
+        payment_export_of(&data_of(&reply.body)?, &wanted)
     }
 
     fn create_expense_record(
@@ -12600,186 +13349,6 @@ impl<T: Transport> HttpFinancePort<T> {
             return Err(FinanceError::Unavailable("malformed sales defaults decision".into()));
         }
         Ok(outcome)
-    }
-
-    fn sales_receipt_data(&self, id: &str) -> Result<Option<SalesReceiptDetail>, FinanceError> {
-        let id = id.trim();
-        if id.is_empty() {
-            return Err(FinanceError::Invalid("sales receipt id is required".into()));
-        }
-        let suffix = format!("/sales/receipts/{}", escape(id));
-        match self.send(&suffix) {
-            Ok(reply) => {
-                let data = data_of(&reply.body)?;
-                let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
-                let receipt = sales_receipt_detail_of(&data, id).ok_or_else(malformed)?;
-                Ok(Some(receipt))
-            }
-            Err(FetchError::Http {
-                status: 404,
-                code: Some(code),
-                ..
-            }) if code == "RECEIPT_NOT_FOUND" => Ok(None),
-            Err(FetchError::Http {
-                status: 503,
-                code: Some(code),
-                ..
-            }) if code == "NATIVE_FINANCE_RECEIPT_REQUIRED" => {
-                self.field_sales_receipt_data(id)
-            }
-            Err(error) => Err(error.into_error()),
-        }
-    }
-
-    fn field_receipt_workspace(
-        &self,
-        id: &str,
-    ) -> Result<(Context, String, Value), FinanceError> {
-        let stale = || FinanceError::Unavailable(STALE_SCOPE.into());
-        let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
-        let held = self.held_context().ok_or_else(stale)?;
-        if held.company().is_empty() || held.branch().is_some() || held.department().is_some() {
-            return Err(stale());
-        }
-        let user = self.context_user.clone();
-        let stamp = ContextIdentity::stamp_with_user(&Some(held.clone()), user.as_deref());
-        let runtime_suffix = format!("/sales/receipts/{}/runtime", escape(id));
-        let runtime = self.send(&runtime_suffix).map_err(FetchError::into_error)?;
-        if !self.stamp_live(&stamp) {
-            return Err(stale());
-        }
-        let runtime_root: Value =
-            serde_json::from_str(&runtime.body).map_err(|_| malformed())?;
-        let runtime_data = runtime_root.get("data").ok_or_else(malformed)?;
-        if !exact_keys(&runtime_root, &["data"])
-            || !exact_keys(runtime_data, &["id", "runtime"])
-            || req_text(runtime_data, "id").as_deref() != Some(id)
-            || req_text(runtime_data, "runtime").as_deref() != Some("rust")
-        {
-            return Err(malformed());
-        }
-        let suffix = format!("/sales/receipts/{}/workspace", escape(id));
-        let reply = self.send(&suffix).map_err(FetchError::into_error)?;
-        if !self.stamp_live(&stamp) {
-            return Err(stale());
-        }
-        let root: Value = serde_json::from_str(&reply.body).map_err(|_| malformed())?;
-        if !field_receipt_context_ok(root.get("context"), &held, user.as_deref()) {
-            return Err(stale());
-        }
-        Ok((held, stamp, root))
-    }
-
-    fn field_sales_receipt_data(
-        &self,
-        id: &str,
-    ) -> Result<Option<SalesReceiptDetail>, FinanceError> {
-        let stale = || FinanceError::Unavailable(STALE_SCOPE.into());
-        let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
-        let (held, stamp, root) = self.field_receipt_workspace(id)?;
-        let detail = field_sales_receipt_of(&root, id, held.company()).ok_or_else(malformed)?;
-        if !self.stamp_live(&stamp) {
-            return Err(stale());
-        }
-        Ok(Some(detail))
-    }
-
-    fn field_sales_receipt_export_data(
-        &self,
-        id: &str,
-    ) -> Result<Option<SalesReceiptExportData>, FinanceError> {
-        let stale = || FinanceError::Unavailable(STALE_SCOPE.into());
-        let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
-        let (held, stamp, root) = self.field_receipt_workspace(id)?;
-        let detail = field_sales_receipt_of(&root, id, held.company()).ok_or_else(malformed)?;
-        let export = root.get("export").ok_or_else(malformed)?;
-        let content = req_text(export, "content").ok_or_else(malformed)?;
-        let sha256 = req_text(export, "sha256").ok_or_else(malformed)?;
-        let document_number = req_text(export, "document_number").ok_or_else(malformed)?;
-        if sha256 != detail.sha256 || document_number != detail.document_number {
-            return Err(malformed());
-        }
-        if !self.stamp_live(&stamp) {
-            return Err(stale());
-        }
-        Ok(Some(SalesReceiptExportData {
-            content,
-            sha256,
-            document_number,
-        }))
-    }
-
-    fn sales_receipt_export_data(
-        &self,
-        id: &str,
-    ) -> Result<Option<SalesReceiptExportData>, FinanceError> {
-        let id = id.trim();
-        if id.is_empty() {
-            return Err(FinanceError::Invalid("sales receipt id is required".into()));
-        }
-        let suffix = format!("/sales/receipts/{}/export", escape(id));
-        match self.send(&suffix) {
-            Ok(reply) => {
-                let malformed =
-                    || FinanceError::Unavailable("malformed sales receipt export".into());
-                let content = reply.body;
-                let detail = self.sales_receipt_data(id)?.ok_or_else(malformed)?;
-                let sha_ok = detail.sha256.len() == 64
-                    && detail
-                        .sha256
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-                if content.is_empty()
-                    || content.len() > 2 * 1024 * 1024
-                    || !content.starts_with("<!doctype html><html lang=\"en\">")
-                    || !sha_ok
-                    || detail.document_number.is_empty()
-                    || !content.contains(&format!(
-                        "<title>Receipt {}</title>",
-                        html_escape(&detail.document_number)
-                    ))
-                    || !erpx_client::visit_download::verified(
-                        content.as_bytes(),
-                        content.len(),
-                        &detail.sha256,
-                    )
-                {
-                    return Err(malformed());
-                }
-                Ok(Some(SalesReceiptExportData {
-                    content,
-                    sha256: detail.sha256,
-                    document_number: detail.document_number,
-                }))
-            }
-            Err(FetchError::Http {
-                status: 404,
-                code: Some(code),
-                ..
-            }) if code == "RECEIPT_NOT_FOUND" => Ok(None),
-            Err(FetchError::Http {
-                status: 503,
-                code: Some(code),
-                ..
-            }) if code == "NATIVE_FINANCE_RECEIPT_REQUIRED" => {
-                self.field_sales_receipt_export_data(id)
-            }
-            Err(error) => Err(error.into_error()),
-        }
-    }
-
-    fn issue_sales_receipt_record(
-        &self,
-        payment_id: &str,
-        key: &str,
-    ) -> Result<IssuedSalesReceipt, FinanceError> {
-        let payment_id = payment_id.trim();
-        if payment_id.is_empty() {
-            return Err(FinanceError::Invalid("payment id is required".into()));
-        }
-        let suffix = format!("/sales/receipts/{}/issue", escape(payment_id));
-        let reply = self.tax_post(&suffix, "{}", key)?;
-        issued_sales_receipt_of(&data_of(&reply.body)?, payment_id)
     }
 
     fn prepare_business_bill_revision_record(
@@ -16127,6 +16696,105 @@ fn created_payment_of(data: &Value) -> Result<CreatedPayment, FinanceError> {
         return Err(malformed());
     }
     Ok(created)
+}
+
+pub fn validate_payment_export(ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() {
+        return Err("Select at least one released payment.".into());
+    }
+    let mut seen: Vec<String> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = id.trim();
+        if id.is_empty() || id.encode_utf16().count() > 200 {
+            return Err("Select at least one released payment.".into());
+        }
+        if seen.iter().any(|value| value == id) {
+            return Err("Select each released payment once.".into());
+        }
+        seen.push(id.to_owned());
+    }
+    Ok(())
+}
+
+pub fn payment_export_body(ids: &[String]) -> Result<String, String> {
+    validate_payment_export(ids)?;
+    Ok(serde_json::json!({
+        "paymentIds": ids.iter().map(|id| id.trim()).collect::<Vec<_>>(),
+    })
+    .to_string())
+}
+
+pub fn payment_export_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-payment-export", &[nonce]))
+}
+
+fn payment_export_of(data: &Value, ids: &[String]) -> Result<ExportedPaymentFile, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed payment export".into());
+    let exported = ExportedPaymentFile {
+        format: req_text(data, "format")
+            .filter(|value| value == "csv")
+            .ok_or_else(malformed)?,
+        rows: req_minor(data, "rows")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        sha256: req_text(data, "sha256")
+            .filter(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+            .ok_or_else(malformed)?,
+        content: req_text(data, "content")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        settlement_required: data
+            .get("settlementRequired")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?,
+    };
+    if !exported.settlement_required || exported.rows as usize != ids.len() {
+        return Err(malformed());
+    }
+    let encoded =
+        serde_json::to_string(&exported.content).map_err(|_| malformed())?;
+    if !erpx_client::visit_download::verified(
+        encoded.as_bytes(),
+        encoded.len(),
+        &exported.sha256,
+    ) {
+        return Err(malformed());
+    }
+    let rows = contract_csv_rows(&exported.content).map_err(|_| malformed())?;
+    let header: std::collections::BTreeSet<&str> = [
+        "payment_id",
+        "payment_number",
+        "payment_date",
+        "currency",
+        "amount",
+        "bank_account",
+    ]
+    .into_iter()
+    .collect();
+    if rows.len() != ids.len()
+        || rows.iter().any(|row| {
+            row.keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>() != header
+        })
+    {
+        return Err(malformed());
+    }
+    let wanted: std::collections::BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    let found: std::collections::BTreeSet<&str> = rows
+        .iter()
+        .map(|row| row.get("payment_id").map(String::as_str).unwrap_or_default())
+        .collect();
+    if found.len() != rows.len() || found != wanted {
+        return Err(malformed());
+    }
+    Ok(exported)
 }
 
 pub fn validate_expense_create(input: &ExpenseCreateInput) -> Result<(), String> {
@@ -23824,293 +24492,6 @@ fn sales_defaults_outcome_of(data: &Value) -> Result<SalesDefaultsOutcome, Finan
     })
 }
 
-fn sales_receipt_detail_of(data: &Value, id: &str) -> Option<SalesReceiptDetail> {
-    let status = req_text(data, "status")?;
-    if !matches!(status.as_str(), "issued" | "cancelled") {
-        return None;
-    }
-    let receipt = data.get("receipt")?;
-    let snapshot = data.get("snapshot")?;
-    let allocations_raw = snapshot.get("allocations")?.as_array()?;
-    let mut allocations = Vec::new();
-    for row in allocations_raw {
-        allocations.push(SalesReceiptAllocation {
-            invoice_id: req_text(row, "invoiceId").filter(|value| !value.is_empty())?,
-            invoice_number: req_text(row, "invoiceNumber")?,
-            amount_minor: req_minor(row, "amountMinor").filter(|value| *value >= 0)?,
-        });
-    }
-    Some(SalesReceiptDetail {
-        id: req_text(receipt, "id").filter(|value| !value.is_empty())?,
-        payment_id: req_text(receipt, "payment_id")?,
-        document_number: req_text(receipt, "document_number")?,
-        receipt_date: req_text(receipt, "receipt_date").filter(|value| valid_date(value))?,
-        currency: req_text(receipt, "currency").filter(|value| value.chars().count() == 3)?,
-        amount_minor: req_minor(receipt, "amount_minor").filter(|value| *value >= 0)?,
-        issued_by: req_text(receipt, "issued_by")?,
-        payment_version: req_minor(receipt, "payment_version").filter(|value| *value >= 1)?,
-        sha256: req_text(data, "sha256")?,
-        status,
-        company_name: req_text(snapshot, "companyName")?,
-        customer_name: req_text(snapshot, "customerName")?,
-        customer_code: req_text(snapshot, "customerCode")?,
-        snapshot_date: req_text(snapshot, "date")?,
-        bank_reference: req_text(snapshot, "bankReference")?,
-        journal_id: req_text(snapshot, "journalId")?,
-        allocations,
-    })
-    .filter(|detail| detail.id == id)
-}
-
-fn exact_keys(value: &Value, keys: &[&str]) -> bool {
-    value.as_object().is_some_and(|object| {
-        object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
-    })
-}
-
-fn text_minor(value: &Value) -> Option<i64> {
-    let text = value.as_str()?;
-    let bytes = text.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 16
-        || !bytes.iter().all(|byte| byte.is_ascii_digit())
-        || (bytes.len() > 1 && bytes[0] == b'0')
-    {
-        return None;
-    }
-    text.parse::<i64>()
-        .ok()
-        .filter(|amount| (0..=MAX_MINOR).contains(amount))
-}
-
-fn field_receipt_context_ok(context: Option<&Value>, held: &Context, user: Option<&str>) -> bool {
-    let Some(context) = context else {
-        return false;
-    };
-    if context.as_object().is_none() {
-        return false;
-    }
-    let texts = |key: &str| {
-        context.get(key).and_then(Value::as_array).is_some_and(|items| {
-            items
-                .iter()
-                .all(|item| item.as_str().is_some_and(|text| !text.is_empty()))
-        })
-    };
-    req_text(context, "companyId").as_deref() == Some(held.company())
-        && req_text(context, "assignmentId").as_deref() == Some(held.assignment())
-        && context.get("revision").and_then(Value::as_i64)
-            == i64::try_from(held.revision()).ok()
-        && context.get("assignmentVersion").and_then(Value::as_i64)
-            == i64::try_from(held.assignment_version()).ok()
-        && matches!(context.get("branchId"), Some(Value::Null))
-        && matches!(context.get("departmentId"), Some(Value::Null))
-        && matches!(context.get("branchSlug"), Some(Value::Null))
-        && matches!(context.get("departmentSlug"), Some(Value::Null))
-        && req_text(context, "assignmentScopeKind").as_deref() == Some("holding")
-        && req_text(context, "userId").is_some_and(|value| {
-            !value.is_empty() && user.is_none_or(|want| want == value.as_str())
-        })
-        && req_text(context, "holdingId").is_some_and(|value| !value.is_empty())
-        && req_text(context, "role").is_some_and(|value| !value.is_empty())
-        && context
-            .get("expiresAt")
-            .and_then(Value::as_i64)
-            .is_some_and(|value| value >= 1)
-        && texts("modules")
-        && texts("permissions")
-        && context
-            .get("permissions")
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|item| item.as_str() == Some("finance.read"))
-            })
-}
-
-fn field_sales_receipt_of(
-    root: &Value,
-    id: &str,
-    company: &str,
-) -> Option<SalesReceiptDetail> {
-    if !exact_keys(root, &["data", "export", "context"]) {
-        return None;
-    }
-    let data = root.get("data")?;
-    let export = root.get("export")?;
-    if !exact_keys(data, &["sha256", "receipt", "snapshot", "status"])
-        || !exact_keys(export, &["content", "sha256", "document_number"])
-    {
-        return None;
-    }
-    let status = req_text(data, "status")?;
-    if !matches!(status.as_str(), "issued" | "cancelled") {
-        return None;
-    }
-    let sha256 = req_text(data, "sha256").filter(|value| {
-        value.len() == 64
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })?;
-    let receipt = data.get("receipt")?;
-    let snapshot = data.get("snapshot")?;
-    if receipt.get("export_html").is_some() {
-        return None;
-    }
-    if receipt.as_object()?.values().any(|value| {
-        !matches!(value, Value::Null | Value::String(_) | Value::Number(_))
-    }) {
-        return None;
-    }
-    let receipt_id = req_text(receipt, "id").filter(|value| !value.is_empty())?;
-    if receipt_id != id || req_text(receipt, "company_id").as_deref() != Some(company) {
-        return None;
-    }
-    let payment_id = req_text(receipt, "payment_id").filter(|value| !value.is_empty())?;
-    let document_number =
-        req_text(receipt, "document_number").filter(|value| !value.is_empty())?;
-    let receipt_date = req_text(receipt, "receipt_date").filter(|value| valid_date(value))?;
-    let currency = req_text(receipt, "currency").filter(|value| currency_upper_ok(value))?;
-    let amount_minor = req_minor(receipt, "amount_minor").filter(|value| *value >= 0)?;
-    let issued_by = req_text(receipt, "issued_by")?;
-    req_minor(receipt, "issued_at").filter(|value| *value >= 0)?;
-    let payment_version = req_minor(receipt, "payment_version").filter(|value| *value >= 1)?;
-    if req_text(receipt, "export_sha256").as_ref() != Some(&sha256) {
-        return None;
-    }
-    let payment_status =
-        req_text(receipt, "payment_status").filter(|value| !value.is_empty())?;
-    let expected_status = if matches!(
-        payment_status.as_str(),
-        "cancelled" | "reversed" | "voided"
-    ) {
-        "cancelled"
-    } else {
-        "issued"
-    };
-    if status != expected_status {
-        return None;
-    }
-    let snapshot_json = req_text(receipt, "snapshot_json")?;
-    let stored: Value = serde_json::from_str(&snapshot_json).ok()?;
-    if stored != *snapshot {
-        return None;
-    }
-    if !exact_keys(
-        snapshot,
-        &[
-            "schema",
-            "documentNumber",
-            "companyName",
-            "customerName",
-            "customerCode",
-            "date",
-            "currency",
-            "amountMinor",
-            "paymentId",
-            "paymentVersion",
-            "bankReference",
-            "journalId",
-            "allocations",
-        ],
-    ) || req_text(snapshot, "schema").as_deref() != Some("finance.customer-receipt.v1")
-    {
-        return None;
-    }
-    let company_name = req_text(snapshot, "companyName").filter(|value| !value.is_empty())?;
-    let customer_name = req_text(snapshot, "customerName").filter(|value| !value.is_empty())?;
-    let customer_code = req_text(snapshot, "customerCode").filter(|value| !value.is_empty())?;
-    let snapshot_date = req_text(snapshot, "date").filter(|value| valid_date(value))?;
-    if snapshot_date != receipt_date
-        || req_text(snapshot, "documentNumber").as_ref() != Some(&document_number)
-        || req_text(snapshot, "currency").as_ref() != Some(&currency)
-        || req_text(snapshot, "paymentId").as_ref() != Some(&payment_id)
-        || text_minor(snapshot.get("amountMinor")?)? != amount_minor
-    {
-        return None;
-    }
-    let snapshot_version =
-        req_minor(snapshot, "paymentVersion").filter(|value| *value >= 1)?;
-    if snapshot_version > payment_version {
-        return None;
-    }
-    let bank_reference =
-        req_text(snapshot, "bankReference").filter(|value| !value.is_empty())?;
-    let journal_id = req_text(snapshot, "journalId").filter(|value| !value.is_empty())?;
-    let allocations_raw = snapshot.get("allocations")?.as_array()?;
-    if allocations_raw.len() > 1000 {
-        return None;
-    }
-    let mut allocations = Vec::new();
-    for row in allocations_raw {
-        if !exact_keys(row, &["invoiceId", "invoiceNumber", "amountMinor"]) {
-            return None;
-        }
-        allocations.push(SalesReceiptAllocation {
-            invoice_id: req_text(row, "invoiceId").filter(|value| !value.is_empty())?,
-            invoice_number: req_text(row, "invoiceNumber").filter(|value| !value.is_empty())?,
-            amount_minor: text_minor(row.get("amountMinor")?)?,
-        });
-    }
-    let content = req_text(export, "content")?;
-    if content.is_empty()
-        || content.len() > 2 * 1024 * 1024
-        || req_text(export, "sha256").as_ref() != Some(&sha256)
-        || req_text(export, "document_number").as_ref() != Some(&document_number)
-        || !erpx_client::visit_download::verified(content.as_bytes(), content.len(), &sha256)
-    {
-        return None;
-    }
-    Some(SalesReceiptDetail {
-        id: receipt_id,
-        payment_id,
-        document_number,
-        receipt_date,
-        currency,
-        amount_minor,
-        issued_by,
-        payment_version,
-        sha256,
-        status,
-        company_name,
-        customer_name,
-        customer_code,
-        snapshot_date,
-        bank_reference,
-        journal_id,
-        allocations,
-    })
-}
-
-fn html_escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for character in value.chars() {
-        match character {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-fn issued_sales_receipt_of(
-    data: &Value,
-    payment_id: &str,
-) -> Result<IssuedSalesReceipt, FinanceError> {
-    let malformed = || FinanceError::Unavailable("malformed issued sales receipt".into());
-    let issued = IssuedSalesReceipt {
-        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
-    };
-    let _ = payment_id;
-    Ok(issued)
-}
-
 fn currency_upper_ok(text: &str) -> bool {
     text.chars().count() == 3 && text.bytes().all(|byte| byte.is_ascii_uppercase())
 }
@@ -31183,6 +31564,294 @@ fn bank_doc_id(value: &str) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+fn bank_doc_opt_text(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) if bank_doc_bounded(text, max) => Some(Some(text.clone())),
+        _ => None,
+    }
+}
+
+fn bank_doc_opt_int(row: &Value, key: &str) -> Option<Option<i64>> {
+    match row.get(key) {
+        Some(Value::Null) => Some(None),
+        Some(value) => value
+            .as_i64()
+            .filter(|found| (0..=BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(found))
+            .map(Some),
+        None => None,
+    }
+}
+
+fn bank_doc_confirm_err(err: FinanceError, message: String) -> FinanceError {
+    if matches!(err, FinanceError::Unavailable(_)) {
+        FinanceError::Unavailable(message)
+    } else {
+        err
+    }
+}
+
+fn bank_doc_read_err(err: FinanceError, message: String) -> FinanceError {
+    match err {
+        FinanceError::Unauthorized => err,
+        _ => FinanceError::Unavailable(message),
+    }
+}
+
+struct BankStatementDocumentReservation {
+    upload_intent_id: String,
+    attachment_link_id: String,
+    upload_url: String,
+}
+
+struct BankStatementDocumentUpload {
+    upload_intent_id: String,
+    attachment_link_id: String,
+    source_id: String,
+    state: String,
+}
+
+fn bank_statement_document_link_of(row: &Value) -> Option<BankStatementDocumentLink> {
+    let id = req_text(row, "id")?;
+    let filename = req_text(row, "filename")?;
+    let media_type = req_text(row, "mediaType")?;
+    let link_state = req_text(row, "linkState")?;
+    let source_state = bank_doc_opt_text(row, "sourceState", 64)?;
+    if !bank_doc_id(&id)
+        || !bank_doc_bounded(&filename, 255)
+        || !bank_doc_bounded(&media_type, 100)
+        || !["draft", "bound", "withdrawn", "expired"].contains(&link_state.as_str())
+        || source_state.as_deref().is_some_and(|state| {
+            ![
+                "legacy_unscanned",
+                "quarantined",
+                "scanning",
+                "available",
+                "scan_error",
+                "malware_rejected",
+                "destroyed",
+            ]
+            .contains(&state)
+        })
+    {
+        return None;
+    }
+    Some(BankStatementDocumentLink {
+        id,
+        filename,
+        media_type,
+        bytes: bank_doc_opt_int(row, "bytes")?,
+        source_state,
+        link_state,
+        preview_available: row.get("previewAvailable").and_then(Value::as_bool)?,
+        caption: bank_doc_opt_text(row, "caption", 500)?,
+        bound_at: bank_doc_opt_int(row, "boundAt")?,
+    })
+}
+
+fn bank_statement_document_set_of(
+    row: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+) -> Option<BankStatementDocumentSet> {
+    let id = req_text(row, "id")?;
+    let state = req_text(row, "state")?;
+    if !bank_doc_id(&id)
+        || !["draft", "bound", "withdrawn", "expired"].contains(&state.as_str())
+        || req_text(row, "targetType").as_deref() != Some(target_type)
+        || req_text(row, "targetId").as_deref() != Some(target_id)
+        || req_text(row, "componentKind").as_deref() != Some("record")
+        || req_text(row, "purposeKey").as_deref() != Some(purpose)
+    {
+        return None;
+    }
+    let version = row
+        .get("expectedTargetVersion")
+        .and_then(Value::as_i64)
+        .filter(|value| (1..=BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(value))?;
+    let links = match row.get("links") {
+        Some(Value::Array(rows)) if rows.len() <= 100 => rows
+            .iter()
+            .map(bank_statement_document_link_of)
+            .collect::<Option<Vec<_>>>()?,
+        _ => return None,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    if links.iter().any(|link| !seen.insert(link.id.clone())) {
+        return None;
+    }
+    Some(BankStatementDocumentSet {
+        id,
+        state,
+        required_count: row
+            .get("requiredCount")
+            .and_then(Value::as_i64)
+            .filter(|value| (0..=BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(value))?,
+        expected_target_version: version,
+        links,
+    })
+}
+
+fn bank_statement_document_page_of(
+    data: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+) -> Result<BankStatementDocumentPage, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed document response".into());
+    let rows = data.as_array().ok_or_else(malformed)?;
+    if rows.len() > 20 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let set = bank_statement_document_set_of(row, target_type, target_id, purpose)
+            .ok_or_else(malformed)?;
+        if !seen.insert(set.id.clone()) {
+            return Err(malformed());
+        }
+        items.push(set);
+    }
+    Ok(BankStatementDocumentPage { items })
+}
+
+fn bank_statement_document_created_set_id_of(
+    data: &Value,
+    target_type: &str,
+    target_id: &str,
+    purpose: &str,
+    expected_version: i64,
+) -> Result<String, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed document response".into());
+    let id = req_text(data, "id")
+        .filter(|value| bank_doc_id(value))
+        .ok_or_else(malformed)?;
+    if req_text(data, "targetType").as_deref() != Some(target_type)
+        || req_text(data, "targetId").as_deref() != Some(target_id)
+        || req_text(data, "componentKind").as_deref() != Some("record")
+        || req_text(data, "purposeKey").as_deref() != Some(purpose)
+        || data
+            .get("expectedTargetVersion")
+            .and_then(Value::as_i64)
+            .filter(|value| *value == expected_version)
+            .is_none()
+        || req_text(data, "state").as_deref() != Some("draft")
+    {
+        return Err(malformed());
+    }
+    Ok(id)
+}
+
+fn bank_statement_document_reservation_of(
+    data: &Value,
+) -> Result<BankStatementDocumentReservation, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed document response".into());
+    Ok(BankStatementDocumentReservation {
+        upload_intent_id: req_text(data, "uploadIntentId")
+            .filter(|value| bank_doc_id(value))
+            .ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId")
+            .filter(|value| bank_doc_id(value))
+            .ok_or_else(malformed)?,
+        upload_url: req_text(data, "uploadUrl")
+            .filter(|value| bank_doc_bounded(value, 2048))
+            .ok_or_else(malformed)?,
+    })
+}
+
+fn bank_statement_document_upload_of(
+    data: &Value,
+    reservation: &BankStatementDocumentReservation,
+) -> Result<BankStatementDocumentUpload, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed document response".into());
+    let upload = BankStatementDocumentUpload {
+        upload_intent_id: req_text(data, "uploadIntentId").ok_or_else(malformed)?,
+        attachment_link_id: req_text(data, "attachmentLinkId").ok_or_else(malformed)?,
+        source_id: req_text(data, "sourceId")
+            .filter(|value| bank_doc_id(value))
+            .ok_or_else(malformed)?,
+        state: req_text(data, "state")
+            .filter(|value| bank_doc_bounded(value, 64))
+            .ok_or_else(malformed)?,
+    };
+    if upload.upload_intent_id != reservation.upload_intent_id
+        || upload.attachment_link_id != reservation.attachment_link_id
+        || req_text(data, "status").as_deref() != Some("scan_pending")
+    {
+        return Err(malformed());
+    }
+    Ok(upload)
+}
+
+fn bank_statement_document_bind_manifest_ok(
+    data: &Value,
+    set_id: &str,
+    purpose: &str,
+    link_ids: &[String],
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed document response".into());
+    if req_text(data, "setId").as_deref() != Some(set_id)
+        || data
+            .get("version")
+            .and_then(Value::as_i64)
+            .filter(|value| (1..=BANK_STATEMENT_DOCUMENT_MAX_VERSION).contains(value))
+            .is_none()
+    {
+        return Err(malformed());
+    }
+    let rows = data
+        .get("manifest")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() != link_ids.len() || rows.is_empty() || rows.len() > 100 {
+        return Err(malformed());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let link_id = req_text(row, "linkId")
+            .filter(|value| bank_doc_id(value))
+            .ok_or_else(malformed)?;
+        if !link_ids.iter().any(|known| known == &link_id) || !seen.insert(link_id) {
+            return Err(malformed());
+        }
+        let checksum = req_text(row, "checksumSha256").ok_or_else(malformed)?;
+        if checksum.len() != 64
+            || !checksum
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || req_text(row, "sourceId")
+                .filter(|value| bank_doc_id(value))
+                .is_none()
+            || req_text(row, "purposeKey").as_deref() != Some(purpose)
+            || req_text(row, "mediaType")
+                .filter(|value| bank_doc_bounded(value, 100))
+                .is_none()
+            || row.get("bytes")
+                .and_then(Value::as_i64)
+                .filter(|value| (1..=BANK_STATEMENT_DOCUMENT_MAX_BYTES).contains(value))
+                .is_none()
+        {
+            return Err(malformed());
+        }
+    }
+    Ok(())
+}
+
+fn bank_statement_document_withdrawal_ok(
+    data: &Value,
+    link_id: &str,
+) -> Result<(), FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed document response".into());
+    if req_text(data, "linkId").as_deref() != Some(link_id)
+        || req_text(data, "linkState").as_deref() != Some("withdrawn")
+    {
+        return Err(malformed());
+    }
+    Ok(())
+}
+
 fn work_role_option_of(row: &Value) -> Option<WorkRoleOption> {
     Some(WorkRoleOption {
         assignment_id: req_text(row, "id")?,
@@ -31636,6 +32305,74 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         })
     }
 
+    fn list_bank_statement_documents<'a>(
+        &'a self,
+        statement_id: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, BankStatementDocumentPage> {
+        Box::pin(async move {
+            self.bank_statement_documents_page(statement_id, expected_version)
+        })
+    }
+
+    fn bank_statement_document_upload_available<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { Ok(self.documents.is_some()) })
+    }
+
+    fn bank_statement_document_href(&self, link_id: &str, preview: bool) -> Option<String> {
+        let link_id = link_id.trim();
+        if self.slug.is_empty() || !bank_doc_id(link_id) {
+            return None;
+        }
+        let variant = if preview { "preview" } else { "original" };
+        Some(
+            self.files_url(&format!("/attachment-links/{}/content?variant={variant}", escape(link_id))),
+        )
+    }
+
+    fn add_bank_statement_document<'a>(
+        &'a self,
+        file: &'a BankStatementDocumentFile,
+        statement_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, BankStatementDocumentPage> {
+        Box::pin(async move {
+            self.bank_statement_document_add_record(file, statement_id, expected_version, key)
+        })
+    }
+
+    fn bind_bank_statement_documents<'a>(
+        &'a self,
+        set_id: &'a str,
+        statement_id: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, BankStatementDocumentPage> {
+        Box::pin(async move {
+            self.bank_statement_document_bind_record(set_id, statement_id, expected_version, key)
+        })
+    }
+
+    fn withdraw_bank_statement_document<'a>(
+        &'a self,
+        link_id: &'a str,
+        statement_id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, BankStatementDocumentPage> {
+        Box::pin(async move {
+            self.bank_statement_document_withdraw_record(
+                link_id,
+                statement_id,
+                expected_version,
+                reason,
+                key,
+            )
+        })
+    }
+
     fn get_bank_match<'a>(&'a self, id: &'a str) -> Fut<'a, BankMatch> {
         Box::pin(async move { self.bank_match(id) })
     }
@@ -32085,6 +32822,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, CreatedPayment> {
         Box::pin(async move { self.create_payment_record(input, key) })
+    }
+
+    fn export_payment_file<'a>(
+        &'a self,
+        ids: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, ExportedPaymentFile> {
+        Box::pin(async move { self.payment_export(ids, key) })
     }
 
     fn create_expense<'a>(
@@ -41898,6 +42643,47 @@ mod detail_tests {
     }
 
     #[test]
+    fn bank_statement_document_page_rejects_unknown_states() {
+        fn page(
+            state: &str,
+            link_state: &str,
+            source_state: &str,
+        ) -> Result<BankStatementDocumentPage, FinanceError> {
+            let data = serde_json::json!([{
+                "id": "set-1",
+                "state": state,
+                "targetType": BANK_STATEMENT_DOCUMENT_TARGET_TYPE,
+                "targetId": "stmt-1",
+                "componentKind": "record",
+                "purposeKey": BANK_STATEMENT_DOCUMENT_PURPOSE,
+                "expectedTargetVersion": 3,
+                "requiredCount": 0,
+                "links": [{
+                    "id": "link-1",
+                    "filename": "statement.pdf",
+                    "mediaType": "application/pdf",
+                    "bytes": 8,
+                    "sourceState": source_state,
+                    "linkState": link_state,
+                    "previewAvailable": true,
+                    "caption": null,
+                    "boundAt": null
+                }]
+            }]);
+            bank_statement_document_page_of(
+                &data,
+                BANK_STATEMENT_DOCUMENT_TARGET_TYPE,
+                "stmt-1",
+                BANK_STATEMENT_DOCUMENT_PURPOSE,
+            )
+        }
+        assert!(page("draft", "draft", "available").is_ok());
+        assert!(page("draft", "revoked", "available").is_err());
+        assert!(page("draft", "draft", "destroyed_pending").is_err());
+        assert!(page("archived", "draft", "available").is_err());
+    }
+
+    #[test]
     fn bank_statement_import_key_uses_nonce_shape() {
         assert!(bank_statement_import_key("0123456789abcdef0123456789abcdef").is_some());
         assert!(bank_statement_import_key("short").is_none());
@@ -45295,6 +46081,146 @@ mod detail_tests {
         let error = run(port.export_refund_instructions(&items, "bad")).expect_err("rejected");
         assert!(matches!(error, FinanceError::Invalid(_)));
         assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    const PAYMENT_EXPORT_CSV: &str = "payment_id,payment_number,payment_date,currency,amount,bank_account\n\"pay-1\",\"PAY-1\",\"2026-09-20\",\"THB\",\"346.72\",\"acct-1\"";
+    const PAYMENT_EXPORT_SHA256: &str =
+        "8b97f6e7bdf975022acce73a90baf9d51bb04b8e95399cac70874a537253ad52";
+
+    fn payment_export_reply(
+        content: &str,
+        sha256: &str,
+        rows: i64,
+        settlement_required: bool,
+    ) -> String {
+        serde_json::json!({
+            "data": {
+                "format": "csv",
+                "rows": rows,
+                "sha256": sha256,
+                "content": content,
+                "settlementRequired": settlement_required,
+            },
+            "context": {},
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn payment_export_body_and_validation_mirror_server() {
+        let ids = [" pay-1 ".to_owned(), "pay-2".to_owned()];
+        let sent: Value =
+            serde_json::from_str(&payment_export_body(&ids).expect("body")).expect("json");
+        assert_eq!(sent["paymentIds"], serde_json::json!(["pay-1", "pay-2"]));
+        assert!(validate_payment_export(&[]).is_err());
+        assert!(validate_payment_export(&[" ".to_owned()]).is_err());
+        assert!(validate_payment_export(&["pay-1".to_owned(), " pay-1 ".to_owned()]).is_err());
+        let key = payment_export_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key));
+        assert_ne!(key, payment_create_key("0123456789abcdef0123456789abcdef").expect("key"));
+        assert_ne!(key, refund_export_key("0123456789abcdef0123456789abcdef").expect("key"));
+        assert_eq!(payment_export_key("short"), None);
+    }
+
+    #[test]
+    fn payment_export_posts_body_and_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: payment_export_reply(PAYMENT_EXPORT_CSV, PAYMENT_EXPORT_SHA256, 1, true),
+                seen: seen.clone(),
+            },
+        );
+        let key = payment_export_key("0123456789abcdef0123456789abcdef").expect("key");
+        let ids = [" pay-1 ".to_owned()];
+        let exported = run(port.export_payment_file(&ids, &key)).expect("exported");
+        assert_eq!(exported.format, "csv");
+        assert_eq!(exported.rows, 1);
+        assert_eq!(exported.sha256, PAYMENT_EXPORT_SHA256);
+        assert_eq!(exported.content, PAYMENT_EXPORT_CSV);
+        assert!(exported.settlement_required);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/payments/export"));
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["paymentIds"], serde_json::json!(["pay-1"]));
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn payment_export_rejects_bad_input_before_posting() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: String::new(),
+                seen: seen.clone(),
+            },
+        );
+        let key = payment_export_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error = run(port.export_payment_file(&[], &key)).expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        let ids = ["pay-1".to_owned()];
+        let error = run(port.export_payment_file(&ids, "bad")).expect_err("rejected");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+        let error = run(SummaryOnly.export_payment_file(&ids, &key)).expect_err("default");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn payment_export_rejects_malformed_receipts() {
+        let key = payment_export_key("0123456789abcdef0123456789abcdef").expect("key");
+        let ids = ["pay-1".to_owned()];
+        let foreign = "payment_id,payment_number,payment_date,currency,amount,bank_account\n\"pay-2\",\"PAY-2\",\"2026-09-20\",\"THB\",\"346.72\",\"acct-1\"";
+        let wrong_header = "id,number,date,currency,amount,bank_account\n\"pay-1\",\"PAY-1\",\"2026-09-20\",\"THB\",\"346.72\",\"acct-1\"";
+        let cases: Vec<String> = vec![
+            payment_export_reply(PAYMENT_EXPORT_CSV, &"0".repeat(64), 1, true),
+            payment_export_reply(
+                PAYMENT_EXPORT_CSV,
+                "16e47c36f6ca92eb7382ea6a17ce4a1a4a037a63da5bc6451b1dceaf9ec85a85",
+                1,
+                true,
+            ),
+            payment_export_reply(PAYMENT_EXPORT_CSV, PAYMENT_EXPORT_SHA256, 2, true),
+            payment_export_reply(PAYMENT_EXPORT_CSV, PAYMENT_EXPORT_SHA256, 1, false),
+            payment_export_reply(
+                foreign,
+                "574817ffddd4d7ae7e91003faee5cd3c7b6096ade1d72100e85eead28288cdc2",
+                1,
+                true,
+            ),
+            payment_export_reply(
+                wrong_header,
+                "c2de0588c4c584dba4a0cafa4e8293a0331e5e52378c9134bc65f3c477fc5304",
+                1,
+                true,
+            ),
+        ];
+        for body in cases {
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status: 200,
+                    body,
+                    seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                },
+            );
+            let error = run(port.export_payment_file(&ids, &key)).expect_err("malformed");
+            assert_eq!(
+                error,
+                FinanceError::Unavailable("malformed payment export".into())
+            );
+        }
     }
 
     #[test]

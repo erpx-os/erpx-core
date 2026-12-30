@@ -310,6 +310,12 @@ fn holdings_report_query(entry: Entry, raw: &str) -> Entry {
                 Err(()) => Entry::Unavailable,
             }
         }
+        Entry::Link(Link::Sales) => {
+            match crate::select::record_section_from_raw(raw, &["overview"]) {
+                Ok(_) => Entry::Link(Link::Sales),
+                Err(()) => Entry::Unavailable,
+            }
+        }
         Entry::Link(Link::Approvals) => {
             match crate::select::record_section_from_raw(raw, &["overview"]) {
                 Ok(_) => Entry::Link(Link::Approvals),
@@ -827,6 +833,22 @@ fn entry_for_report(path: &str, slug: &str) -> Entry {
             return Entry::Unavailable;
         }
         return Entry::Link(Link::Reports);
+    }
+    if base == 3
+        && parts.get(1) == Some(&"holdings")
+        && parts.len() > base + 1
+        && (parts[base] == "pos" || seg_alias(parts[base], "pos"))
+        && (parts[base + 1] == "sales" || seg_alias(parts[base + 1], "sales"))
+    {
+        if parts.len() != base + 2
+            || parts[base] != "pos"
+            || parts[base + 1] != "sales"
+            || slug.is_empty()
+            || parts[2] != slug
+        {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(Link::Sales);
     }
     if base == 3
         && parts.get(1) == Some(&"holdings")
@@ -3290,14 +3312,14 @@ pub fn PosStandalone() -> Element {
             }
         },
         Screen::Shifts => rsx! {
-            div { key: "{slug}-pos-shifts",
+            div { key: "{slug}-pos-shifts-{context_stamp}",
                 ShiftsView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::ShiftRecord => rsx! {
             { lookup("Shift record", "Open shift record", shift_text, shift_id) }
             if let Some(id) = &open_shift {
-                div { key: "{slug}-pos-shift-record-{id}",
+                div { key: "{slug}-pos-shift-record-{context_stamp}-{id}",
                     if let Some(section) = front_matches(&open_front, "pos_shift", id) {
                         FrontDeskRecordView { port: view.clone(), slug: slug.clone(), kind: "pos_shift".to_owned(), id: id.clone(), section }
                     } else {
@@ -4202,6 +4224,58 @@ mod tests {
         assert!(production.contains("screens::money(row.fee_minor, &row.currency)"));
         assert!(!production.contains("Amount {row.amount_minor}"));
         assert!(!production.contains("Fees {row.fee_minor}"));
+    }
+
+    #[test]
+    fn pos_sales_holdings_link_opens_sales_screen_and_fails_closed() {
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/pos/sales".to_owned())),
+            Entry::Link(Link::Sales)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/pos/sales?record%53ection=over%76iew".to_owned())
+            ),
+            Entry::Link(Link::Sales)
+        );
+        for route in [
+            "/holdings/other/pos/sales",
+            "/holdings//pos/sales",
+            "/holdings/ac%6de/pos/sales",
+            "/holdings/acme/%70os/sales",
+            "/holdings/acme/pos/%73ales",
+            "/holdings/acme/pos/Sales",
+            "/holdings/acme/pos/sales/",
+            "/holdings/acme/pos/sales/overview",
+            "/holdings/acme/pos/sales?recordSection=history",
+            "/holdings/acme/pos/sales?recordSection=Overview",
+            "/holdings/acme/pos/sales?recordSection=",
+            "/holdings/acme/pos/sales?recordSection=%zz",
+            "/holdings/acme/pos/sales?recordSection=overview&section=overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/holdings//pos/sales".to_owned())),
+            Entry::Unavailable
+        );
+        let nav = entry_for("acme", Some("/pos/acme".to_owned()));
+        let sales = entry_for("acme", Some("/holdings/acme/pos/sales".to_owned()));
+        assert_eq!(
+            follow(&nav, &sales),
+            Some((Screen::Sales, Some(Link::Sales)))
+        );
+        assert_eq!(follow(&sales, &sales), None);
+        let source = include_str!("pos.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("tests")];
+        assert!(production.contains("Entry::Link(Link::Sales) => Screen::Sales"));
+        assert!(production.contains("SalesView { port: view.clone(), slug: slug.clone() }"));
+        assert!(production.contains("fn SalesView(port: Port, slug: String) -> Element"));
     }
 
     #[test]
@@ -6498,6 +6572,37 @@ mod tests {
         assert!(production.contains(
             "key: \"{Screen::RoleChoice.key()}-{context_stamp}-{role.company}-{role.next}-{role.changed}\""
         ));
+    }
+
+    #[test]
+    fn register_session_mounts_reset_on_company_context_switch() {
+        let acme = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let other = erpx_client::Context::new(
+            "co-other",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        assert_ne!(
+            role_stamp(&acme, Some("u-1")),
+            role_stamp(&other, Some("u-1"))
+        );
+        let source = include_str!("pos.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("tests")];
+        assert!(production.contains("key: \"{slug}-pos-shifts-{context_stamp}\""));
+        assert!(production
+            .contains("key: \"{slug}-pos-shift-record-{context_stamp}-{id}\""));
     }
 
     #[test]

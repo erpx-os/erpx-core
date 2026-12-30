@@ -18,7 +18,7 @@ use crate::workspace_form::{
     SubmitOutcome, WorkspaceForm,
 };
 use crate::workspace_grid::{
-    compact_layout, keyboard_order, Layout, Widget as GridWidget, MAX_WIDGETS,
+    columns_for_width, compact_layout, keyboard_order, Layout, Widget as GridWidget, MAX_WIDGETS,
 };
 use crate::workspace_kanban::{
     KanbanBoardView, KanbanError, KanbanPort, KanbanPortHandle, KanbanReceipt, KanbanState,
@@ -2571,6 +2571,107 @@ pub fn WorkspaceRenderer(
                             on_move: on_move.clone(),
                             on_action: on_action.clone(),
                             on_widget_event: on_widget_event.clone(),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn preview_node(node: &WorkspaceNodeView) -> Element {
+    if approved_id(node.id()).is_err() || !node_content_ok(node) {
+        return unavailable("invalid workspace node");
+    }
+    if let WorkspaceNodeView::Link { label, .. } = node {
+        return rsx! {
+            div { class: "workspace-node workspace-node-link",
+                span { class: "fx-muted", "{label}" }
+            }
+        };
+    }
+    rsx! {
+        WorkspaceNode {
+            node: node.clone(),
+            on_action: Option::<EventHandler<String>>::None,
+        }
+    }
+}
+
+fn preview_page(page: &WorkspacePageView, cols: u32, max_rows: u32) -> Element {
+    if validate_page(page).is_err() {
+        return unavailable("Invalid workspace page");
+    }
+    let mut grid_widgets = page_widgets(page, cols);
+    for widget in &mut grid_widgets {
+        widget.interactive = false;
+    }
+    match compact_layout(&grid_widgets, cols, max_rows) {
+        Err(_) => unavailable("Invalid workspace page"),
+        Ok(layout) => {
+            let title = page.title.clone();
+            let tiles = dom_tiles(&layout);
+            rsx! {
+                section { class: "workspace-page", aria_label: "{title}",
+                    h2 { class: "workspace-page-title", "{title}" }
+                    if page.nodes.is_empty() {
+                        p { class: "fx-muted", "Nothing to show" }
+                    }
+                    if !page.nodes.is_empty() {
+                        div {
+                            class: "workspace-grid",
+                            style: format!(
+                                "display:grid;grid-template-columns:repeat({cols},minmax(0,1fr));gap:0.75rem;"
+                            ),
+                            for (id, style) in &tiles {
+                                {
+                                    match find_node(page, id) {
+                                        Some(node) => rsx! {
+                                            div { key: "{id}", class: "workspace-grid-tile workspace-node-tile", style: "{style}",
+                                                { preview_node(node) }
+                                            }
+                                        },
+                                        None => rsx! {
+                                            div {}
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn WorkspaceDraftPreview(
+    document: WorkspaceDocumentView,
+    width: u32,
+    max_rows: u32,
+) -> Element {
+    if validate_document(&document).is_err() {
+        return unavailable("Invalid workspace document");
+    }
+    let cols = columns_for_width(width);
+    let title = document.title.clone();
+    let doc_id = document.id.clone();
+    rsx! {
+        div { class: "workspace-renderer workspace-draft-preview",
+            h1 { class: "workspace-renderer-title", "{title}" }
+            if document.pages.is_empty() {
+                div { class: "fx-empty",
+                    p { class: "fx-empty-title", "Nothing to show" }
+                }
+            }
+            for page in &document.pages {
+                {
+                    let key = format!("preview:{}:{}", doc_id, page_stamp(page));
+                    let page = preview_page(page, cols, max_rows);
+                    rsx! {
+                        div { key: "{key}",
+                            { page }
                         }
                     }
                 }
@@ -6129,5 +6230,56 @@ mod tests {
                 .map(|(_, value)| value.clone()),
             Some(FieldValueView::Text("first".to_owned()))
         );
+    }
+
+    #[derive(Clone)]
+    struct PreviewProps {
+        document: WorkspaceDocumentView,
+    }
+
+    fn preview_root(props: PreviewProps) -> Element {
+        rsx! {
+            WorkspaceDraftPreview {
+                document: props.document,
+                width: 360,
+                max_rows: 12,
+            }
+        }
+    }
+
+    #[test]
+    fn draft_preview_renders_synthetic_nodes_without_link_targets() {
+        let document = WorkspaceDocumentView {
+            id: "draft-main".to_owned(),
+            title: "Draft".to_owned(),
+            version: 1,
+            pages: vec![page(vec![
+                section("s1"),
+                text("t1"),
+                link("l1"),
+                form_node("frm", vec!["note".to_owned()]),
+                field_value("note", Some(FieldValueView::Text("first".to_owned()))),
+            ])],
+        };
+        let render = |document: WorkspaceDocumentView| {
+            let mut dom = dioxus::dioxus_vdom::VirtualDom::new_with_props(
+                preview_root,
+                PreviewProps { document },
+            );
+            format!("{:?}", dom.rebuild_to_vec())
+        };
+        let rendered = render(document.clone());
+        assert!(rendered.contains("Draft"), "{rendered}");
+        assert!(rendered.contains("Details"), "{rendered}");
+        assert!(rendered.contains("Shift note"), "{rendered}");
+        assert!(rendered.contains("first"), "{rendered}");
+        assert!(rendered.contains("Open record"), "{rendered}");
+        assert!(rendered.contains("repeat(4,minmax(0,1fr))"), "{rendered}");
+        assert!(!rendered.contains("/menus/shift"), "{rendered}");
+        let mut invalid = document;
+        invalid.version = 0;
+        let rejected = render(invalid);
+        assert!(rejected.contains("Invalid workspace document"), "{rejected}");
+        assert!(!rejected.contains("Shift note"), "{rejected}");
     }
 }

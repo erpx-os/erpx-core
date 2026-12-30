@@ -1,10 +1,15 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_contracts::workspace::{
     MAX_FORM_FIELDS, MAX_ID_CHARS, MAX_LABEL_CHARS, MAX_NODES, MAX_PAGES, MAX_ROUTE_CHARS,
     MAX_TEXT_CHARS, MAX_TITLE_CHARS, MAX_VALUES,
+};
+use erpx_contracts::workspace::query::{
+    MAX_FIELD_LEN, MAX_FIELDS, MAX_FILTERS, MAX_GROUPS, MAX_IN, MAX_LIMIT, MAX_OFFSET,
+    MAX_SORTS, MAX_TARGET_LEN, MAX_TEXT_LEN, MIN_CELL,
 };
 
 use crate::workspace_kanban::{KanbanBoardView, KanbanPortHandle, KanbanState};
@@ -51,6 +56,751 @@ impl fmt::Display for SupplementaryHostError {
 }
 
 impl std::error::Error for SupplementaryHostError {}
+
+pub const QUERY_READ_PERMISSION: &str = "workspace.query.read";
+
+const QUERY_MAX_FIELDS: usize = MAX_FIELDS;
+const QUERY_MAX_FILTERS: usize = MAX_FILTERS;
+const QUERY_MAX_SORTS: usize = MAX_SORTS;
+const QUERY_MAX_IN: usize = MAX_IN;
+const QUERY_MAX_LIMIT: u32 = MAX_LIMIT;
+const QUERY_MAX_OFFSET: u32 = MAX_OFFSET;
+const QUERY_MAX_GROUPS: usize = MAX_GROUPS;
+const QUERY_MIN_CELL: u64 = MIN_CELL;
+const QUERY_MAX_TARGET_CHARS: usize = MAX_TARGET_LEN;
+const QUERY_MAX_FIELD_CHARS: usize = MAX_FIELD_LEN;
+const QUERY_MAX_TEXT_CHARS: usize = MAX_TEXT_LEN;
+const QUERY_MAX_RESPONSE_BYTES: usize = 1_048_576;
+const QUERY_UNAVAILABLE: &str = "Workspace query is unavailable for this workspace.";
+
+fn query_charset_ok(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn query_text_ok(value: &str) -> bool {
+    value.chars().count() <= QUERY_MAX_TEXT_CHARS && !value.contains('\0')
+}
+
+fn query_json_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(ch))),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QueryVal {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+}
+
+impl QueryVal {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Null | Self::Bool(_) | Self::Int(_) => true,
+            Self::Text(text) => query_text_ok(text),
+        }
+    }
+
+    fn cell_bound(&self) -> bool {
+        match self {
+            Self::Int(_) => true,
+            Self::Text(_) => self.valid(),
+            Self::Null | Self::Bool(_) => false,
+        }
+    }
+
+    fn ordered(&self) -> bool {
+        matches!(self, Self::Int(_) | Self::Text(_))
+    }
+
+    fn same_kind(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Null, Self::Null)
+                | (Self::Bool(_), Self::Bool(_))
+                | (Self::Int(_), Self::Int(_))
+                | (Self::Text(_), Self::Text(_))
+        )
+    }
+
+    fn display(&self) -> String {
+        match self {
+            Self::Null => String::new(),
+            Self::Bool(true) => "Yes".to_owned(),
+            Self::Bool(false) => "No".to_owned(),
+            Self::Int(value) => value.to_string(),
+            Self::Text(value) => value.clone(),
+        }
+    }
+
+    fn field_value(&self) -> Option<FieldValueView> {
+        match self {
+            Self::Null => None,
+            Self::Bool(value) => Some(FieldValueView::Boolean(*value)),
+            Self::Int(value) => Some(FieldValueView::Number(*value)),
+            Self::Text(value) => Some(FieldValueView::Text(value.clone())),
+        }
+    }
+}
+
+fn query_val_json(value: &QueryVal) -> String {
+    match value {
+        QueryVal::Null => "null".to_owned(),
+        QueryVal::Bool(flag) => {
+            if *flag {
+                "true".to_owned()
+            } else {
+                "false".to_owned()
+            }
+        }
+        QueryVal::Int(number) => number.to_string(),
+        QueryVal::Text(text) => query_json_text(text),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryOp {
+    Eq,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    In,
+}
+
+impl QueryOp {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Eq => "eq",
+            Self::Gt => "gt",
+            Self::Ge => "ge",
+            Self::Lt => "lt",
+            Self::Le => "le",
+            Self::In => "in",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryTarget {
+    pub app: String,
+    pub module: String,
+    pub record_type: String,
+}
+
+impl QueryTarget {
+    fn valid(&self) -> bool {
+        query_charset_ok(&self.app, QUERY_MAX_TARGET_CHARS)
+            && query_charset_ok(&self.module, QUERY_MAX_TARGET_CHARS)
+            && query_charset_ok(&self.record_type, QUERY_MAX_TARGET_CHARS)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryFilter {
+    pub field: String,
+    pub op: QueryOp,
+    pub values: Vec<QueryVal>,
+}
+
+impl QueryFilter {
+    fn valid(&self) -> bool {
+        if !query_charset_ok(&self.field, QUERY_MAX_FIELD_CHARS)
+            || self.values.iter().any(|value| !value.valid())
+        {
+            return false;
+        }
+        match self.op {
+            QueryOp::Eq => self.values.len() == 1,
+            QueryOp::Gt | QueryOp::Ge | QueryOp::Lt | QueryOp::Le => {
+                self.values.len() == 1 && self.values.iter().all(QueryVal::ordered)
+            }
+            QueryOp::In => {
+                !self.values.is_empty()
+                    && self.values.len() <= QUERY_MAX_IN
+                    && self.values.iter().all(|value| *value != QueryVal::Null)
+                    && self
+                        .values
+                        .windows(2)
+                        .all(|pair| pair[0].same_kind(&pair[1]))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuerySort {
+    pub field: String,
+    pub descending: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryAggKind {
+    Count,
+    Sum,
+    Min,
+    Max,
+}
+
+impl QueryAggKind {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Sum => "sum",
+            Self::Min => "min",
+            Self::Max => "max",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryAgg {
+    pub kind: QueryAggKind,
+    pub field: Option<String>,
+    pub group_by: Option<String>,
+}
+
+impl QueryAgg {
+    fn valid(&self) -> bool {
+        let measure_ok = match self.kind {
+            QueryAggKind::Count => self.field.is_none(),
+            QueryAggKind::Sum | QueryAggKind::Min | QueryAggKind::Max => self
+                .field
+                .as_deref()
+                .is_some_and(|field| query_charset_ok(field, QUERY_MAX_FIELD_CHARS)),
+        };
+        let same = self.field.is_some() && self.field == self.group_by;
+        measure_ok
+            && self
+                .group_by
+                .as_deref()
+                .is_none_or(|group| query_charset_ok(group, QUERY_MAX_FIELD_CHARS))
+            && !same
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceQueryRequest {
+    target: QueryTarget,
+    fields: Vec<String>,
+    filters: Vec<QueryFilter>,
+    sorts: Vec<QuerySort>,
+    limit: u32,
+    offset: u32,
+    agg: Option<QueryAgg>,
+}
+
+impl WorkspaceQueryRequest {
+    pub fn new(
+        target: QueryTarget,
+        fields: Vec<String>,
+        filters: Vec<QueryFilter>,
+        sorts: Vec<QuerySort>,
+        limit: u32,
+        offset: u32,
+        agg: Option<QueryAgg>,
+    ) -> Option<Self> {
+        let req = Self {
+            target,
+            fields,
+            filters,
+            sorts,
+            limit,
+            offset,
+            agg,
+        };
+        req.valid().then_some(req)
+    }
+
+    fn valid(&self) -> bool {
+        if !self.target.valid()
+            || self.fields.len() > QUERY_MAX_FIELDS
+            || self.fields.iter().any(|field| !query_charset_ok(field, QUERY_MAX_FIELD_CHARS))
+        {
+            return false;
+        }
+        let projected: BTreeSet<&str> = self.fields.iter().map(String::as_str).collect();
+        if projected.len() != self.fields.len() {
+            return false;
+        }
+        if self.filters.len() > QUERY_MAX_FILTERS
+            || self.filters.iter().any(|filter| !filter.valid())
+        {
+            return false;
+        }
+        let mut seen_filters: Vec<&QueryFilter> = Vec::new();
+        for filter in &self.filters {
+            if seen_filters.contains(&filter) {
+                return false;
+            }
+            seen_filters.push(filter);
+        }
+        if self.sorts.len() > QUERY_MAX_SORTS
+            || self
+                .sorts
+                .iter()
+                .any(|sort| !query_charset_ok(&sort.field, QUERY_MAX_FIELD_CHARS))
+        {
+            return false;
+        }
+        let sorted: BTreeSet<&str> = self.sorts.iter().map(|sort| sort.field.as_str()).collect();
+        if sorted.len() != self.sorts.len()
+            || !sorted.iter().all(|field| projected.contains(field))
+        {
+            return false;
+        }
+        if self.limit == 0
+            || self.limit > QUERY_MAX_LIMIT
+            || self.offset > QUERY_MAX_OFFSET
+        {
+            return false;
+        }
+        match &self.agg {
+            Some(agg) => agg.valid() && self.fields.is_empty() && self.sorts.is_empty(),
+            None => !self.fields.is_empty(),
+        }
+    }
+
+    fn body(&self) -> Option<String> {
+        if !self.valid() {
+            return None;
+        }
+        let mut out = String::from("{\"target\":{\"app\":");
+        out.push_str(&query_json_text(&self.target.app));
+        out.push_str(",\"module\":");
+        out.push_str(&query_json_text(&self.target.module));
+        out.push_str(",\"recordType\":");
+        out.push_str(&query_json_text(&self.target.record_type));
+        out.push_str("},\"fields\":[");
+        for (index, field) in self.fields.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&query_json_text(field));
+        }
+        out.push_str("],\"filters\":[");
+        for (index, filter) in self.filters.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"field\":");
+            out.push_str(&query_json_text(&filter.field));
+            out.push_str(",\"op\":");
+            out.push_str(&query_json_text(filter.op.wire()));
+            out.push_str(",\"values\":[");
+            for (value_index, value) in filter.values.iter().enumerate() {
+                if value_index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&query_val_json(value));
+            }
+            out.push_str("]}");
+        }
+        out.push_str("],\"sorts\":[");
+        for (index, sort) in self.sorts.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"field\":");
+            out.push_str(&query_json_text(&sort.field));
+            out.push_str(",\"descending\":");
+            out.push_str(if sort.descending { "true" } else { "false" });
+            out.push('}');
+        }
+        out.push_str(&format!("],\"limit\":{},\"offset\":{}", self.limit, self.offset));
+        if let Some(agg) = &self.agg {
+            out.push_str(",\"agg\":{\"kind\":");
+            out.push_str(&query_json_text(agg.kind.wire()));
+            if let Some(field) = &agg.field {
+                out.push_str(",\"field\":");
+                out.push_str(&query_json_text(field));
+            }
+            if let Some(group_by) = &agg.group_by {
+                out.push_str(",\"groupBy\":");
+                out.push_str(&query_json_text(group_by));
+            }
+            out.push('}');
+        }
+        out.push('}');
+        Some(out)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryRow {
+    pub values: BTreeMap<String, QueryVal>,
+    pub masked: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryCell {
+    pub group: Option<QueryVal>,
+    pub count: u64,
+    pub value: Option<QueryVal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceQueryAnswer {
+    Rows(Vec<QueryRow>),
+    Cells {
+        cells: Vec<QueryCell>,
+        suppressed: bool,
+    },
+}
+
+fn parse_query_answer(
+    body: &str,
+    req: &WorkspaceQueryRequest,
+) -> Option<WorkspaceQueryAnswer> {
+    if body.len() > QUERY_MAX_RESPONSE_BYTES {
+        return None;
+    }
+    macro_rules! qval {
+        ($value:expr) => {{
+            let value = $value;
+            if value.is_null() {
+                Some(QueryVal::Null)
+            } else if let Some(flag) = value.as_bool() {
+                Some(QueryVal::Bool(flag))
+            } else if let Some(number) = value.as_i64() {
+                Some(QueryVal::Int(number))
+            } else if let Some(text) = value.as_str() {
+                query_text_ok(text).then(|| QueryVal::Text(text.to_owned()))
+            } else {
+                None
+            }
+        }};
+    }
+    let root = erpx_client::wire::json_value(body).ok()?;
+    let obj = root.as_object()?;
+    match obj.get("kind")?.as_str()? {
+        "rows" => {
+            if req.agg.is_some() || obj.len() != 2 || !obj.contains_key("rows") {
+                return None;
+            }
+            let rows = obj.get("rows")?.as_array()?;
+            if rows.len() > req.limit as usize {
+                return None;
+            }
+            let wanted: BTreeSet<&str> = req.fields.iter().map(String::as_str).collect();
+            let mut parsed = Vec::with_capacity(rows.len());
+            for row in rows {
+                let row_obj = row.as_object()?;
+                if row_obj.len() != 2
+                    || !row_obj.contains_key("values")
+                    || !row_obj.contains_key("masked")
+                {
+                    return None;
+                }
+                let values_obj = row_obj.get("values")?.as_object()?;
+                if values_obj.len() != wanted.len()
+                    || values_obj.keys().map(String::as_str).collect::<BTreeSet<_>>() != wanted
+                {
+                    return None;
+                }
+                let masked_raw = row_obj.get("masked")?.as_array()?;
+                let mut masked = BTreeSet::new();
+                for name in masked_raw {
+                    let name = name.as_str()?;
+                    if !wanted.contains(name) || !masked.insert(name.to_owned()) {
+                        return None;
+                    }
+                }
+                let mut values = BTreeMap::new();
+                for (name, raw) in values_obj {
+                    let value = qval!(raw)?;
+                    if masked.contains(name) && value != QueryVal::Null {
+                        return None;
+                    }
+                    values.insert(name.clone(), value);
+                }
+                parsed.push(QueryRow { values, masked });
+            }
+            Some(WorkspaceQueryAnswer::Rows(parsed))
+        }
+        "cells" => {
+            let agg = req.agg.as_ref()?;
+            if obj.len() != 3 || !obj.contains_key("cells") || !obj.contains_key("suppressed") {
+                return None;
+            }
+            let suppressed = obj.get("suppressed")?.as_bool()?;
+            let cells = obj.get("cells")?.as_array()?;
+            if cells.len() > (req.limit as usize).min(QUERY_MAX_GROUPS) {
+                return None;
+            }
+            let mut seen: BTreeSet<Option<QueryVal>> = BTreeSet::new();
+            let mut parsed = Vec::with_capacity(cells.len());
+            for cell in cells {
+                let cell_obj = cell.as_object()?;
+                if cell_obj.len() != 3
+                    || !cell_obj.contains_key("group")
+                    || !cell_obj.contains_key("count")
+                    || !cell_obj.contains_key("value")
+                {
+                    return None;
+                }
+                let count = cell_obj.get("count")?.as_u64()?;
+                let group = match cell_obj.get("group")? {
+                    raw if raw.is_null() => None,
+                    raw => Some(qval!(raw)?),
+                };
+                let value = match cell_obj.get("value")? {
+                    raw if raw.is_null() => None,
+                    raw => Some(qval!(raw)?),
+                };
+                let group_ok = match (&agg.group_by, &group) {
+                    (None, None) => true,
+                    (Some(_), Some(value)) => value.cell_bound(),
+                    _ => false,
+                };
+                let value_ok = match (&agg.field, &agg.kind) {
+                    (None, _) => value.is_none(),
+                    (Some(_), QueryAggKind::Sum) => matches!(value, Some(QueryVal::Int(_))),
+                    (Some(_), _) => value.as_ref().is_some_and(QueryVal::cell_bound),
+                };
+                if !group_ok
+                    || !value_ok
+                    || count < QUERY_MIN_CELL
+                    || !seen.insert(group.clone())
+                {
+                    return None;
+                }
+                parsed.push(QueryCell { group, count, value });
+            }
+            Some(WorkspaceQueryAnswer::Cells {
+                cells: parsed,
+                suppressed,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub trait WorkspaceQueryPort: Send + Sync {
+    fn query(
+        &self,
+        req: &WorkspaceQueryRequest,
+        current: &dyn Fn() -> bool,
+    ) -> Result<WorkspaceQueryAnswer, String>;
+}
+
+#[derive(Clone)]
+pub struct WorkspaceQueryPortHandle(pub Arc<dyn WorkspaceQueryPort>);
+
+impl PartialEq for WorkspaceQueryPortHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub struct HttpWorkspaceQueryPort<T: erpx_client::Transport> {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    transport: T,
+    context: Option<erpx_client::Context>,
+    actor: Option<String>,
+}
+
+impl<T: erpx_client::Transport> HttpWorkspaceQueryPort<T> {
+    pub fn new(
+        base: impl Into<String>,
+        slug: impl Into<String>,
+        headers: Vec<(String, String)>,
+        transport: T,
+    ) -> Self {
+        Self {
+            base: base.into().trim_end_matches('/').to_owned(),
+            slug: slug.into(),
+            headers,
+            transport,
+            context: None,
+            actor: None,
+        }
+    }
+
+    pub fn with_context(
+        mut self,
+        context: erpx_client::Context,
+        actor: impl Into<String>,
+    ) -> Self {
+        self.context = Some(context);
+        self.actor = Some(actor.into());
+        self
+    }
+}
+
+impl<T: erpx_client::Transport + Send + Sync> WorkspaceQueryPort
+    for HttpWorkspaceQueryPort<T>
+{
+    fn query(
+        &self,
+        req: &WorkspaceQueryRequest,
+        current: &dyn Fn() -> bool,
+    ) -> Result<WorkspaceQueryAnswer, String> {
+        let unavailable = || QUERY_UNAVAILABLE.to_owned();
+        if !erpx_client::slug(&self.slug) || !req.valid() {
+            return Err(unavailable());
+        }
+        let (Some(context), Some(actor)) = (&self.context, &self.actor) else {
+            return Err(unavailable());
+        };
+        if actor.is_empty()
+            || actor.trim() != actor.as_str()
+            || actor.len() > 256
+            || !actor.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+        {
+            return Err(unavailable());
+        }
+        if !current() {
+            return Err(unavailable());
+        }
+        let Some(body) = req.body() else {
+            return Err(unavailable());
+        };
+        let key = erpx_client::wire::command_key(
+            "workspace.query.read",
+            &[self.slug.as_str(), actor.as_str(), body.as_str()],
+        );
+        if !erpx_client::wire::valid_command_key(&key) {
+            return Err(unavailable());
+        }
+        let Some(headers) =
+            erpx_client::workspace_submission::send_headers(&self.headers, context, actor, &key)
+        else {
+            return Err(unavailable());
+        };
+        let url = format!(
+            "{}/api/v1/holdings/{}/workspace/query",
+            self.base,
+            erpx_client::wire::escape(&self.slug)
+        );
+        let reply = self
+            .transport
+            .post(&url, &headers, &body)
+            .map_err(|_| unavailable())?;
+        if !current() || reply.body.len() > QUERY_MAX_RESPONSE_BYTES {
+            return Err(unavailable());
+        }
+        if !(200..300).contains(&reply.status) {
+            return Err(unavailable());
+        }
+        parse_query_answer(&reply.body, req).ok_or_else(unavailable)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct QueryBinding {
+    port: WorkspaceQueryPortHandle,
+    request: WorkspaceQueryRequest,
+}
+
+fn query_eligible(
+    host: &SupplementaryPageHost,
+    ctx: &WorkspaceRenderContext,
+    now_ms: i64,
+) -> bool {
+    host.bound
+        && host.query_bound()
+        && ctx == &host.ctx
+        && host.ctx.is_live(now_ms)
+        && ctx.has_permission(QUERY_READ_PERMISSION)
+        && host
+            .query
+            .as_ref()
+            .is_some_and(|binding| binding.request.valid())
+}
+
+fn query_answer_page(
+    answer: &WorkspaceQueryAnswer,
+    req: &WorkspaceQueryRequest,
+    route: &str,
+) -> WorkspacePageView {
+    let mut nodes: Vec<WorkspaceNodeView> = Vec::new();
+    match answer {
+        WorkspaceQueryAnswer::Rows(rows) => {
+            if rows.is_empty() {
+                nodes.push(WorkspaceNodeView::Text {
+                    id: "query-empty".to_owned(),
+                    label: None,
+                    text: "No matching records.".to_owned(),
+                });
+            }
+            for (row_index, row) in rows.iter().enumerate() {
+                for (field_index, field) in req.fields.iter().enumerate() {
+                    let value = row.values.get(field).and_then(|value| {
+                        if row.masked.contains(field) {
+                            None
+                        } else {
+                            value.field_value()
+                        }
+                    });
+                    nodes.push(WorkspaceNodeView::FieldValue {
+                        id: format!("query-{row_index}-{field_index}"),
+                        label: Some(field.clone()),
+                        value,
+                        show_empty: false,
+                    });
+                }
+            }
+        }
+        WorkspaceQueryAnswer::Cells { cells, suppressed } => {
+            if *suppressed {
+                nodes.push(WorkspaceNodeView::Text {
+                    id: "query-suppressed".to_owned(),
+                    label: None,
+                    text: "Some results are suppressed.".to_owned(),
+                });
+            }
+            if cells.is_empty() {
+                nodes.push(WorkspaceNodeView::Text {
+                    id: "query-empty".to_owned(),
+                    label: None,
+                    text: "No matching records.".to_owned(),
+                });
+            }
+            for (index, cell) in cells.iter().enumerate() {
+                let group = cell
+                    .group
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), QueryVal::display);
+                let value = cell
+                    .value
+                    .as_ref()
+                    .map_or_else(String::new, QueryVal::display);
+                nodes.push(WorkspaceNodeView::Text {
+                    id: format!("query-{index}"),
+                    label: None,
+                    text: format!("{group} · {} · {value}", cell.count),
+                });
+            }
+        }
+    }
+    WorkspacePageView {
+        id: "query-results".to_owned(),
+        title: "Workspace query".to_owned(),
+        route: route.to_owned(),
+        nodes,
+    }
+}
 
 fn supplementary_route(route: &str) -> bool {
     route.len() > 4
@@ -579,6 +1329,7 @@ pub struct SupplementaryPageHost {
     page: WorkspacePageView,
     ctx: WorkspaceRenderContext,
     widgets: Option<ApprovedWidgetHost>,
+    query: Option<QueryBinding>,
 }
 
 impl PartialEq for SupplementaryPageHost {
@@ -593,6 +1344,13 @@ impl PartialEq for SupplementaryPageHost {
             && match (&self.widgets, &other.widgets) {
                 (None, None) => true,
                 (Some(left), Some(right)) => widget_host_eq(left, right),
+                _ => false,
+            }
+            && match (&self.query, &other.query) {
+                (None, None) => true,
+                (Some(left), Some(right)) => {
+                    left.port == right.port && left.request == right.request
+                }
                 _ => false,
             }
     }
@@ -610,6 +1368,7 @@ impl fmt::Debug for SupplementaryPageHost {
             .field("page", &self.page)
             .field("ctx", &self.ctx)
             .field("widgets", &widgets)
+            .field("query", &self.query.is_some())
             .finish()
     }
 }
@@ -659,6 +1418,7 @@ impl SupplementaryPageHost {
             page,
             ctx,
             widgets,
+            query: None,
         })
     }
 
@@ -758,6 +1518,7 @@ impl SupplementaryPageHost {
         };
         self.ctx = WorkspaceRenderContext::new(String::new());
         self.widgets = None;
+        self.query = None;
     }
 
     pub fn accepts(&self, ctx: &WorkspaceRenderContext, now_ms: i64) -> bool {
@@ -802,6 +1563,56 @@ impl SupplementaryPageHost {
 
     pub fn widgets(&self) -> Option<&ApprovedWidgetHost> {
         self.widgets.as_ref()
+    }
+
+    pub fn query_bound(&self) -> bool {
+        self.query.is_some()
+    }
+
+    pub fn with_query_port(
+        mut self,
+        port: WorkspaceQueryPortHandle,
+        request: WorkspaceQueryRequest,
+    ) -> Self {
+        self.query = Some(QueryBinding { port, request });
+        self
+    }
+
+    pub fn http_query_port<T: erpx_client::Transport + Send + Sync + 'static>(
+        transport: T,
+        base: impl Into<String>,
+        slug: impl Into<String>,
+        headers: Vec<(String, String)>,
+        context: erpx_client::Context,
+        actor: impl Into<String>,
+    ) -> WorkspaceQueryPortHandle {
+        WorkspaceQueryPortHandle(Arc::new(
+            HttpWorkspaceQueryPort::new(base, slug, headers, transport)
+                .with_context(context, actor),
+        ))
+    }
+
+    pub fn query_projection(
+        app: impl Into<String>,
+        module: impl Into<String>,
+        record_type: impl Into<String>,
+        fields: Vec<String>,
+        limit: u32,
+        offset: u32,
+    ) -> Option<WorkspaceQueryRequest> {
+        WorkspaceQueryRequest::new(
+            QueryTarget {
+                app: app.into(),
+                module: module.into(),
+                record_type: record_type.into(),
+            },
+            fields,
+            Vec::new(),
+            Vec::new(),
+            limit,
+            offset,
+            None,
+        )
     }
 }
 
@@ -903,6 +1714,8 @@ pub fn SupplementaryPageHostView(
     let mut rendered = use_signal(|| None::<SupplementaryPageHost>);
     let mut mounted_key = use_signal(|| None::<String>);
     let mut epoch = use_signal(|| 0u64);
+    let mut query_result =
+        use_signal(|| None::<(String, Result<WorkspaceQueryAnswer, String>)>);
     let prior = rendered.peek().clone();
     let host = if stale_version(&host, &ctx, &prior) {
         prior.or(host)
@@ -920,6 +1733,12 @@ pub fn SupplementaryPageHostView(
     let token = raw.as_ref().map(|pair| binding_token(pair, *epoch.peek()));
     if *live.peek() != token {
         *live.write() = token.clone();
+    }
+    let query_token = token.as_ref().map(|(_, stamp)| stamp.clone());
+    if query_result.peek().as_ref().is_some_and(|(stamp, _)| {
+        query_token.as_ref().is_none_or(|current| current != stamp)
+    }) {
+        *query_result.write() = None;
     }
     if raw.is_some() && *rendered.peek() != host {
         *rendered.write() = host.clone();
@@ -958,7 +1777,61 @@ pub fn SupplementaryPageHostView(
     let page = host.page.clone();
     let widgets = host.widgets.clone();
     let captured = host.ctx.clone();
+    let query_binding = host.query.clone();
+    let query_ready = erpx_client::now_ms().is_some_and(|now| {
+        query_binding.is_some() && query_eligible(&host, &captured, now)
+    });
+    let query_stored = query_result.read().clone();
+    let query_page = match (&query_stored, &query_token, &query_binding) {
+        (Some((stamp, Ok(answer))), Some(current), Some(binding)) if stamp == current => {
+            Some(query_answer_page(answer, &binding.request, &host.page.route))
+        }
+        _ => None,
+    };
+    let query_error = match (&query_stored, &query_token) {
+        (Some((stamp, Err(message))), Some(current)) if stamp == current => {
+            Some(message.clone())
+        }
+        _ => None,
+    };
+    let captured_query = captured.clone();
+    let query_click_binding = query_binding.clone();
+    let query_click_token = token.clone();
+    let query_click_live = live.clone();
+    let mut query_click_result = query_result;
+    let query_key = format!("{key}:query-results");
     rsx! {
+        if query_ready {
+            div {
+                button {
+                    class: "fx-btn",
+                    r#type: "button",
+                    onclick: move |_| {
+                        let Some(binding) = query_click_binding.clone() else {
+                            return;
+                        };
+                        let Some(cap) = query_click_token.clone() else {
+                            return;
+                        };
+                        let current = || {
+                            let live_now = query_click_live.peek().clone();
+                            binding_open(&live_now, &cap, erpx_client::now_ms())
+                        };
+                        if !current() {
+                            return;
+                        }
+                        let outcome = binding.port.0.query(&binding.request, &current);
+                        if current() {
+                            *query_click_result.write() = Some((cap.1.clone(), outcome));
+                        }
+                    },
+                    "Query workspace"
+                }
+            }
+        }
+        if let Some(message) = query_error.as_ref() {
+            p { class: "fx-error", role: "alert", "{message}" }
+        }
         WorkspacePageRenderer {
             key: "{key}",
             page: page,
@@ -969,6 +1842,19 @@ pub fn SupplementaryPageHostView(
             on_move: move_ev,
             on_action: action_ev,
             on_widget_event: widget_ev,
+        }
+        if let Some(query_page) = query_page {
+            WorkspacePageRenderer {
+                key: "{query_key}",
+                page: query_page,
+                cols: cols,
+                max_rows: max_rows,
+                ctx: Some(captured_query),
+                widgets: None,
+                on_move: None,
+                on_action: None,
+                on_widget_event: None,
+            }
         }
     }
 }
@@ -3628,5 +4514,266 @@ mod tests {
         let text = live.text();
         assert!(text.contains("Shift note"), "{text}");
         assert!(text.contains("Saved."), "{text}");
+    }
+
+    fn query_projection_req() -> WorkspaceQueryRequest {
+        SupplementaryPageHost::query_projection(
+            "finance",
+            "invoices",
+            "invoice",
+            vec!["total".to_owned(), "secret".to_owned()],
+            10,
+            0,
+        )
+        .expect("valid query projection")
+    }
+
+    fn query_target() -> QueryTarget {
+        QueryTarget {
+            app: "finance".to_owned(),
+            module: "invoices".to_owned(),
+            record_type: "invoice".to_owned(),
+        }
+    }
+
+    struct StubQueryTransport;
+
+    impl erpx_client::Transport for StubQueryTransport {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            assert!(url.ends_with("/api/v1/holdings/acme/workspace/query"), "{url}");
+            Ok(erpx_client::TransportResponse {
+                status: 200,
+                body: r#"{"kind":"rows","rows":[{"values":{"total":3,"secret":null},"masked":["secret"]}]}"#
+                    .to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    struct StubQueryPort;
+
+    impl WorkspaceQueryPort for StubQueryPort {
+        fn query(
+            &self,
+            _req: &WorkspaceQueryRequest,
+            _current: &dyn Fn() -> bool,
+        ) -> Result<WorkspaceQueryAnswer, String> {
+            Ok(WorkspaceQueryAnswer::Rows(vec![QueryRow {
+                values: BTreeMap::from([("total".to_owned(), QueryVal::Int(3))]),
+                masked: BTreeSet::new(),
+            }]))
+        }
+    }
+
+    #[test]
+    fn query_request_validation_mirrors_server_bounds() {
+        let req = query_projection_req();
+        assert!(req.valid());
+        assert!(req
+            .body()
+            .expect("body")
+            .contains("\"recordType\":\"invoice\""));
+        assert!(SupplementaryPageHost::query_projection(
+            "finance",
+            "invoices",
+            "invoice",
+            vec!["total".to_owned(), "total".to_owned()],
+            10,
+            0,
+        )
+        .is_none());
+        assert!(SupplementaryPageHost::query_projection(
+            "finance",
+            "invoices",
+            "invoice",
+            vec!["total".to_owned()],
+            0,
+            0,
+        )
+        .is_none());
+        assert!(SupplementaryPageHost::query_projection(
+            "finance",
+            "invoices",
+            "invoice",
+            vec!["total".to_owned()],
+            101,
+            0,
+        )
+        .is_none());
+        assert!(SupplementaryPageHost::query_projection(
+            "finance",
+            "bad/module",
+            "invoice",
+            vec!["total".to_owned()],
+            10,
+            0,
+        )
+        .is_none());
+        let bad_filter = WorkspaceQueryRequest::new(
+            query_target(),
+            vec!["total".to_owned()],
+            vec![QueryFilter {
+                field: "status".to_owned(),
+                op: QueryOp::In,
+                values: vec![QueryVal::Text("open".to_owned()), QueryVal::Int(1)],
+            }],
+            vec![],
+            10,
+            0,
+            None,
+        );
+        assert!(bad_filter.is_none());
+        let bad_sort = WorkspaceQueryRequest::new(
+            query_target(),
+            vec!["total".to_owned()],
+            vec![],
+            vec![QuerySort {
+                field: "other".to_owned(),
+                descending: false,
+            }],
+            10,
+            0,
+            None,
+        );
+        assert!(bad_sort.is_none());
+    }
+
+    #[test]
+    fn query_answer_parser_rejects_masked_leaks_and_small_cells() {
+        let req = query_projection_req();
+        let good =
+            r#"{"kind":"rows","rows":[{"values":{"total":3,"secret":null},"masked":["secret"]}]}"#;
+        assert!(matches!(
+            parse_query_answer(good, &req),
+            Some(WorkspaceQueryAnswer::Rows(_))
+        ));
+        let leaked =
+            r#"{"kind":"rows","rows":[{"values":{"total":3,"secret":"x"},"masked":["secret"]}]}"#;
+        assert!(parse_query_answer(leaked, &req).is_none());
+        let foreign =
+            r#"{"kind":"rows","rows":[{"values":{"total":3,"other":1},"masked":[]}]}"#;
+        assert!(parse_query_answer(foreign, &req).is_none());
+        let extra = r#"{"kind":"rows","rows":[],"note":"x"}"#;
+        assert!(parse_query_answer(extra, &req).is_none());
+        let agg_req = WorkspaceQueryRequest::new(
+            query_target(),
+            vec![],
+            vec![],
+            vec![],
+            10,
+            0,
+            Some(QueryAgg {
+                kind: QueryAggKind::Count,
+                field: None,
+                group_by: Some("status".to_owned()),
+            }),
+        )
+        .expect("valid aggregate");
+        let small =
+            r#"{"kind":"cells","cells":[{"group":"open","count":4,"value":null}],"suppressed":false}"#;
+        assert!(parse_query_answer(small, &agg_req).is_none());
+        let cells =
+            r#"{"kind":"cells","cells":[{"group":"open","count":5,"value":null}],"suppressed":true}"#;
+        assert!(matches!(
+            parse_query_answer(cells, &agg_req),
+            Some(WorkspaceQueryAnswer::Cells { suppressed: true, .. })
+        ));
+    }
+
+    #[test]
+    fn query_binding_requires_live_permissioned_scope() {
+        let doc = document("ext/shift-record");
+        let permitted_ctx = ctx_perm("admin", &["workspace.query.read"]);
+        let host = SupplementaryPageHost::resolve(
+            &doc,
+            "page-main",
+            Some(permitted_ctx),
+            None,
+            1_000,
+        )
+        .unwrap()
+        .with_query_port(
+            WorkspaceQueryPortHandle(Arc::new(StubQueryPort)),
+            query_projection_req(),
+        );
+        assert!(host.query_bound());
+        assert!(query_eligible(&host, host.ctx(), 1_000));
+        assert!(!query_eligible(&host, host.ctx(), 10_000));
+        assert!(!query_eligible(&host, &ctx("admin"), 1_000));
+        assert!(!query_eligible(&host, &host.ctx().bump(), 1_000));
+        let unbound = SupplementaryPageHost::resolve(
+            &doc,
+            "page-main",
+            Some(ctx_perm("admin", &["workspace.query.read"])),
+            None,
+            1_000,
+        )
+        .unwrap();
+        assert!(!query_eligible(&unbound, unbound.ctx(), 1_000));
+        assert_ne!(host, unbound);
+        let page = query_answer_page(
+            &WorkspaceQueryAnswer::Rows(vec![QueryRow {
+                values: BTreeMap::from([
+                    ("total".to_owned(), QueryVal::Int(3)),
+                    ("secret".to_owned(), QueryVal::Null),
+                ]),
+                masked: BTreeSet::from(["secret".to_owned()]),
+            }]),
+            &query_projection_req(),
+            "ext/shift-record",
+        );
+        assert_eq!(page.nodes.len(), 2);
+    }
+
+    #[test]
+    fn http_query_port_posts_only_when_current_and_scoped() {
+        let context = erpx_client::Context::new(
+            "company-1",
+            "assign-1",
+            3,
+            2,
+            Some("main".to_owned()),
+            None,
+        )
+        .expect("context");
+        let port = HttpWorkspaceQueryPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            StubQueryTransport,
+        )
+        .with_context(context, "user-1");
+        let req = query_projection_req();
+        let answer = port.query(&req, &|| true).expect("query answer");
+        assert!(matches!(answer, WorkspaceQueryAnswer::Rows(_)));
+        assert!(port.query(&req, &|| false).is_err());
+        let unscoped = HttpWorkspaceQueryPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            StubQueryTransport,
+        );
+        assert!(unscoped.query(&req, &|| true).is_err());
     }
 }
