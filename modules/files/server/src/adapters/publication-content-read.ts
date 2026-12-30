@@ -14,8 +14,8 @@ export async function withPublicationContentRead<Result extends {object:StoredFi
  return owner.transaction(async database=>{
   // Query-free and compatible with the original publication writer. No Company
   // purchase, membership, consent or publication state is created by this read.
-  await nativeFilesReadAll('RD_FILES_PUBLICATION_CONTENT_LOCK',[],database);
-  const image=()=>nativeFilesRead<string>('RD_FILES_PUBLICATION_IMAGE',[id],database);
+  await nativeFilesReadAll('RD_FILES_PUBLICATION_CONTENT_LOCK',[],database,undefined,undefined,{systemActor:true});
+  const image=async()=>{const row=await nativeFilesRead<{image:string|null}>('RD_FILES_PUBLICATION_IMAGE',[id],database,undefined,undefined,{systemActor:true});return row?.image??null;};
   const before=await image(),result=await read(database),bytes=await result.object.arrayBuffer();
   if(await sha256(bytes)!==result.row.derivative_checksum_sha256)throw new ApiError(503,'FILE_UNAVAILABLE','Published media is temporarily unavailable.');
   await flushFinanceDeferredEffects(database);

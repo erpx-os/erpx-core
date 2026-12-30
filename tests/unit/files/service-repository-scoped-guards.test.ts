@@ -43,6 +43,7 @@ const t = vi.hoisted(() => {
 });
 const policy = vi.hoisted(() => ({
   authorize: vi.fn(async (..._args: unknown[]) => ({ companyId: 'company-1', branchId: null, departmentId: null, version: 1, editable: true })),
+  sessions: [] as object[],
 }));
 vi.mock('server-only', () => ({}));
 vi.mock('../../../modules/files/server/src/adapters/native-files-command', () => ({
@@ -64,7 +65,7 @@ vi.mock('@erpx/files-server/public/attachments/preview', () => ({
 }));
 vi.mock('@erpx/files-server/adapters/attachments/policy', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
-  return { ...actual, authorizeAttachmentTarget: policy.authorize };
+  return { ...actual, authorizeAttachmentTarget: policy.authorize, authorizeAttachmentTargetWithSession: policy.authorize, createCrmPreflightSession: () => { const session = {}; policy.sessions.push(session); return session; } };
 });
 vi.mock('@erpx/platform-runtime-server/public/http', () => ({
   ApiError: class extends Error {
@@ -708,6 +709,7 @@ describe('adapter atomic reserve transaction branches', () => {
       return new Response(JSON.stringify({ data: { statements: [{ sql: 'SELECT 1 AS row', values: body.values ?? [] }] } }), { status: 200, headers: { 'content-type': 'application/json' } });
     });
     policy.authorize.mockClear();
+    policy.sessions.length = 0;
     policy.authorize.mockResolvedValue({ companyId: 'company-1', branchId: null, departmentId: null, version: 1, editable: true });
     t.read.mockImplementation((async (kind: unknown) => {
       if (kind === 'RD_FILES_SET_BY_ID') return setRow;
@@ -822,5 +824,77 @@ describe('adapter atomic reserve transaction branches', () => {
     expect(advisory).toHaveLength(1);
     expect(advisory[0]![2]).toBe(tx);
     expect(financeKinds).toEqual(['finance_lock_book_projection_immediate', 'finance_lock_book_projection_deferred', 'finance_lock_all_constraints_immediate']);
+  });
+
+  it('reserve threads one CRM preflight session from the outer authorize into the owned transaction', async () => {
+    const { db } = fresh();
+    await reserveReplay(db as unknown as SqlDatabase);
+    expect(policy.sessions).toHaveLength(1);
+    expect(policy.authorize).toHaveBeenCalledTimes(2);
+    for (const call of policy.authorize.mock.calls) {
+      expect(call[5]).toBeNull();
+      expect(call[6]).toBe(policy.sessions[0]);
+    }
+  });
+
+  it('separate reserve units never share a CRM preflight session', async () => {
+    const first = fresh();
+    const second = fresh();
+    await reserveReplay(first.db as unknown as SqlDatabase);
+    await reserveReplay(second.db as unknown as SqlDatabase);
+    expect(policy.sessions).toHaveLength(2);
+    expect(policy.sessions[0]).not.toBe(policy.sessions[1]);
+    expect(policy.authorize.mock.calls[0]![6]).toBe(policy.sessions[0]);
+    expect(policy.authorize.mock.calls[2]![6]).toBe(policy.sessions[1]);
+  });
+
+  it('owned transaction reserve creates one session and reuses it for both authorizes', async () => {
+    await mintOwned(async tx => { await reserveReplay(tx); });
+    expect(policy.sessions).toHaveLength(1);
+    expect(policy.authorize).toHaveBeenCalledTimes(2);
+    for (const call of policy.authorize.mock.calls) expect(call[6]).toBe(policy.sessions[0]);
+  });
+});
+
+describe('attachment access events SR_013/014/015 (srfix39)', () => {
+  const accessCases: Array<[string, string, Record<string, unknown>, unknown[]]> = [
+    ['SR_013', 'writeAttachmentAccessEvents41', { arg1: 'event-1', companyId: 'company-1', attachment_id: 'att-1', linkId: 'link-1', userId: 'user-1', arg6: 7 }, ['event-1', 'company-1', 'att-1', 'link-1', 'user-1', 7, 'att-1']],
+    ['SR_014', 'writeAttachmentAccessEvents43', { arg1: 'event-1', companyId: 'company-1', attachment_id: 'att-1', linkId: 'link-1', userId: 'user-1', variant: 'original', arg7: 7 }, ['event-1', 'company-1', 'att-1', 'link-1', 'user-1', 'original', 7]],
+    ['SR_015', 'writeAttachmentAccessEvents44', { arg1: 'event-1', companyId: 'company-1', attachment_id: 'att-1', linkId: 'link-1', userId: 'user-1', variant: 'preview', arg7: 'ACCESS_DENIED', arg8: 7 }, ['event-1', 'company-1', 'att-1', 'link-1', 'user-1', 'preview', 'ACCESS_DENIED', 7]],
+  ];
+  it.each(accessCases)('%s stamps real actor, company and holding context and runs once', async (kind, method, facts, values) => {
+    const repo = repository(db, userUnit);
+    await call(repo, method, facts);
+    expect(t.write).toHaveBeenCalledWith(kind, values);
+    const d = t.descriptors[0]!;
+    expect(d.contexts).toEqual([{ db, companyId: 'company-1', ...holding, userId: 'user-1', assignmentId: 'assignment-1' }]);
+    expect(d.run).toHaveBeenCalledTimes(1);
+  });
+  const noActorUnits: Array<[string, Parameters<typeof repository>[1]]> = [
+    ['holding-only system unit', systemUnit],
+    ['company-only unit', companyUnit],
+    ['company+holding unit', scopedUnit],
+    ['holdingless unit', {}],
+    ['unitless unit', undefined],
+  ];
+  it.each(accessCases.flatMap(([kind, method, facts]) => noActorUnits.map(([name, unit]) => [kind, name, method, facts, unit] as const)))('%s denies %s before any transport', (_kind, _name, method, facts, unit) => {
+    const repo = repository(db, unit);
+    throwsScope(() => call(repo, method, facts));
+    expectNoTransport();
+  });
+  it.each(accessCases)('%s denies cross-company and cross-user facts before any transport', (_kind, method, facts) => {
+    const repo = repository(db, userUnit);
+    throwsScope(() => call(repo, method, { ...facts, companyId: 'company-2' }));
+    throwsScope(() => call(repo, method, { ...facts, userId: 'user-2' }));
+    throwsScope(() => call(repo, method, { ...facts, companyId: '' }));
+    expectNoTransport();
+  });
+  it.each(accessCases)('%s on an actor-only unit forwards the facts company without a holding', async (_kind, method, facts) => {
+    const repo = repository(db, { userId: 'user-1', assignmentId: 'assignment-1' });
+    await call(repo, method, facts);
+    const d = t.descriptors[0]!;
+    expect(d.contexts).toEqual([{ db, companyId: 'company-1', userId: 'user-1', assignmentId: 'assignment-1' }]);
+    expect(d.contexts[0]).not.toHaveProperty('systemActor');
+    expect(d.run).toHaveBeenCalledTimes(1);
   });
 });

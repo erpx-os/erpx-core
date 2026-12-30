@@ -18,6 +18,7 @@ type Settings = Readonly<{
 
 type NativeWorkflowContext = {
   holdingId?: string;
+  holdingSlug?: string;
   companyId?: string;
   userId?: string;
   assignmentId?: string;
@@ -196,7 +197,12 @@ export async function executeWithNativeEffects(
     pending = [];
   };
   for (const item of effects) {
-    const effect = isNativeWorkflowWrite(item) ? item.withContext(context) : item;
+    const guardFlag = item as { __nativeGuard?: unknown; withContext?: unknown };
+    const effect = isNativeWorkflowWrite(item)
+      ? item.withContext(context)
+      : guardFlag.__nativeGuard === true && typeof guardFlag.withContext === "function"
+        ? (item as SqlStatement & { withContext: (next: NativeWorkflowContext) => SqlStatement }).withContext({ ...context, key: undefined })
+        : item;
     const candidate = effect as SqlStatement & { sql?: unknown };
     if (typeof candidate.run === 'function' && typeof candidate.sql !== 'string') {
       await flush();

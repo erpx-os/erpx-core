@@ -11,6 +11,7 @@ import { createWorkflowCommandGuards } from '@erpx/identity-access-server/public
 import { financialConstraintError, workContextGuards } from '@erpx/workflow-server/public/command-guards';
 import { replayCommand } from '@erpx/workflow-server/public/commands';
 import { filesNativeCommandReceipt } from './native-files-command';
+import { isOwnedTransactionDatabase } from '@erpx/platform-runtime-server/public/runtime/postgres';
 
 const { workflowAssignmentGuard } = createWorkflowCommandGuards(assertion);
 
@@ -21,25 +22,31 @@ function validId(value: unknown): value is string {
 async function runEffects(db: SqlDatabase, actor: WorkContext, effects: readonly unknown[]): Promise<SqlResult[]> {
   const results: SqlResult[] = [];
   const sql: SqlStatement[] = [];
+  const flush = async (): Promise<void> => {
+    if (sql.length) results.push(...await db.batch(sql.splice(0)));
+  };
   for (const item of effects) {
     const effect = (item && typeof (item as { then?: unknown }).then === 'function' ? await item : item) as SqlStatement;
     if (!effect) continue;
     const candidate = effect as SqlStatement & {
       sql?: unknown;
       __nativeWrite?: boolean;
+      __nativeGuard?: boolean;
       withContext?: (context: { now: number; db: SqlDatabase; companyId: string; userId?: string; assignmentId?: string; holdingId?: string; holdingSlug?: string }) => SqlStatement;
     };
-    if (candidate.__nativeWrite === true && typeof candidate.withContext === 'function') {
+    if ((candidate.__nativeWrite === true || candidate.__nativeGuard === true) && typeof candidate.withContext === 'function') {
+      await flush();
       await candidate.withContext({ now: Date.now(), db, companyId: actor.companyId, userId: actor.userId, assignmentId: actor.assignmentId, holdingId: actor.holdingId, holdingSlug: actor.holdingSlug }).run();
       continue;
     }
     if (typeof candidate.run === 'function' && typeof candidate.sql !== 'string') {
+      await flush();
       await candidate.run();
       continue;
     }
     sql.push(effect);
   }
-  if (sql.length) results.push(...await db.batch(sql));
+  await flush();
   return results;
 }
 
@@ -92,6 +99,8 @@ export async function nativeFilesCommandCommit<Result>(
     throw new ApiError(503, 'NATIVE_FILES_OFFLINE_ACTOR_UNAVAILABLE', 'The native Files offline actor is unavailable.');
   const prior = await replayCommand<Result>(db, actor, key, operation, recordId, input);
   if (prior) return prior;
+  if (boundary?.after?.some(effect => Boolean(effect)) && !isOwnedTransactionDatabase(db))
+    throw new ApiError(503, 'NATIVE_FILES_TRANSACTION_REQUIRED', 'The native Files command after-boundary requires its owner transaction.');
   const requestHash = await fingerprint(actor, operation, recordId, input);
   const authority = {
     role: actor.role,
@@ -109,9 +118,7 @@ export async function nativeFilesCommandCommit<Result>(
       ...iamMutationGuards(db, actor, key),
       workflowAssignmentGuard(db, actor, key),
       ...effects,
-      ...(boundary?.after ?? []),
     ]);
-    boundary?.observe?.(results);
     await filesNativeCommandReceipt(
       actor,
       'files_command_receipt',
@@ -121,6 +128,8 @@ export async function nativeFilesCommandCommit<Result>(
       { operation, recordId, requestHash, result: result as Record<string, unknown>, authority },
       db,
     );
+    results.push(...await runEffects(db, actor, boundary?.after ?? []));
+    boundary?.observe?.(results);
   } catch (error) {
     const finance = financialConstraintError(error);
     if (finance) throw finance;

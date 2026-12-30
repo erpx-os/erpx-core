@@ -7,6 +7,7 @@ import {companyPurchaseReadLocks} from '@erpx/commercial-server/public/purchase-
 import {lockPackageSettlementSources} from '@erpx/commercial-server/public/package-locks';
 import {lockScheduledFeatureSources} from '@erpx/pms-server/public/scheduled-feature-source-locks';
 import {flushFinanceDeferredEffects} from '@erpx/finance-server/public/finance-transactions';
+import {executeWithNativeEffects} from '@erpx/workflow-server/public/native-workflow-evidence';
 import {attachmentDeniedReadAudits} from '@erpx/files-server/public/attachment-denied-read-audits';
 import {attachmentReadSource,attachmentPrivateReadSourceLocks,assertAttachmentReadRoute,requirePrivateAttachmentReaderCurrent,bufferedAttachmentRead,type AttachmentReadRoute,type AttachmentReadSource} from '@erpx/files-server/public/private-attachment-reads';
 import {isTransactionalSqlDatabase,type SqlDatabase,type StoredFile} from '@erpx/platform-runtime-server/public/runtime/types';
@@ -23,7 +24,7 @@ export async function withCommerceAttachmentContentRead<Result extends {object:S
  const context=JSON.stringify(actor);type Outcome={kind:'read';result:Result}|{kind:'denied';error:unknown};
  const outcome:Outcome=await owner.transaction(async database=>{
   await lockPackageSettlementSources(database);
-  await database.batch([...commerceAttachmentReadSourceLocks(database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)]);
+  await executeWithNativeEffects(database,[...commerceAttachmentReadSourceLocks(database),attachmentPrivateReadSourceLocks(database),...privateFileDenialAuthoritySourceLocks(database)],{db:database,companyId:actor.companyId});
   await lockQueuedCommandAuthority(database);await lockScheduledFeatureSources(database);await database.batch(companyPurchaseReadLocks(database,actor.companyId).slice(1));
   const source=await attachmentReadSource(database,actor.companyId,linkId);assertAttachmentReadRoute(selected,source);if(!source)throw changed();const before=await commerceAttachmentReadSourceImage(database,actor,target,source.targetId);
   const current=await currentAssignmentReadScope(actor,'workforce_actor_scope');const scopeKind=actor.authority?(actor.iam?.hrAppointmentVersion!==undefined?'commerce_rd_attachment_current_scope_authority_hr':'commerce_rd_attachment_current_scope_authority'):(actor.iam?.hrAppointmentVersion!==undefined?'commerce_rd_attachment_current_scope_hr':'commerce_rd_attachment_current_scope_base'),scopeBinds=actor.authority?(actor.iam?.hrAppointmentVersion!==undefined?29:25):(actor.iam?.hrAppointmentVersion!==undefined?23:19);if(3+current.args.length!==scopeBinds)throw new ApiError(503,'COMMERCE_FILE_READ_PLAN_INVALID','The native Commerce file-read scope plan is invalid.');const initiallyCurrent=!!await nativeCommerceReadFirst<Record<string,unknown>>(scopeKind,[actor.companyId,actor.branchId,actor.departmentId,...current.args],database,{userId:actor.userId,companyId:actor.companyId,assignmentId:actor.assignmentId}),deniedAuthority=initiallyCurrent?null:await privateFileDenialAuthorityWitness(database,actor),checkpoint=new Set((await attachmentDeniedReadAudits(database,actor,linkId)).map(event=>event.id));

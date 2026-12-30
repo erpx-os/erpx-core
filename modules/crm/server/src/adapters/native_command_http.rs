@@ -402,6 +402,13 @@ fn planned_read(kind: &str, values: &[Value]) -> Option<(&'static str, Vec<Value
 fn caller_unit_version_step(kind: &str) -> bool {
     kind == crate::adapters::native_read_sql::CRM_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP
         || kind == crate::adapters::native_read_sql::CRM_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP
+        || kind
+            == crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_PLAIN
+        || kind == crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_HR
+        || kind
+            == crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_AUTHORITY
+        || kind
+            == crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_AUTHORITY_HR
 }
 
 /// Resolve an allow-listed owner statement. Reads, guard conditions and
@@ -769,6 +776,113 @@ mod tests {
         assert_eq!(payload["error"]["code"], "PLAN_DENIED");
         assert!(payload.get("data").is_none(), "{payload}");
         assert_eq!(seen_deny.lock().unwrap().as_slice(), ["validate|acme.example.test|acme|crm_write_attachment_account_version_step|[111,\"target-1\",3]"]);
+    }
+
+    #[tokio::test]
+    async fn attachment_current_reads_validate_without_executing() {
+        for (kind, count) in [
+            (
+                crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_PLAIN,
+                19usize,
+            ),
+            (
+                crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_HR,
+                23,
+            ),
+            (
+                crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_AUTHORITY,
+                25,
+            ),
+            (
+                crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_AUTHORITY_HR,
+                29,
+            ),
+        ] {
+            assert!(caller_unit_version_step(kind), "{kind}");
+            let (executor, seen) = make_executor(json!({"rows": [{"?column?": 1}]}), false);
+            let (state, backend_seen) = plan_state(Some(executor));
+            let values = binds(count);
+            let body = serde_json::json!({"kind": kind, "values": values}).to_string();
+            let (status, payload) = planned_with(
+                state.clone(),
+                "acme",
+                post_plan("acme.example.test", Some("https://acme.example.test"), &body),
+            )
+            .await;
+            assert_eq!(status, 200, "{payload}");
+            assert_eq!(
+                payload["data"]["statements"][0]["sql"].as_str(),
+                Some(registered_sql(kind))
+            );
+            assert_eq!(payload["data"]["statements"][0]["values"], json!(values));
+            assert!(payload["data"].get("rows").is_none(), "{payload}");
+            assert!(payload["data"].get("affected").is_none(), "{payload}");
+            assert_eq!(
+                seen.lock().unwrap().as_slice(),
+                [format!(
+                    "validate|acme.example.test|acme|{kind}|{}",
+                    serde_json::to_string(&values).unwrap()
+                )]
+            );
+            assert!(backend_seen.lock().unwrap().is_empty());
+            let short =
+                serde_json::json!({"kind": kind, "values": binds(count - 1)}).to_string();
+            let (status, _) = planned_with(
+                state.clone(),
+                "acme",
+                post_plan("acme.example.test", Some("https://acme.example.test"), &short),
+            )
+            .await;
+            assert_eq!(status, 422);
+            let (status, _) = planned_with(
+                state.clone(),
+                "acme",
+                post_plan("other.example.test", Some("https://acme.example.test"), &body),
+            )
+            .await;
+            assert_eq!(status, 404);
+            let (status, payload) = planned_with(
+                state.clone(),
+                "acme",
+                post_plan("acme.example.test", Some("https://evil.example.test"), &body),
+            )
+            .await;
+            assert_eq!(status, 403, "{payload}");
+            assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+        assert!(!caller_unit_version_step("crm_rd_attachment_account_image"));
+        assert!(!caller_unit_version_step("crm_rd_attachment_current_bogus"));
+        let kind = crate::adapters::native_read_access_sql::CRM_RD_ATTACHMENT_CURRENT_AUTHORITY;
+        let (executor, seen_deny) = make_executor(json!({"rows": []}), true);
+        let (state, _) = plan_state(Some(executor));
+        let body = serde_json::json!({"kind": kind, "values": binds(25)}).to_string();
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), &body),
+        )
+        .await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload.get("data").is_none(), "{payload}");
+        assert_eq!(
+            seen_deny.lock().unwrap().as_slice(),
+            [format!(
+                "validate|acme.example.test|acme|{kind}|{}",
+                serde_json::to_string(&binds(25)).unwrap()
+            )]
+        );
+        let (state, _) = plan_state(None);
+        let (status, payload) = planned_with(
+            state,
+            "acme",
+            post_plan("acme.example.test", Some("https://acme.example.test"), &body),
+        )
+        .await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
+        assert!(payload.get("data").is_none(), "{payload}");
     }
 
     #[tokio::test]

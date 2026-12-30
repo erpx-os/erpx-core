@@ -65,7 +65,7 @@ export async function requireCRMCurrentAuthority(database:SqlDatabase,actor:Work
   const row=await nativeCrmReadFirst<{allowed:boolean}>(scopeReadKind(currentScopeReads,permission),[actor.assignmentId,actor.userId,actor.role,scope.company_id,scope.branch_id,scope.department_id],database);
   if(!row?.allowed)throw new ApiError(403,"CRM_ACCESS_CHANGED","The original sales assignment is no longer current.");
  }
- await executeWithNativeEffects(database, [...await crmCurrentAuthorityGuards(database,actor,key,actor.companyId),nativeCrmWriteStatement(database,'crm_write_command_assertion_clear',[key])], {db:database,companyId:actor.companyId,key,now:Date.now()});
+ await executeWithNativeEffects(database, [...await crmCurrentAuthorityGuards(database,actor,key,actor.companyId),nativeCrmWriteStatement(database,'crm_write_command_assertion_clear',[key])], {db:database,companyId:actor.companyId,key,now:Date.now(),userId:actor.userId,assignmentId:actor.assignmentId});
 }
 export async function crmSourceAccess(database:SqlDatabase,actor:WorkContext,target?:CRMPurchaseTarget):Promise<CRMPurchaseControls|undefined>{
  const mode=await commercePackageEnforcementMode();if(mode==="disabled")return undefined;
@@ -91,7 +91,7 @@ async function owned<Result>(owner:SqlDatabase,actor:WorkContext,mode:PackageEnf
  if(!isTransactionalSqlDatabase(owner))throw new ApiError(503,"CRM_TRANSACTION_REQUIRED","CRM requires its original owned Holding transaction.");
  try{return await owner.transaction(async database=>{
   if(mode==="disabled")return run(database,{companyId:actor.companyId,checks:[]});
-  const locks=companyPurchaseReadLocks(database,actor.companyId),crmLocks=await crmPurchaseSourceReadLocks(database);await database.batch([locks[0],...crmLocks,...locks.slice(1)]);
+  const locks=companyPurchaseReadLocks(database,actor.companyId),crmLocks=await crmPurchaseSourceReadLocks(database);await executeWithNativeEffects(database,[locks[0],...crmLocks,...locks.slice(1)],{db:database,companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,now:Date.now()});
   const composition:Composition={companyId:actor.companyId,checks:[]};compositions.set(database,composition);
   try{const result=await run(database,composition);await flushFinanceDeferredEffects(database);for(const check of composition.checks)await check();return result;}finally{compositions.delete(database);}
  });}catch(error){throw purchaseCommandFailure(error)??financialConstraintError(error)??error;}

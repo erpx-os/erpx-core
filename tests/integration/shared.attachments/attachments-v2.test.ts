@@ -28,20 +28,20 @@ import { nativeFilesReadAll } from "@erpx/files-server/public/native-files-comma
 import { DeleteObjectCommand,S3Client } from "@aws-sdk/client-s3";
 
 const db=env.H001_DB,key=()=>crypto.randomUUID();
-const filesEnv="ERPX_NATIVE_FILES_CONFIG";
-let pristineFiles:string|undefined,filesCaptured=false;const enrolledFiles=new Set<string>();
+const filesEnv="ERPX_NATIVE_FILES_CONFIG",manageEnv="ERPX_NATIVE_MANAGE_ERPX_OWNER_WRITE_CONFIG";
+let pristineFiles:string|undefined,pristineManage:string|undefined,filesCaptured=false;const enrolledFiles=new Set<string>();
 type FilesHolding={origin:string;holdingSlug:string;holdingId:string;companyId:string;systemUserId?:string;systemAssignmentId?:string};
-function restoreFiles(){enrolledFiles.clear();if(!filesCaptured)return;if(pristineFiles===undefined)delete process.env[filesEnv];else process.env[filesEnv]=pristineFiles;}
+function restoreFiles(){if(!filesCaptured)return;if(pristineFiles===undefined)delete process.env[filesEnv];else process.env[filesEnv]=pristineFiles;}
 function enrollFiles(...companies:string[]){
   if(!filesCaptured||pristineFiles===undefined)throw new Error("ATTACHMENTS_FILES_FIXTURE_REQUIRED");
   let config:{privateBaseUrl:string;timeoutMs:number;holdings:FilesHolding[]};
   try{config=JSON.parse(pristineFiles);}catch{throw new Error("ATTACHMENTS_FILES_FIXTURE_REQUIRED");}
-  const entries=(config.holdings??[]).filter(h=>h.holdingId==="h001"&&h.holdingSlug==="acme");
+  const entries=(config.holdings??[]).filter(h=>h.holdingId==="h001"&&h.holdingSlug==="acme"&&h.companyId==="acme-co");
   if(entries.length!==1)throw new Error("ATTACHMENTS_FILES_FIXTURE_REQUIRED");
   const entry=entries[0]!;
   if(entry.origin!=="https://acme.jesadakorn.com"||entry.companyId!=="acme-co"||entry.systemUserId!=="system:attachment-reconciliation"||entry.systemAssignmentId!=="system:attachment-reconciliation")throw new Error("ATTACHMENTS_FILES_FIXTURE_REQUIRED");
   for(const company of companies)enrolledFiles.add(company);
-  process.env[filesEnv]=JSON.stringify({...config,holdings:[...config.holdings,...[...enrolledFiles].map(companyId=>({...entry,companyId}))]});
+  process.env[filesEnv]=JSON.stringify({...config,holdings:[...config.holdings.filter(h=>h.holdingId==="h001"&&h.holdingSlug==="acme"&&!enrolledFiles.has(h.companyId)),...[...enrolledFiles].map(companyId=>({...entry,companyId}))]});
 }
 function preregisteredCompany():string{const queue=(process.env.ERPX_TEST_PREREGISTERED_COMPANIES??"").split(",").filter(Boolean);const company=queue.shift();if(!company)throw new Error("ATTACHMENTS_PREREGISTERED_COMPANIES_EXHAUSTED");process.env.ERPX_TEST_PREREGISTERED_COMPANIES=queue.join(",");return company;}
 let companyA:string,companyB:string,productA:string,productB:string,campaignA:string,actorA:WorkContext,peerA:WorkContext,actorB:WorkContext;
@@ -55,9 +55,9 @@ const holdingBrandUrl=async(a:WorkContext)=>{
  return row?.primary_publication_id?`/api/public/holdings/${encodeURIComponent(a.holdingSlug)}/media-publications/${encodeURIComponent(row.primary_publication_id)}/content`:null;
 };
 
-beforeAll(async()=>{pristineFiles=process.env[filesEnv];filesCaptured=true;await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);process.env.ERPX_ATTACHMENTS_V2="true";delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
+beforeAll(async()=>{enrolledFiles.clear();pristineFiles=process.env[filesEnv];pristineManage=process.env[manageEnv];filesCaptured=true;try{const filesConfig=JSON.parse(pristineFiles??"")as{privateBaseUrl?:unknown};if(typeof filesConfig.privateBaseUrl==="string")process.env[manageEnv]=JSON.stringify({privateBaseUrl:filesConfig.privateBaseUrl,host:"acme.jesadakorn.com",holdingSlug:"acme",origin:"https://acme.jesadakorn.com",timeoutMs:10000});}catch{}await applyMigrations(db,env.STAFF_TEST_MIGRATIONS);process.env.ERPX_ATTACHMENTS_V2="true";delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
 afterEach(()=>restoreFiles());
-afterAll(()=>{restoreFiles();delete process.env.ERPX_ATTACHMENTS_V2;delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
+afterAll(()=>{restoreFiles();enrolledFiles.clear();if(pristineManage===undefined)delete process.env[manageEnv];else process.env[manageEnv]=pristineManage;delete process.env.ERPX_ATTACHMENTS_V2;delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
 beforeEach(async()=>{
   companyA=preregisteredCompany();companyB=preregisteredCompany();productA=`product-${key()}`;productB=`product-${key()}`;campaignA=`campaign-${key()}`;
   actorA=actor(companyA,`owner-${key()}`);peerA=actor(companyA,`peer-${key()}`);actorB=actor(companyB,`other-${key()}`);
@@ -266,8 +266,10 @@ describe("canonical attachment lifecycle",()=>{
   });
 
   it("serializes concurrent reserves racing for the last set slot",async()=>{
-    const set=await createAttachmentSet(db,actorA,{targetType:"product",targetId:productA,componentKind:"record",purposeKey:"product_image",expectedTargetVersion:1},key()),maxFiles=Number(await db.prepare("SELECT max_files FROM attachment_sets WHERE id=?").bind(set.id).first("max_files"));
-    expect(Number.isSafeInteger(maxFiles)).toBe(true);expect(maxFiles).toBeGreaterThanOrEqual(1);
+    const set=await createAttachmentSet(db,actorA,{targetType:"product",targetId:productA,componentKind:"record",purposeKey:"product_image",expectedTargetVersion:1},key());
+    await db.prepare("UPDATE attachment_sets SET max_files=2 WHERE id=?").bind(set.id).run();
+    const maxFiles=Number(await db.prepare("SELECT max_files FROM attachment_sets WHERE id=?").bind(set.id).first("max_files"));
+    expect(Number.isSafeInteger(maxFiles)).toBe(true);expect(maxFiles).toBe(2);
     for(let index=1;index<maxFiles;index++)await reserveAttachmentFile(db,actorA,set.id,{filename:`${index}.png`,mediaType:"image/png",bytes:1},key());
     const results=await Promise.allSettled([
       reserveAttachmentFile(db,actorA,set.id,{filename:"race-one.png",mediaType:"image/png",bytes:1},key()),
@@ -944,17 +946,18 @@ describe("canonical attachment lifecycle",()=>{
 
 
 it('recovers the actual File set and reservation after Marketing source advancement and draining without accepting a fresh intake key',async()=>{
- const {packageGrantStore,readCompanyPackageGrants}=await import('@erpx/commercial-server/public/package-grants'),grant=async(state:'active'|'draining',packageId:'sales'|'sales-marketing'='sales-marketing')=>{const prior=(await readCompanyPackageGrants(db,companyA)).find(row=>row.packageId===packageId);return packageGrantStore(db,{authorize:async()=>({userId:'declared-file-recovery-provider'}),obligations:async()=>{throw Error('FILE_RECOVERY_FIXTURE_DOES_NOT_CERTIFY_INACTIVE');}}).apply({expectedVersion:prior?.version??0,idempotencyKey:key(),grant:{companyId:companyA,packageId,packageVersion:1,state,startsAt:0,endsAt:null,version:(prior?.version??0)+1,reason:'Isolated actual stored File recovery source',evidence:'test:actual-file-recovery'}});};
- actorA={...actorA,modules:['marketing']};await db.prepare('UPDATE assignments SET modules_json=? WHERE id=?').bind(JSON.stringify(actorA.modules),actorA.assignmentId).run();const asset=`recovery-asset-${key()}`;await db.prepare("INSERT INTO marketing_assets(id,company_id,kind,name,configuration_json,preview_json,status,created_by,version,created_at,updated_at) VALUES(?,?,'content','Actual original File recovery source','{}','{}','draft',?,1,1,1)").bind(asset,companyA,actorA.userId).run();
+const company=companyA;
+ const {packageGrantStore,readCompanyPackageGrants}=await import('@erpx/commercial-server/public/package-grants'),grant=async(state:'active'|'draining',packageId:'sales'|'sales-marketing'='sales-marketing')=>{const prior=(await readCompanyPackageGrants(db,company)).find(row=>row.packageId===packageId);return packageGrantStore(db,{authorize:async()=>({userId:'declared-file-recovery-provider'}),obligations:async()=>{throw Error('FILE_RECOVERY_FIXTURE_DOES_NOT_CERTIFY_INACTIVE');}}).apply({expectedVersion:prior?.version??0,idempotencyKey:key(),grant:{companyId:company,packageId,packageVersion:1,state,startsAt:0,endsAt:null,version:(prior?.version??0)+1,reason:'Isolated actual stored File recovery source',evidence:'test:actual-file-recovery'}});};
+ const actor={...actorA,modules:['marketing']};await db.prepare('UPDATE assignments SET modules_json=? WHERE id=?').bind(JSON.stringify(actor.modules),actor.assignmentId).run();const asset=`recovery-asset-${key()}`;await db.prepare("INSERT INTO marketing_assets(id,company_id,kind,name,configuration_json,preview_json,status,created_by,version,created_at,updated_at) VALUES(?,?,'content','Actual original File recovery source','{}','{}','draft',?,1,1,1)").bind(asset,company,actor.userId).run();
  vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');
  try{
-  await grant('active','sales');await grant('active');const input={targetType:'marketing_asset',targetId:asset,componentKind:'record' as const,purposeKey:'creative',expectedTargetVersion:1},setKey=key(),reserveKey=key(),aliasKey=key(),set=await createAttachmentSet(db,actorA,input,setKey),alias=await createAttachmentSet(db,actorA,input,aliasKey),file=await availableProductFile(set.id,reserveKey);expect(alias.id).toBe(set.id);expect(await db.prepare("SELECT count(*) n FROM attachment_events WHERE set_id=? AND action='set.reused'").bind(set.id).first('n')).toBe(1);await bindRecordAttachmentSet(db,actorA,set.id,1,key());
-  const snapshot=async()=>{const result:Record<string,unknown[]>={};for(const table of ['attachment_sets','attachment_links','attachment_events','attachments','upload_intents','marketing_assets'])result[table]=(await db.prepare(`SELECT to_jsonb(row)::text value FROM ${table} row ORDER BY to_jsonb(row)::text`).all<{value:string}>()).results.map(row=>JSON.parse(row.value));return result;},before=await snapshot(),recovered=await createAttachmentSet(db,actorA,input,setKey),metadata={filename:'product.png',mediaType:'image/png',bytes:png.byteLength};
-  expect(recovered).toMatchObject({id:set.id,state:'bound',expectedTargetVersion:1});expect(recovered.links.map(link=>link.id)).toEqual([file.attachmentLinkId]);expect(await createAttachmentSet(db,actorA,input,aliasKey)).toEqual(recovered);expect(await reserveAttachmentFile(db,actorA,set.id,metadata,reserveKey)).toMatchObject({uploadIntentId:file.uploadIntentId,attachmentLinkId:file.attachmentLinkId});expect(await snapshot()).toEqual(before);
-  await expect(createAttachmentSet(db,actorA,{...input,expectedTargetVersion:2},setKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});await expect(createAttachmentSet(db,actorA,{...input,expectedTargetVersion:2},aliasKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});await expect(reserveAttachmentFile(db,actorA,set.id,{...metadata,filename:'changed.png'},reserveKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
-  await grant('draining');const drainingBefore=await snapshot();expect(await createAttachmentSet(db,actorA,input,setKey)).toEqual(recovered);expect(await createAttachmentSet(db,actorA,input,aliasKey)).toEqual(recovered);expect(await reserveAttachmentFile(db,actorA,set.id,metadata,reserveKey)).toMatchObject({uploadIntentId:file.uploadIntentId,attachmentLinkId:file.attachmentLinkId});expect(await snapshot()).toEqual(drainingBefore);
-  await expect(createAttachmentSet(db,actorA,{...input,expectedTargetVersion:2},key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await expect(reserveAttachmentFile(db,actorA,set.id,metadata,key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});
-  await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(actorA.assignmentId).run();await expect(createAttachmentSet(db,actorA,input,setKey)).rejects.toMatchObject({code:'ATTACHMENT_TARGET_NOT_FOUND'});await expect(createAttachmentSet(db,actorA,input,aliasKey)).rejects.toMatchObject({code:'ATTACHMENT_TARGET_NOT_FOUND'});await expect(reserveAttachmentFile(db,actorA,set.id,metadata,reserveKey)).rejects.toMatchObject({code:'ATTACHMENT_TARGET_NOT_FOUND'});
+  await grant('active','sales');await grant('active');const input={targetType:'marketing_asset',targetId:asset,componentKind:'record' as const,purposeKey:'creative',expectedTargetVersion:1},setKey=key(),reserveKey=key(),aliasKey=key(),set=await createAttachmentSet(db,actor,input,setKey),alias=await createAttachmentSet(db,actor,input,aliasKey),file=await availableProductFile(set.id,reserveKey);expect(alias.id).toBe(set.id);expect(await db.prepare("SELECT count(*) n FROM attachment_events WHERE set_id=? AND action='set.reused'").bind(set.id).first('n')).toBe(1);await bindRecordAttachmentSet(db,actor,set.id,1,key());
+  const snapshot=async()=>{const result:Record<string,unknown[]>={};for(const table of ['attachment_sets','attachment_links','attachment_events','attachments','upload_intents','marketing_assets'])result[table]=(await db.prepare(`SELECT to_jsonb(row)::text value FROM ${table} row ORDER BY to_jsonb(row)::text`).all<{value:string}>()).results.map(row=>JSON.parse(row.value));return result;},before=await snapshot(),recovered=await createAttachmentSet(db,actor,input,setKey),metadata={filename:'product.png',mediaType:'image/png',bytes:png.byteLength};
+  expect(recovered).toMatchObject({id:set.id,state:'bound',expectedTargetVersion:1});expect(recovered.links.map(link=>link.id)).toEqual([file.attachmentLinkId]);expect(await createAttachmentSet(db,actor,input,aliasKey)).toEqual(recovered);expect(await reserveAttachmentFile(db,actor,set.id,metadata,reserveKey)).toMatchObject({uploadIntentId:file.uploadIntentId,attachmentLinkId:file.attachmentLinkId});expect(await snapshot()).toEqual(before);
+  await expect(createAttachmentSet(db,actor,{...input,expectedTargetVersion:2},setKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});await expect(createAttachmentSet(db,actor,{...input,expectedTargetVersion:2},aliasKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});await expect(reserveAttachmentFile(db,actor,set.id,{...metadata,filename:'changed.png'},reserveKey)).rejects.toMatchObject({code:'IDEMPOTENCY_CONFLICT'});
+  await grant('draining');const drainingBefore=await snapshot();expect(await createAttachmentSet(db,actor,input,setKey)).toEqual(recovered);expect(await createAttachmentSet(db,actor,input,aliasKey)).toEqual(recovered);expect(await reserveAttachmentFile(db,actor,set.id,metadata,reserveKey)).toMatchObject({uploadIntentId:file.uploadIntentId,attachmentLinkId:file.attachmentLinkId});expect(await snapshot()).toEqual(drainingBefore);
+  await expect(createAttachmentSet(db,actor,{...input,expectedTargetVersion:2},key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});await expect(reserveAttachmentFile(db,actor,set.id,metadata,key())).rejects.toMatchObject({code:'PACKAGE_DRAINING'});
+  await db.prepare('UPDATE assignments SET revoked_at=1,version=version+1 WHERE id=?').bind(actor.assignmentId).run();await expect(createAttachmentSet(db,actor,input,setKey)).rejects.toMatchObject({code:'ATTACHMENT_TARGET_NOT_FOUND'});await expect(createAttachmentSet(db,actor,input,aliasKey)).rejects.toMatchObject({code:'ATTACHMENT_TARGET_NOT_FOUND'});await expect(reserveAttachmentFile(db,actor,set.id,metadata,reserveKey)).rejects.toMatchObject({code:'ATTACHMENT_TARGET_NOT_FOUND'});
  }finally{vi.unstubAllEnvs();}
 });
 

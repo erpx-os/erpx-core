@@ -636,8 +636,10 @@ export async function resolveNativeEffects<T>(
   const statements: Exclude<T, NativeWrite>[] = [];
   const native: SqlResult[] = [];
   for (const effect of effects) {
-    if (isNativeWrite(effect)) {
-      const stamp = effect.context ?? {};
+    const guardFlag = effect as unknown as { __nativeGuard?: unknown; withContext?: unknown };
+    const isGuard = !isNativeWrite(effect) && guardFlag?.__nativeGuard === true && typeof guardFlag?.withContext === 'function';
+    if (isNativeWrite(effect) || isGuard) {
+      const stamp = (effect as unknown as NativeWrite).context ?? {};
       const merged: Record<string, unknown> = { ...context };
       for (const [field, value] of Object.entries(stamp)) if (value !== undefined) merged[field] = value;
       if ((stamp.holdingId !== undefined || stamp.holdingSlug !== undefined) && stamp.companyId === undefined) delete merged.companyId;
@@ -645,7 +647,8 @@ export async function resolveNativeEffects<T>(
       else if ((stamp.userId === undefined) !== (stamp.assignmentId === undefined)) {
         if (stamp.userId === undefined) delete merged.userId; else delete merged.assignmentId;
       }
-      const outcome = await effect.withContext(merged as NativeContext).run();
+      if (isGuard) merged.key = undefined;
+      const outcome = await (effect as unknown as NativeWrite).withContext(merged as NativeContext).run();
       native.push(outcome as SqlResult);
     } else statements.push(effect as Exclude<T, NativeWrite>);
   }

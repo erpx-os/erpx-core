@@ -410,6 +410,7 @@
 @source "../../../../modules/crm/server/src/public/lead-handoff.ts";
 @source "../../../../modules/crm/server/src/public/native-crm-attachment-policy.ts";
 @source "../../../../modules/crm/server/src/public/native-crm-calendar-lead-facts.ts";
+@source "../../../../modules/crm/server/src/public/native-crm-read.ts";
 @source "../../../../modules/crm/server/src/public/purchases.ts";
 @source "../../../../modules/crm/server/src/public/record-purchases.ts";
 @source "../../../../modules/customer-360/server/src/adapters/native-customer-360-lock.ts";

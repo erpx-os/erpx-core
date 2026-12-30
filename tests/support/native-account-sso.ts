@@ -757,14 +757,37 @@ async function seedBindings(controlUrl: string, holdings: Manifest['slots']) {
   }
 }
 
-function attachmentOnlySelection(): boolean {
+function selectedTestFiles(): string[] {
   try {
     const parsed = JSON.parse(process.env.ERPX_SELECTED_TEST_FILES ?? '[]') as unknown;
-    const files = Array.isArray(parsed) ? parsed.filter((file): file is string => typeof file === 'string') : [];
-    return files.length > 0 && files.every(file => file === 'tests/integration/shared.attachments/file-orphan-preservation.test.ts' || file === 'tests/integration/shared.attachments/attachments-v2.test.ts');
+    return Array.isArray(parsed) ? parsed.filter((file): file is string => typeof file === 'string') : [];
   } catch {
-    return false;
+    return [];
   }
+}
+
+function attachmentOnlySelection(): boolean {
+  const files = selectedTestFiles();
+  return files.length > 0 && files.every(file => file === 'tests/integration/shared.attachments/file-orphan-preservation.test.ts' || file === 'tests/integration/shared.attachments/attachments-v2.test.ts');
+}
+
+let generatedCompaniesCache: string[] | undefined;
+function generatedCompanies(): string[] {
+  generatedCompaniesCache ??= Array.from({ length: 256 }, () => attachmentOnlySelection() ? `attachment-co-${crypto.randomUUID()}` : `expense-${crypto.randomUUID()}`);
+  return generatedCompaniesCache;
+}
+function enrolledCompanies(): string[] {
+  const cache = generatedCompanies();
+  const raw = process.env.ERPX_TEST_PREREGISTERED_COMPANIES;
+  if (raw === undefined) {
+    process.env.ERPX_TEST_PREREGISTERED_COMPANIES = cache.join(',');
+    return cache;
+  }
+  const queued = raw.split(',').filter(Boolean);
+  const suffix = queued.length <= cache.length && queued.every((companyId, index) => companyId === cache[cache.length - queued.length + index]);
+  if (suffix) return cache;
+  generatedCompaniesCache = queued;
+  return queued;
 }
 
 async function start(): Promise<Started> {
@@ -782,9 +805,9 @@ async function start(): Promise<Started> {
   const temporaryRoot = process.env.ERPX_DATA_DIR ?? process.cwd();
   const path = join(temporaryRoot, `native-account-sso-${process.pid}-${port}.json`);
   const firstHolding = holdings[0].id;
-  const attachmentOnly = attachmentOnlySelection();
-  const preregisteredCompanies = Array.from({ length: 256 }, () => attachmentOnly ? `attachment-co-${crypto.randomUUID()}` : `expense-${crypto.randomUUID()}`);
-  process.env.ERPX_TEST_PREREGISTERED_COMPANIES = preregisteredCompanies.join(',');
+  const preregisteredCompanies = enrolledCompanies();
+  const filesCompanies = preregisteredCompanies.slice(0, 128);
+  const crmPosCompanies = preregisteredCompanies.slice(0, Math.max(0, 64 - holdings.length - 1));
   const configuration = {
     version: 1,
     mode: 'test',
@@ -822,7 +845,15 @@ async function start(): Promise<Started> {
     // company here; the command body/headers still carry the real company.
     financeJournalReads: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
     operationsCompanies: holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
-    filesCompanies: holdings.flatMap(slot => slot.id === 'h001' ? preregisteredCompanies.map(companyId => ({ holdingId: 'h001', companyId })) : []),
+    crmCompanies: [
+      ...holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
+      ...holdings.flatMap(slot => slot.id === 'h001' ? crmPosCompanies.map(companyId => ({ holdingId: 'h001', companyId })) : []),
+    ],
+    filesCompanies: holdings.flatMap(slot => slot.id === 'h001' ? filesCompanies.map(companyId => ({ holdingId: 'h001', companyId })) : []),
+    posCompanies: [
+      ...holdings.map(slot => ({ holdingId: slot.id, companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co' })),
+      ...holdings.flatMap(slot => slot.id === 'h001' ? crmPosCompanies.map(companyId => ({ holdingId: 'h001', companyId })) : []),
+    ],
     // Mounts the Maintenance router (incl. command-plan) on this instance;
     // without a registered company the router never mounts and every
     // Maintenance plan read 404s before reaching plan_read.
@@ -834,7 +865,7 @@ async function start(): Promise<Started> {
   const binary = process.env.ERPX_NATIVE_ACCOUNT_BIN ?? resolve(process.cwd(), 'target/debug/erpx-server');
   let stderr = '';
   const child = spawn(binary, ['private-api', '--test-config', path], {
-    env: { ...process.env, ERPX_PROCESS_ROLE: 'app' },
+    env: { ...process.env, ERPX_PROCESS_ROLE: 'app', ERPX_BROWSER_SIMULATION_RUN_ID: process.env.ERPX_BROWSER_SIMULATION_RUN_ID || 'native-test', ERPX_TEST_PREREGISTERED_COMPANIES: preregisteredCompanies.join(',') },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   child.stderr?.on('data', chunk => {
@@ -946,6 +977,10 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
         if (target.pathname.includes('/workflow/wave3-command') || target.pathname.includes('/workflow/wave3-execute')) {
           headers['x-erpx-context-user'] ??= process.env.ERPX_TEST_CONTEXT_USER ?? 'user-1';
           headers['x-erpx-context-assignment'] ??= process.env.ERPX_TEST_CONTEXT_ASSIGNMENT ?? 'assignment-1';
+        }
+        if (target.pathname.includes('/finance/owner-write')) {
+          if (headers['x-erpx-context-user'] === undefined && process.env.ERPX_TEST_CONTEXT_USER) headers['x-erpx-context-user'] = process.env.ERPX_TEST_CONTEXT_USER;
+          if (headers['x-erpx-context-assignment'] === undefined && process.env.ERPX_TEST_CONTEXT_ASSIGNMENT) headers['x-erpx-context-assignment'] = process.env.ERPX_TEST_CONTEXT_ASSIGNMENT;
         }
         // Node fetch cannot set Host, so a Holding route identifies its target
         // through Origin. Rewrite the implicit proxy host to that registered
@@ -1188,18 +1223,63 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
       })),
     ],
   });
+  // Files selection matches on (holdingId, holdingSlug) and, when a company
+  // is supplied, requires that company to be enrolled on the selected trio.
+  // Fixture actors carry slug 'test' for h001 with a generated company, so
+  // the generated entries keep that slug; enrolment covers the manifest
+  // companies plus the enrolledCompanies() prefix fixtures consume first,
+  // the same list the Rust test-config registers as filesCompanies.
+  // attachments-v2 narrows its scoped env to the single manifest trio.
+  const enrolled = enrolledCompanies();
   process.env.ERPX_NATIVE_FILES_CONFIG = JSON.stringify({
     privateBaseUrl: proxyBaseUrl,
     timeoutMs: 10_000,
-    holdings: holdings.map(slot => ({
-      holdingId: slot.id,
-      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
-      origin: `https://${HOLDING_HOSTS[slot.id]}`,
-      host: new URL(`https://${HOLDING_HOSTS[slot.id]}`).host,
-      companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
-      systemUserId: 'system:attachment-reconciliation',
-      systemAssignmentId: 'system:attachment-reconciliation',
-    })),
+    holdings: [
+      ...holdings.map(slot => ({
+        holdingId: slot.id,
+        holdingSlug: slot.id === 'h001' ? 'acme' : slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        host: new URL(`https://${HOLDING_HOSTS[slot.id]}`).host,
+        companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
+        systemUserId: 'system:attachment-reconciliation',
+        systemAssignmentId: 'system:attachment-reconciliation',
+      })),
+      ...holdings.filter(slot => slot.id === 'h001').flatMap(slot => enrolled.slice(0, Math.max(0, 64 - holdings.length)).map(companyId => ({
+        holdingId: slot.id,
+        holdingSlug: 'test',
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        host: new URL(`https://${HOLDING_HOSTS[slot.id]}`).host,
+        companyId,
+        systemUserId: 'system:attachment-reconciliation',
+        systemAssignmentId: 'system:attachment-reconciliation',
+      }))),
+    ],
+  });
+  // Finance read selection finds the Holding whose companyId appears in the
+  // plan values and sends it as the context-company header; an unregistered
+  // generated company falls back to the manifest company and the Rust
+  // session check rejects the mismatch. The production transport accepts
+  // at most 64 holdings (no fixture exception), so enrol the same bounded
+  // generatedCompanies() prefix the Files config above publishes: the
+  // companies fixtures consume first in the active suite, on the manifest
+  // slug for h001.
+  process.env.ERPX_NATIVE_FINANCE_READ_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: [
+      ...holdings.map(slot => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+        holdingId: slot.id,
+        companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
+      })),
+      ...holdings.filter(slot => slot.id === 'h001').flatMap(slot => enrolled.slice(0, Math.max(0, 64 - holdings.length)).map(companyId => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: 'acme',
+        holdingId: slot.id,
+        companyId,
+      }))),
+    ],
   });
   // The Position GPO transport (native-position-gpo) reads
   // ERPX_NATIVE_IDENTITY_ACCESS_CONFIG by holdingId. Without this publication
@@ -1324,6 +1404,16 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
     // else in the test harness; without it every legal.* lane fails closed with
     // NATIVE_LEGAL_COMMAND_UNAVAILABLE before any behavioural assertion runs.
   });
+  process.env.ERPX_NATIVE_PMS_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: holdings.map(slot => ({
+      origin: `https://${HOLDING_HOSTS[slot.id]}`,
+      holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+      holdingId: slot.id,
+    })),
+  });
+  process.env.ERPX_NATIVE_POS_OWNER_CONFIG = JSON.stringify({ privateBaseUrl: proxyBaseUrl, timeoutMs: 10_000 });
   process.env.ERPX_NATIVE_LEGAL_COMMAND_CONFIG = JSON.stringify({
     privateBaseUrl: proxyBaseUrl,
     timeoutMs: 10_000,
@@ -1588,11 +1678,59 @@ export async function startNativeAccountSsoProxy(): Promise<void> {
         holdingId: slot.id,
         companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
       })),
+      ...holdings.filter(slot => slot.id === 'h001').flatMap(slot => enrolled.slice(0, Math.max(0, 64 - holdings.length - 1)).map(companyId => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: 'test',
+        holdingId: slot.id,
+        companyId,
+      }))),
     ],
   });
   process.env.ERPX_NATIVE_MARKETING_READ_CONFIG = marketingConfig;
   process.env.ERPX_NATIVE_MARKETING_COMMIT_CONFIG = marketingConfig;
   process.env.ERPX_NATIVE_MARKETING_CONFIG = marketingConfig;
+  // Marketing Wave-2 command transport (native-marketing-wave2.ts) is
+  // singular and fails closed unconfigured; it also rejects actors whose
+  // holdingSlug differs from the configured slug. Fixture actors carry
+  // 'test' for h001, so bind the singular config to that slug on the h001
+  // Host/Origin; the proxy rewrites /holdings/test/ to the manifest slug.
+  const wave2Holding = holdings.find(slot => slot.id === 'h001') ?? first;
+  const wave2Slug = wave2Holding.id === 'h001' ? 'test' : wave2Holding.id === 'h003' ? 'erpx' : wave2Holding.id === 'h002' ? 'northstar' : 'acme';
+  process.env.ERPX_NATIVE_MARKETING_WAVE2_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    host: HOLDING_HOSTS[wave2Holding.id],
+    holdingSlug: wave2Slug,
+    origin: `https://${HOLDING_HOSTS[wave2Holding.id]}`,
+    timeoutMs: 10_000,
+  });
+  // CRM read/command transports (native-crm-read.ts, leads.ts, identities.ts)
+  // fail closed without ERPX_NATIVE_CRM_CONFIG. Publish the same envelope
+  // shape as Marketing above: manifest holdings first (the read-plan client
+  // selects holdings[0]), then the fixture 'test' slug for h001 beside it.
+  process.env.ERPX_NATIVE_CRM_CONFIG = JSON.stringify({
+    privateBaseUrl: proxyBaseUrl,
+    timeoutMs: 10_000,
+    holdings: [
+      ...holdings.map(slot => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: slot.id === 'h003' ? 'erpx' : slot.id === 'h002' ? 'northstar' : 'acme',
+        holdingId: slot.id,
+        companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
+      })),
+      ...holdings.filter(slot => slot.id === 'h001').map(slot => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: 'test',
+        holdingId: slot.id,
+        companyId: HOLDING_COMPANY[slot.id] ?? 'acme-co',
+      })),
+      ...holdings.filter(slot => slot.id === 'h001').flatMap(slot => enrolled.slice(0, Math.max(0, 64 - holdings.length - 1)).map(companyId => ({
+        origin: `https://${HOLDING_HOSTS[slot.id]}`,
+        holdingSlug: 'test',
+        holdingId: slot.id,
+        companyId,
+      }))),
+    ],
+  });
 }
 
 /** Stops the proxy and the native test API. Safe to call repeatedly. */
