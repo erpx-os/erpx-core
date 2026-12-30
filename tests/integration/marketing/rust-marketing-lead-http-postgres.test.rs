@@ -1426,3 +1426,81 @@ async fn marketing_campaign_cost_link_denies_cross_company_journal_before_mutati
     })
     .await;
 }
+
+#[tokio::test]
+async fn marketing_campaign_cost_link_revoked_finance_replay_denied_before_replay_success() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_marketing(&p).await;
+        seed_marketing(&p).await;
+        seed_cost_expense(&p).await;
+        let app = route_router(&p);
+        let db = p.system.holdings[0].raw();
+        let path = "/api/v1/holdings/acme/marketing";
+        let link = serde_json::json!({
+            "entity": "campaign",
+            "action": "link-cost",
+            "campaignId": "campaign-autumn",
+            "journalLineId": "line-cost-expense",
+            "evidence": "Synthetic posted campaign spend"
+        });
+
+        let linked = app
+            .clone()
+            .oneshot(command_request(
+                path,
+                &p,
+                "cost-link-revoked-replay",
+                link.clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(linked.status(), StatusCode::OK);
+        let linked = json(linked).await;
+        assert_eq!(linked["data"]["id"], "campaign-cost-cost-link-revoked-replay");
+        assert_eq!(linked["data"]["version"], 1);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaign_costs WHERE company_id='company'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(effects(&p, "cost-link-revoked-replay").await, (1, 1, 1));
+
+        sqlx::raw_sql(
+            "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+             VALUES('*','custom_finance_review',3,'[\"records.read\",\"records.write\",\"module.marketing.read\"]','[]','[\"holding\"]','fixture',0);\
+             UPDATE iam_roles SET published_revision=3 WHERE company_id='*' AND id='custom_finance_review'",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+
+        let replay = app
+            .oneshot(command_request(path, &p, "cost-link-revoked-replay", link))
+            .await
+            .unwrap();
+        let status = replay.status();
+        let replay = json(replay).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{replay}");
+        assert_eq!(
+            replay["error"]["code"],
+            "MARKETING_FINANCE_PERMISSION_REQUIRED",
+            "{replay}"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaign_costs WHERE company_id='company'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(effects(&p, "cost-link-revoked-replay").await, (1, 1, 1));
+    })
+    .await;
+}
