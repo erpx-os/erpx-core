@@ -728,6 +728,11 @@ mod lead_candidate_commands {
         create_asset, create_campaign, create_candidate, handoff_candidate, lead_candidates,
         lead_detail, record_engagement, review_asset,
     };
+    use erpx_marketing_server::public::link_cost::{
+        CampaignCostLink, MarketingCostLinkCommitPort, MarketingFinanceLinkGuard,
+        campaign_cost_link_command, link_campaign_cost_on_connection,
+    };
+    use erpx_marketing_server::public::native_commit_http::NativeCommitCommand;
     use erpx_platform_runtime_server::public::postgres::{
         PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
     };
@@ -758,6 +763,92 @@ mod lead_candidate_commands {
                 })
             })
         }
+    }
+
+    #[derive(Default)]
+    struct CountingLinkGuard {
+        calls: Arc<Mutex<i64>>,
+    }
+
+    impl MarketingFinanceLinkGuard for CountingLinkGuard {
+        fn guard_link_cost<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            _company_id: &'a str,
+            _campaign_id: &'a str,
+            _journal_line_id: &'a str,
+            _key: &'a str,
+        ) -> PgWorkFuture<'a, (), BusinessError> {
+            let calls = self.calls.clone();
+            Box::pin(async move {
+                *calls.lock().unwrap() += 1;
+                Ok(())
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct CountingLinkCommit {
+        calls: Arc<Mutex<i64>>,
+    }
+
+    impl MarketingCostLinkCommitPort for CountingLinkCommit {
+        fn commit_cost_link<'a>(
+            &'a self,
+            _c: &'a mut PgConnection,
+            command: &'a NativeCommitCommand,
+            _key: &'a str,
+            _user_id: &'a str,
+            _assignment_id: &'a str,
+            _company_id: &'a str,
+            _now: i64,
+        ) -> PgWorkFuture<'a, serde_json::Value, BusinessError> {
+            let calls = self.calls.clone();
+            let result = command.result.clone();
+            Box::pin(async move {
+                *calls.lock().unwrap() += 1;
+                Ok(result)
+            })
+        }
+    }
+
+    async fn link_cost_once(
+        pool: &erpx_platform_runtime_server::public::postgres::DatabasePool,
+        actor: MarketingLeadActor,
+        campaign_id: &'static str,
+        key: &'static str,
+        guard_calls: Arc<Mutex<i64>>,
+        commit_calls: Arc<Mutex<i64>>,
+    ) -> Result<serde_json::Value, PgTransactionError<BusinessError>> {
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                let actor = actor.clone();
+                let guard_calls = guard_calls.clone();
+                let commit_calls = commit_calls.clone();
+                Box::pin(async move {
+                    let link = CampaignCostLink {
+                        company_id: "company",
+                        reviewer_id: "owner",
+                        campaign_id,
+                        journal_line_id: "journal-1",
+                        evidence: "Finance evidence for link",
+                        command_key: key,
+                    };
+                    let guard = CountingLinkGuard { calls: guard_calls };
+                    let commit = CountingLinkCommit { calls: commit_calls };
+                    link_campaign_cost_on_connection(
+                        &actor,
+                        &link,
+                        &guard,
+                        &commit,
+                        c,
+                        NOW,
+                        serde_json::json!({"companyId": "company"}),
+                    )
+                    .await
+                })
+            })
+            .await
     }
 
     fn lead_actor(user: &str, assignment: &str) -> MarketingLeadActor {
@@ -2104,6 +2195,128 @@ mod lead_candidate_commands {
             .map_err(business)
             .unwrap_err();
             assert_eq!(foreign.code, "MARKETING_ASSET_NOT_FOUND");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn campaign_cost_link_denies_missing_cross_company_and_finance_denied_replay() {
+        fixture::with_database(3, |pool| async move {
+            setup(&pool).await;
+            let mut finance = lead_actor("owner", "assignment-owner");
+            finance.permissions.push("finance.read".into());
+            let denied = lead_actor("owner", "assignment-owner");
+            for (campaign_id, key) in [
+                ("campaign-missing", "cost-link-missing"),
+                ("campaign-foreign", "cost-link-cross"),
+            ] {
+                let guard_calls = Arc::new(Mutex::new(0));
+                let commit_calls = Arc::new(Mutex::new(0));
+                let error = link_cost_once(
+                    &pool,
+                    finance.clone(),
+                    campaign_id,
+                    key,
+                    guard_calls.clone(),
+                    commit_calls.clone(),
+                )
+                .await
+                .map_err(business)
+                .unwrap_err();
+                assert_eq!(error.code, "MARKETING_CAMPAIGN_NOT_FOUND");
+                assert_eq!(*guard_calls.lock().unwrap(), 0);
+                assert_eq!(*commit_calls.lock().unwrap(), 0);
+                let counts: (i64, i64, i64, i64) = sqlx::query_as(
+                    "SELECT (SELECT count(*) FROM marketing_campaign_costs WHERE id=$1),\
+                     (SELECT count(*) FROM command_receipts WHERE command_id=$2),\
+                     (SELECT count(*) FROM audit_events WHERE command_id=$2),\
+                     (SELECT count(*) FROM outbox_events WHERE command_id=$2)",
+                )
+                .bind(format!("campaign-cost-{key}"))
+                .bind(key)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+                assert_eq!(counts, (0, 0, 0, 0));
+            }
+            let foreign: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM marketing_campaigns WHERE id='campaign-foreign' AND company_id='foreign'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(foreign, 1);
+            let seed_link = CampaignCostLink {
+                company_id: "company",
+                reviewer_id: "owner",
+                campaign_id: "campaign-autumn",
+                journal_line_id: "journal-1",
+                evidence: "Finance evidence for link",
+                command_key: "cost-link-replay",
+            };
+            let seeded = campaign_cost_link_command(
+                &seed_link,
+                NOW.get(),
+                serde_json::json!({"companyId": "company"}),
+            );
+            assert_eq!(seeded.record_id, "campaign-cost-cost-link-replay");
+            sqlx::query(
+                "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+            )
+            .bind("cost-link-replay")
+            .bind("marketing.campaign.link-cost")
+            .bind("owner")
+            .bind(&seeded.request_hash)
+            .bind(&seeded.record_id)
+            .bind("{\"id\":\"campaign-cost-cost-link-replay\",\"version\":1}")
+            .bind(1_i64)
+            .bind("{\"companyId\":\"company\"}")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let guard_calls = Arc::new(Mutex::new(0));
+            let commit_calls = Arc::new(Mutex::new(0));
+            let error = link_cost_once(
+                &pool,
+                denied,
+                "campaign-autumn",
+                "cost-link-replay",
+                guard_calls.clone(),
+                commit_calls.clone(),
+            )
+            .await
+            .map_err(business)
+            .unwrap_err();
+            assert_eq!(error.code, "MARKETING_FINANCE_PERMISSION_REQUIRED");
+            assert_eq!(*guard_calls.lock().unwrap(), 0);
+            assert_eq!(*commit_calls.lock().unwrap(), 0);
+            let replay_guard = Arc::new(Mutex::new(0));
+            let replay_commit = Arc::new(Mutex::new(0));
+            let result = link_cost_once(
+                &pool,
+                finance,
+                "campaign-autumn",
+                "cost-link-replay",
+                replay_guard.clone(),
+                replay_commit.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                result,
+                serde_json::json!({"id": "campaign-cost-cost-link-replay", "version": 1})
+            );
+            assert_eq!(*replay_guard.lock().unwrap(), 0);
+            assert_eq!(*replay_commit.lock().unwrap(), 1);
+            let replay_counts: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='cost-link-replay'),\
+                 (SELECT count(*) FROM marketing_campaign_costs WHERE id='campaign-cost-cost-link-replay')",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(replay_counts, (1, 0));
         })
         .await;
     }
