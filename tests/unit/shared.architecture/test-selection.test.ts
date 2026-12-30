@@ -527,6 +527,19 @@ describe("test selection contracts", () => {
     expect(edges.get(test)?.has(manifest)).toBe(true);
     expect(edges.get(manifest)?.has('fixtures/maintenance/rust-work')).toBe(false);
   });
+  it("resolves inline workspace dependencies with optional, false, unrelated and path forms", () => {
+    const manifest = 'crates/app/Cargo.toml';
+    const dep = (name: string) => [`crates/${name}/Cargo.toml`, `[package]\nname = "${name}"\n`] as const;
+    const files = new Map<string, string>([
+      ['Cargo.toml', '[workspace.dependencies]\nopt-dep = { path = "crates/opt" }\nrev-dep = { path = "crates/rev" }\nplain-dep = { path = "crates/plain" }\noff-dep = { path = "crates/off" }\ndotted-dep = { path = "crates/dotted" }\next-dep = { version = "1" }\n'],
+      [manifest, '[package]\nname = "app"\n[dependencies]\nopt-dep = { workspace = true, optional = true }\nrev-dep = { optional = true, workspace = true }\nplain-dep = { workspace = true, optional = false }\noff-dep = { workspace = false, optional = true }\ndotted-dep.workspace = true\next-dep = { workspace = true, optional = true }\npath-dep = { path = "../pathdep" }\n'],
+      ...['opt', 'rev', 'plain', 'off', 'dotted', 'ext', 'pathdep'].map(dep),
+    ]);
+    const edges = [...cargoVerificationEdges(files).get(manifest)!];
+    expect(edges).toEqual(expect.arrayContaining(['crates/opt/Cargo.toml', 'crates/rev/Cargo.toml', 'crates/plain/Cargo.toml', 'crates/dotted/Cargo.toml', 'crates/pathdep/Cargo.toml']));
+    expect(edges).not.toContain('crates/off/Cargo.toml');
+    expect(edges).not.toContain('crates/ext/Cargo.toml');
+  });
   it("confines fictional PMS provider recovery to booking E2E with real jobs and scanner", { timeout: 120_000 }, () => {
     const actual = loadCatalogue(), id = 'pms.booking-payment-recovery.e2e';
     expect(actual.suites.find(suite => suite.id === id)).toMatchObject({ fictionalProvider: 'pms-stripe', fixture: 'booking', lane: 'e2e', requires: { jobs: true, scanner: true } });

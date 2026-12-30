@@ -149,8 +149,9 @@ export function cargoVerificationEdges(files: ReadonlyMap<string, string>): Map<
     for (const target of cargoTestTargets(text)) {
       const path = posix.normalize(posix.join(directory, target.path)); add(path, manifest);
     }
-    for (const match of text.matchAll(/^([A-Za-z0-9_-]+)\.workspace\s*=\s*true\s*$/gm)) {
-      const dependency = workspacePaths.get(match[1]); if (dependency) add(manifest, dependency);
+    for (const match of text.matchAll(/^(?:([A-Za-z0-9_-]+)\.workspace\s*=\s*true|([A-Za-z0-9_-]+)\s*=\s*\{([^\n}]*)\})\s*$/gm)) {
+      if (match[3] !== undefined && !/(?:^|,)\s*workspace\s*=\s*true\b/.test(match[3])) continue;
+      const dependency = workspacePaths.get(match[1] ?? match[2]); if (dependency) add(manifest, dependency);
     }
     for (const match of text.matchAll(/\bpath\s*=\s*"([^"\n]+)"/g)) add(manifest, posix.normalize(posix.join(directory, match[1], 'Cargo.toml')));
   }
