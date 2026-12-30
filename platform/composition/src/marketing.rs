@@ -9,12 +9,12 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_marketing_server::public::campaign_attribution_http::{
     MarketingCampaignHttpBackend, MarketingCampaignHttpFuture, MarketingCampaignHttpReadRequest,
@@ -62,11 +62,11 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
-    TimestampMillis,
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -115,16 +115,74 @@ impl HoldingWorkSourcePreparation for MarketingSources {
 #[derive(Clone)]
 pub struct MarketingConfiguration {
     holding: HoldingId,
-    company: CompanyId,
+    companies: Arc<BTreeSet<CompanyId>>,
 }
 
 impl MarketingConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            holding,
+            companies: Arc::new(BTreeSet::from([company])),
+        }
     }
 
-    pub fn company(&self) -> &CompanyId {
-        &self.company
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            holding,
+            companies: Arc::new(companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        &self.holding
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        &self.companies
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        (self.companies.len() == 1)
+            .then(|| self.companies.first())
+            .flatten()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        &self.holding == holding && self.companies.contains(company)
+    }
+
+    fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let captured =
+            CapturedHoldingMutation::capture(headers, branch.clone(), department.clone());
+        if let Ok(request) = captured.resolve_rendered_read() {
+            return if self.companies.contains(&request.company_id) {
+                Ok(request)
+            } else {
+                Err(scope())
+            };
+        }
+        let Some(company) = self.company() else {
+            return Err(scope());
+        };
+        CapturedHoldingMutation::capture(headers, branch, department).resolve_read(company.clone())
+    }
+
+    fn resolve_command(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let request = CapturedHoldingMutation::capture(headers, branch, department).resolve()?;
+        if !self.allows(self.holding(), &request.company_id) {
+            return Err(scope());
+        }
+        Ok(request)
     }
 }
 
@@ -924,7 +982,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         }
     }
 
-    pub fn company(&self) -> &CompanyId {
+    pub fn company(&self) -> Option<&CompanyId> {
         self.configuration.company()
     }
 
@@ -944,10 +1002,10 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !configuration.allows(configuration.holding(), &request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -971,10 +1029,10 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !configuration.allows(configuration.holding(), &request.company_id) {
                 return Err(scope());
             }
             request.mutation = true;
@@ -999,7 +1057,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1010,15 +1068,14 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let candidate_id = candidate_id.clone();
                     let key = key.clone();
                     let action = action.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1108,7 +1165,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1119,15 +1176,14 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let candidate_id = candidate_id.clone();
                     let key = key.clone();
                     let action = action.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1239,7 +1295,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1250,16 +1306,15 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let campaign_id = campaign_id.clone();
                     let journal_line_id = journal_line_id.clone();
                     let evidence = evidence.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1396,7 +1451,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1407,14 +1462,13 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let campaign = campaign.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1481,7 +1535,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1492,14 +1546,13 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let candidate = candidate.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1577,7 +1630,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1588,14 +1641,13 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let asset = asset.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1663,7 +1715,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1674,15 +1726,14 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let asset_id = asset_id.clone();
                     let key = key.clone();
                     let review = review.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.write")?;
@@ -1745,8 +1796,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -1755,12 +1805,10 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 Self::access(),
                 MarketingSources,
                 move |_connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -1792,7 +1840,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1803,12 +1851,11 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -1894,7 +1941,7 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -1905,13 +1952,12 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let candidate = candidate.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -2081,7 +2127,7 @@ where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -2092,13 +2138,12 @@ where
                 MarketingSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let query = query.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
@@ -2236,13 +2281,9 @@ impl<C: Clock + Send + Sync + 'static> MarketingBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
 
@@ -2255,67 +2296,11 @@ impl<C: Clock + Send + Sync + 'static> MarketingBackend<C> {
             return Err(not_found());
         }
         let (branch, department) = self.scopes.slugs(headers)?;
-        let field = |name: &'static str| -> Result<&str, BusinessError> {
-            let mut values = headers.get_all(name).iter();
-            let first = values.next();
-            if values.next().is_some() {
-                return Err(BusinessError::invalid(
-                    "MARKETING_CONTEXT_REQUIRED",
-                    "Use one current work context.",
-                ));
-            }
-            first
-                .and_then(|value| value.to_str().ok())
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    BusinessError::invalid(
-                        "MARKETING_CONTEXT_REQUIRED",
-                        "Use the current work revision and assignment.",
-                    )
-                })
-        };
-        let revision = field("x-erpx-context-revision")?
-            .parse::<i64>()
-            .map_err(|_| {
-                BusinessError::invalid(
-                    "MARKETING_CONTEXT_REQUIRED",
-                    "Use the current work revision.",
-                )
-            })?;
-        if revision < 0 {
-            return Err(BusinessError::invalid(
-                "MARKETING_CONTEXT_REQUIRED",
-                "Use the current work revision.",
-            ));
-        }
-        let assignment_id = AssignmentId::new(field("x-erpx-context-assignment")?)?;
-        let assignment_version = field("x-erpx-context-assignment-version")?
-            .parse::<i64>()
-            .map_err(|_| {
-                BusinessError::invalid(
-                    "MARKETING_CONTEXT_REQUIRED",
-                    "Use the current assignment version.",
-                )
-            })?;
-        if assignment_version < 1 {
-            return Err(BusinessError::invalid(
-                "MARKETING_CONTEXT_REQUIRED",
-                "Use the current assignment version.",
-            ));
-        }
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: Some(ExpectedWorkSelection {
-                    revision,
-                    assignment_id,
-                    assignment_version,
-                }),
-                mutation: true,
-            },
+            self.service
+                .configuration
+                .resolve_command(headers, branch, department)?,
         ))
     }
 }
@@ -2686,5 +2671,153 @@ mod tests {
     fn renumbered_binds_in_order() {
         assert_eq!(renumbered("a=? AND b=?"), "a=$1 AND b=$2");
         assert_eq!(renumbered("none"), "none");
+    }
+
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn config_company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    fn many(count: usize) -> BTreeSet<CompanyId> {
+        (0..count)
+            .map(|i| config_company(&format!("local-co-{i}")))
+            .collect()
+    }
+
+    fn selected_headers(company: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "1"),
+        ] {
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                value.parse::<HeaderValue>().unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn allows_selected_company_in_same_holding_only() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other = HoldingId::new("h002").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding.clone(), many(257));
+        assert!(configuration.allows(&holding, &config_company("local-co-0")));
+        assert!(configuration.allows(&holding, &config_company("local-co-256")));
+        assert!(!configuration.allows(&holding, &config_company("local-co-257")));
+        assert!(!configuration.allows(&other, &config_company("local-co-0")));
+        assert_eq!(configuration.holding().as_str(), "h001");
+        assert_eq!(configuration.companies().len(), 257);
+        assert_eq!(configuration.company(), None);
+        let empty = MarketingConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert!(!empty.allows(&holding, &config_company("local-co-0")));
+        assert_eq!(empty.company(), None);
+        let sole = MarketingConfiguration::new(holding.clone(), config_company("local-co-0"));
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("local-co-0"));
+        assert_eq!(sole.companies().len(), 1);
+    }
+
+    #[test]
+    fn resolve_read_uses_selected_actor_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_read(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-999");
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "MARKETING_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_read_without_selection_fails_closed_on_multiple_companies() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(2));
+        let error = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_read_without_selection_uses_sole_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::new(holding, config_company("local-co-0"));
+        let request = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-0");
+        assert!(request.expected.is_none());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_partial_selection() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::new(holding, config_company("local-co-0"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company".parse::<HeaderName>().unwrap(),
+            "local-co-0".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration.resolve_read(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn resolve_command_uses_selected_member_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_command(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(request.mutation);
+    }
+
+    #[test]
+    fn resolve_command_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-999");
+        let error = configuration
+            .resolve_command(&headers, None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "MARKETING_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_command_rejects_missing_selection() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(2));
+        let error = configuration
+            .resolve_command(&HeaderMap::new(), None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn resolve_command_rejects_duplicate_selection_header() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = MarketingConfiguration::with_companies(holding, many(2));
+        let mut headers = selected_headers("local-co-1");
+        headers.append(
+            "x-erpx-context-revision".parse::<HeaderName>().unwrap(),
+            "2".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration.resolve_command(&headers, None, None).unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
     }
 }

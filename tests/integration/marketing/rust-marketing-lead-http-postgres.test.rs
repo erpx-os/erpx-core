@@ -21,6 +21,7 @@ use erpx_platform_composition::marketing::{
     MarketingBackend, MarketingConfiguration, MarketingService,
 };
 use erpx_platform_shared_server::public::Clock;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -29,13 +30,22 @@ fn cookie(p: &review::Prepared) -> String {
 }
 
 fn request(path: &str, p: &review::Prepared) -> Request<Body> {
+    request_for(path, p, "company", "finance-fixture-a")
+}
+
+fn request_for(
+    path: &str,
+    p: &review::Prepared,
+    company: &str,
+    assignment: &str,
+) -> Request<Body> {
     Request::builder()
         .method("GET")
         .uri(path)
         .header("host", "acme.example.test")
         .header("cookie", cookie(p))
-        .header("x-erpx-context-company", "company")
-        .header("x-erpx-context-assignment", "finance-fixture-a")
+        .header("x-erpx-context-company", company)
+        .header("x-erpx-context-assignment", assignment)
         .header("x-erpx-context-revision", "7")
         .header("x-erpx-context-assignment-version", "4")
         .body(Body::empty())
@@ -52,7 +62,21 @@ async fn get(
     path: &str,
     p: &review::Prepared,
 ) -> (StatusCode, serde_json::Value) {
-    let response = app.clone().oneshot(request(path, p)).await.unwrap();
+    get_for(app, path, p, "company", "finance-fixture-a").await
+}
+
+async fn get_for(
+    app: &axum::Router,
+    path: &str,
+    p: &review::Prepared,
+    company: &str,
+    assignment: &str,
+) -> (StatusCode, serde_json::Value) {
+    let response = app
+        .clone()
+        .oneshot(request_for(path, p, company, assignment))
+        .await
+        .unwrap();
     let status = response.status();
     (status, json(response).await)
 }
@@ -63,6 +87,17 @@ fn command_request(
     key: &str,
     body: serde_json::Value,
 ) -> Request<Body> {
+    command_request_for(path, p, key, body, "company", "finance-fixture-a")
+}
+
+fn command_request_for(
+    path: &str,
+    p: &review::Prepared,
+    key: &str,
+    body: serde_json::Value,
+    company: &str,
+    assignment: &str,
+) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri(path)
@@ -71,12 +106,17 @@ fn command_request(
         .header("cookie", cookie(p))
         .header("content-type", "application/json")
         .header("idempotency-key", key)
-        .header("x-erpx-context-company", "company")
-        .header("x-erpx-context-assignment", "finance-fixture-a")
+        .header("x-erpx-context-company", company)
+        .header("x-erpx-context-assignment", assignment)
         .header("x-erpx-context-revision", "7")
         .header("x-erpx-context-assignment-version", "4")
         .body(Body::from(body.to_string()))
         .unwrap()
+}
+
+fn assert_denied(status: StatusCode, body: &serde_json::Value) {
+    assert!(status.is_client_error(), "{status}: {body}");
+    assert!(body.get("data").is_none(), "{body}");
 }
 
 fn engagement(expected_version: i64) -> serde_json::Value {
@@ -185,6 +225,59 @@ async fn grant_marketing_without_finance_read(p: &review::Prepared) {
     .unwrap();
 }
 
+async fn grant_second_company(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
+         SELECT 'finance-fixture-a-company2',user_id,role,modules_json,'company2',valid_from,valid_until,version,scope_kind \
+         FROM assignments WHERE id='finance-fixture-a';\
+         INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) \
+         SELECT session_id,user_id,'company2','finance-fixture-a-company2',assignment_version,revision,expires_at,updated_at \
+         FROM active_work_contexts WHERE user_id='fixture-a' AND company_id='company' AND assignment_id='finance-fixture-a'",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+    let now = p.system.scenario.clock.now().get();
+    let expires = now + 3_600_000;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) \
+         VALUES('company2','sales-marketing',1,'active',0,{expires},1,'Synthetic reviewed marketing purchase','public synthetic evidence',{now}),\
+               ('company2','sales',1,'active',0,{expires},1,'Synthetic reviewed sales dependency','public synthetic evidence',{now}),\
+               ('company2','inventory',1,'active',0,{expires},1,'Synthetic reviewed inventory dependency','public synthetic evidence',{now}),\
+               ('company2','finance',1,'active',0,{expires},1,'Synthetic reviewed finance dependency','public synthetic evidence',{now});\
+         INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+         SELECT 'marketing-grant2-'||package_id,company_id,package_id,'fixture-a','synthetic-request',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),{now} \
+         FROM company_package_grants WHERE company_id='company2' AND package_id IN ('sales-marketing','sales','inventory','finance')"
+    )))
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
+async fn seed_second_company_marketing(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
+         VALUES('company2','company','acme-second','Synthetic Acme Second',NULL,'company2',NULL,'active') ON CONFLICT DO NOTHING;\
+         INSERT INTO marketing_assets(id,company_id,kind,name,configuration_json,preview_json,status,created_by,reviewed_by,version,created_at,updated_at) \
+         VALUES('form-company-2','company2','form','Second lead form','{\"consentRequired\":true}','{}','active','fixture-a','fixture-b',1,10,10),\
+               ('form-other','other-company','form','Other lead form','{\"consentRequired\":true}','{}','active','fixture-a','fixture-b',1,10,10) ON CONFLICT DO NOTHING;\
+         INSERT INTO marketing_asset_events(id,asset_id,version,action,actor_id,reason,status,created_at) \
+         VALUES('activation-company-2','form-company-2',1,'activate','fixture-b','approved','active',10),\
+               ('activation-other','form-other',1,'activate','fixture-b','approved','active',10) ON CONFLICT DO NOTHING;\
+         INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) \
+         VALUES('campaign-autumn-2','company2','AUTUMN2','Second demand','fixture-a',10) ON CONFLICT DO NOTHING;\
+         INSERT INTO marketing_lead_candidates(id,company_id,branch_id,department_id,form_id,form_version,contact_name,contact_detail,consent_evidence,attribution_json,brief,status,crm_lead_id,created_by,reviewed_by,version,created_at,updated_at) \
+         VALUES('candidate-2','company2','branch',NULL,'form-company-2',1,'Synthetic second','Synthetic channel','Synthetic consent','{\"campaign\":\"AUTUMN2\",\"source\":\"web\"}','Synthetic brief','pending',NULL,'fixture-a',NULL,1,100,100),\
+               ('candidate-other','other-company','branch',NULL,'form-other',1,'Synthetic other','Synthetic channel','Synthetic consent','{\"campaign\":\"AUTUMN\",\"source\":\"web\"}','Synthetic brief','pending',NULL,'fixture-a',NULL,1,100,100) ON CONFLICT DO NOTHING;\
+         INSERT INTO marketing_engagement_events(id,candidate_id,version,event_type,channel,evidence,actor_id,created_at) \
+         VALUES('submission-2','candidate-2',1,'form_submit','web','evidence','fixture-a',100),\
+               ('submission-other','candidate-other',1,'form_submit','web','evidence','fixture-a',100) ON CONFLICT DO NOTHING",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
 async fn seed_marketing(p: &review::Prepared) {
     // The captured activation row is the read-side form binding: bound
     // candidate reads require an `activate` event at the captured version
@@ -223,13 +316,31 @@ async fn seed_marketing_review_assets(p: &review::Prepared) {
     .unwrap();
 }
 
+fn single_company_configuration() -> MarketingConfiguration {
+    MarketingConfiguration::new(
+        erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+        erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+    )
+}
+
+fn multi_company_configuration() -> MarketingConfiguration {
+    MarketingConfiguration::with_companies(
+        erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+        BTreeSet::from([
+            erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+            erpx_platform_shared_server::public::CompanyId::new("company2").unwrap(),
+        ]),
+    )
+}
+
 fn router(p: &review::Prepared) -> axum::Router {
+    lead_router(p, single_company_configuration())
+}
+
+fn lead_router(p: &review::Prepared, configuration: MarketingConfiguration) -> axum::Router {
     let service = MarketingService::new(
         p.authorizer.clone(),
-        MarketingConfiguration::new(
-            erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
-            erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
-        ),
+        configuration,
         p.system.scenario.clock.clone(),
     );
     let backend = MarketingBackend::new(
@@ -247,12 +358,16 @@ fn router(p: &review::Prepared) -> axum::Router {
 }
 
 fn command_router(p: &review::Prepared) -> axum::Router {
+    lead_command_router(p, single_company_configuration())
+}
+
+fn lead_command_router(
+    p: &review::Prepared,
+    configuration: MarketingConfiguration,
+) -> axum::Router {
     let service = MarketingService::new(
         p.authorizer.clone(),
-        MarketingConfiguration::new(
-            erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
-            erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
-        ),
+        configuration,
         p.system.scenario.clock.clone(),
     );
     let backend = MarketingBackend::new(
@@ -1501,6 +1616,278 @@ async fn marketing_campaign_cost_link_revoked_finance_replay_denied_before_repla
             1
         );
         assert_eq!(effects(&p, "cost-link-revoked-replay").await, (1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marketing_lead_http_selects_second_enrolled_company_and_denies_spoofed_contexts() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_marketing(&p).await;
+        grant_second_company(&p).await;
+        seed_marketing(&p).await;
+        seed_second_company_marketing(&p).await;
+        let db = p.system.holdings[0].raw();
+        let second_company = "company2";
+        let second_assignment = "finance-fixture-a-company2";
+        let app = lead_router(&p, multi_company_configuration());
+        let commands = lead_command_router(&p, multi_company_configuration());
+
+        let (status, assets) = get_for(
+            &app,
+            "/api/v1/holdings/acme/marketing/assets",
+            &p,
+            second_company,
+            second_assignment,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{assets}");
+        assert_eq!(assets["data"]["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(assets["data"]["assets"][0]["id"], "form-company-2");
+
+        let (status, detail) = get_for(
+            &app,
+            "/api/v1/holdings/acme/marketing/leads/candidate-2",
+            &p,
+            second_company,
+            second_assignment,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        assert_eq!(detail["data"]["candidate"]["id"], "candidate-2");
+        assert_eq!(detail["data"]["history"].as_array().unwrap().len(), 1);
+
+        let (missing_status, missing) = get_for(
+            &app,
+            "/api/v1/holdings/acme/marketing/leads/candidate-missing",
+            &p,
+            second_company,
+            second_assignment,
+        )
+        .await;
+        assert_eq!(missing_status, StatusCode::NOT_FOUND, "{missing}");
+        for path in [
+            "/api/v1/holdings/acme/marketing/leads/candidate-1",
+            "/api/v1/holdings/acme/marketing/leads/candidate-other",
+        ] {
+            let (status, body) =
+                get_for(&app, path, &p, second_company, second_assignment).await;
+            assert_eq!(status, missing_status, "{path}: {body}");
+            assert_eq!(body, missing, "{path}: {body}");
+            assert!(!body.to_string().contains("Synthetic"), "{body}");
+        }
+
+        let path = "/api/v1/holdings/acme/marketing/leads/candidate-2/changes";
+        let recorded = commands
+            .clone()
+            .oneshot(command_request_for(
+                path,
+                &p,
+                "engagement-company2",
+                engagement(1),
+                second_company,
+                second_assignment,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(recorded.status(), StatusCode::OK);
+        let recorded = json(recorded).await;
+        assert_eq!(recorded["data"]["id"], "candidate-2");
+        assert_eq!(recorded["data"]["version"], 2);
+        assert_eq!(effects(&p, "engagement-company2").await, (1, 1, 1));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_engagement_events WHERE candidate_id='candidate-2'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT version FROM marketing_lead_candidates WHERE id='candidate-1'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            1
+        );
+
+        let replay = commands
+            .clone()
+            .oneshot(command_request_for(
+                path,
+                &p,
+                "engagement-company2",
+                engagement(1),
+                second_company,
+                second_assignment,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::OK);
+        assert_eq!(json(replay).await["data"]["version"], 2);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_engagement_events WHERE candidate_id='candidate-2'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(effects(&p, "engagement-company2").await, (1, 1, 1));
+
+        let single = router(&p);
+        let (status, assets) = get(&single, "/api/v1/holdings/acme/marketing/assets", &p).await;
+        assert_eq!(status, StatusCode::OK, "{assets}");
+        assert_eq!(assets["data"]["assets"][0]["id"], "form-company");
+
+        let (status, body) = get_for(
+            &app,
+            "/api/v1/holdings/acme/marketing/leads/candidate-2",
+            &p,
+            second_company,
+            "finance-fixture-a",
+        )
+        .await;
+        assert_denied(status, &body);
+        assert!(!body.to_string().contains("Synthetic second"), "{body}");
+
+        let denied = commands
+            .clone()
+            .oneshot(command_request_for(
+                path,
+                &p,
+                "engagement-spoofed",
+                engagement(2),
+                second_company,
+                "finance-fixture-a",
+            ))
+            .await
+            .unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_denied(status, &denied);
+
+        let replay = commands
+            .clone()
+            .oneshot(command_request_for(
+                path,
+                &p,
+                "engagement-company2",
+                engagement(1),
+                second_company,
+                "finance-fixture-a",
+            ))
+            .await
+            .unwrap();
+        let status = replay.status();
+        let replay = json(replay).await;
+        assert_denied(status, &replay);
+
+        let (status, body) = get_for(
+            &app,
+            "/api/v1/holdings/acme/marketing/leads/candidate-other",
+            &p,
+            "other-company",
+            second_assignment,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "MARKETING_SCOPE_REQUIRED", "{body}");
+        assert!(body.get("data").is_none(), "{body}");
+        assert!(!body.to_string().contains("Synthetic other"), "{body}");
+
+        let denied = commands
+            .clone()
+            .oneshot(command_request_for(
+                path,
+                &p,
+                "engagement-other-company",
+                engagement(2),
+                "other-company",
+                second_assignment,
+            ))
+            .await
+            .unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(
+            denied["error"]["code"],
+            "MARKETING_SCOPE_REQUIRED",
+            "{denied}"
+        );
+        assert!(denied.get("data").is_none(), "{denied}");
+
+        let (status, body) = get_for(
+            &single,
+            "/api/v1/holdings/acme/marketing/leads/candidate-2",
+            &p,
+            second_company,
+            second_assignment,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "MARKETING_SCOPE_REQUIRED", "{body}");
+        assert!(body.get("data").is_none(), "{body}");
+        assert!(!body.to_string().contains("Synthetic second"), "{body}");
+
+        let denied = command_router(&p)
+            .oneshot(command_request_for(
+                path,
+                &p,
+                "engagement-single-company",
+                engagement(2),
+                second_company,
+                second_assignment,
+            ))
+            .await
+            .unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(
+            denied["error"]["code"],
+            "MARKETING_SCOPE_REQUIRED",
+            "{denied}"
+        );
+        assert!(denied.get("data").is_none(), "{denied}");
+
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT version FROM marketing_lead_candidates WHERE id='candidate-2'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_engagement_events WHERE candidate_id='candidate-2'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_engagement_events WHERE candidate_id='candidate-1'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(effects(&p, "engagement-company2").await, (1, 1, 1));
+        assert_eq!(effects(&p, "engagement-spoofed").await, (0, 0, 0));
+        assert_eq!(effects(&p, "engagement-other-company").await, (0, 0, 0));
+        assert_eq!(effects(&p, "engagement-single-company").await, (0, 0, 0));
     })
     .await;
 }
