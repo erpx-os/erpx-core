@@ -511,7 +511,7 @@ impl Tree {
         let node = self
             .live()
             .into_iter()
-            .find(|idx| self.els[idx].tag == "button" && self.text_of(idx).trim() == label)
+            .find(|idx| self.els[*idx].tag == "button" && self.text_of(*idx).trim() == label)
             .expect("button element");
         self.id_of(node)
     }
@@ -520,7 +520,7 @@ impl Tree {
         let node = self
             .live()
             .into_iter()
-            .find(|idx| self.els[idx].tag == tag)
+            .find(|idx| self.els[*idx].tag == tag)
             .expect("element by tag");
         self.id_of(node)
     }
@@ -1009,4 +1009,60 @@ fn quality_inspect_bad_ack_not_landed_readback_stays_retryable() {
         header(&posts[0], "idempotency-key"),
         "retry minted a duplicate key: {posts:?}"
     );
+}
+
+#[test]
+fn quality_cancel_request_posts_once_and_records() {
+    install();
+    let rec = Rec::scripted(
+        &retry_workspace_body(),
+        vec![Ok(TransportResponse {
+            status: 200,
+            body: r#"{"data":{"id":"hold-1","holdId":"hold-1","cancellationId":"quality-cancel-key-1","status":"cancel_pending","version":4}}"#
+                .to_owned(),
+        })],
+    );
+    rec.set_detail(&retry_detail_body(false));
+    let mut dom = VirtualDom::new_with_props(
+        retry_root,
+        RetryProps {
+            rec: rec.clone(),
+        },
+    );
+    let mut tree = Tree::new();
+    let mut texts = Vec::new();
+    let mutations = dom.rebuild_to_vec();
+    collect_texts(&mut texts, &mutations);
+    tree.apply(mutations);
+    pump(&mut dom, &mut tree, &mut texts);
+    assert!(tree.has_button("Open hold"), "hold list missing: {texts:?}");
+    press(&mut dom, &tree, "Open hold");
+    pump(&mut dom, &mut tree, &mut texts);
+    assert!(
+        tree.has_button("Request cancellation"),
+        "cancel panel missing: {texts:?}"
+    );
+    fill(&mut dom, &mut tree, &mut texts, "Hold created in error");
+    press(&mut dom, &tree, "Request cancellation");
+    pump(&mut dom, &mut tree, &mut texts);
+    assert!(
+        live_text(&tree).contains("Cancellation recorded"),
+        "cancellation was not recorded: {texts:?}"
+    );
+    let posts = rec.posts();
+    assert_eq!(posts.len(), 1, "cancel submit count: {posts:?}");
+    assert!(
+        posts[0].1.ends_with("/hold-1/cancel"),
+        "cancel target differs: {posts:?}"
+    );
+    assert!(
+        posts[0].0.contains(r#""action":"request""#),
+        "cancel action differs: {posts:?}"
+    );
+    assert!(
+        posts[0].0.contains(r#""expectedVersion":3"#),
+        "cancel version differs: {posts:?}"
+    );
+    let key = header(&posts[0], "idempotency-key");
+    assert!(key.is_some_and(|key| !key.is_empty()), "missing key: {posts:?}");
 }

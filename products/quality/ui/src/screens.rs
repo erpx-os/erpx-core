@@ -6,9 +6,9 @@ use erpx_client::wire::valid_command_key;
 use erpx_client::{Context, ContextIdentity, Transport};
 
 use crate::port::{
-    Config, Detail, Field, Hold, HttpQualityPort, InspectionInput, InspectionReceipt,
-    MeasurementInput, Metric, QualityError, QualityPort, ReleaseInput, ReleaseReceipt,
-    derived_result, is_loopback_http, valid_slug,
+    CancelInput, CancelReceipt, Config, Detail, Field, Hold, HttpQualityPort, InspectionInput,
+    InspectionReceipt, MeasurementInput, Metric, QualityError, QualityPort, ReleaseInput,
+    ReleaseReceipt, derived_result, is_loopback_http, valid_slug,
 };
 
 const CSS: &str = ".q-root{font-family:var(--ui-font-sans,system-ui,sans-serif);color:var(--ui-ink-strong,#17202b);background:var(--ui-card,#fff)}\
@@ -136,8 +136,16 @@ pub fn retry_ready(pending: bool, uncertain: bool) -> bool {
     !pending && uncertain
 }
 
-pub fn settle_ready(pending: bool, inspect: &View, release: &ReleaseView) -> bool {
-    pending && !matches!(inspect, View::Sending) && !matches!(release, ReleaseView::Sending)
+pub fn settle_ready(
+    pending: bool,
+    inspect: &View,
+    release: &ReleaseView,
+    cancel: &CancelView,
+) -> bool {
+    pending
+        && !matches!(inspect, View::Sending)
+        && !matches!(release, ReleaseView::Sending)
+        && !matches!(cancel, CancelView::Sending)
 }
 
 pub fn failed_can_reload(error: &QualityError) -> bool {
@@ -148,6 +156,54 @@ pub fn failed_can_reload(error: &QualityError) -> bool {
 }
 
 pub fn same_release(left: &ReleaseAttempt, right: &ReleaseAttempt) -> bool {
+    left.config == right.config && left.hold_id == right.hold_id && left.input == right.input
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CancelAttempt {
+    pub config: Config,
+    pub hold_id: String,
+    pub input: CancelInput,
+    pub key: String,
+    pub edits: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CancelView {
+    Ready,
+    Sending,
+    Uncertain(QualityError),
+    Failed(QualityError),
+    Recorded(CancelReceipt, bool),
+}
+
+pub fn cancel_view_for(
+    attempt: Option<&CancelAttempt>,
+    result: Option<&Result<Option<CancelReceipt>, QualityError>>,
+    edits: u64,
+) -> CancelView {
+    let Some(attempt) = attempt else {
+        return CancelView::Ready;
+    };
+    match result {
+        None | Some(Ok(None)) => CancelView::Sending,
+        Some(Ok(Some(receipt))) => CancelView::Recorded(receipt.clone(), edits == attempt.edits),
+        Some(Err(error)) if is_uncertain(error) => CancelView::Uncertain(error.clone()),
+        Some(Err(error)) => CancelView::Failed(error.clone()),
+    }
+}
+
+pub fn cancel_plan(view: &CancelView, same: bool) -> AttemptPlan {
+    match view {
+        CancelView::Uncertain(_) if same => AttemptPlan::Replay,
+        CancelView::Uncertain(_) => AttemptPlan::Blocked,
+        CancelView::Recorded(_, _) if same => AttemptPlan::Replay,
+        CancelView::Sending => AttemptPlan::Blocked,
+        _ => AttemptPlan::Mint,
+    }
+}
+
+pub fn same_cancel(left: &CancelAttempt, right: &CancelAttempt) -> bool {
     left.config == right.config && left.hold_id == right.hold_id && left.input == right.input
 }
 
@@ -197,6 +253,20 @@ pub fn build_release(
 ) -> Result<ReleaseInput, (Option<Field>, QualityError)> {
     let input = ReleaseInput {
         expected_version: hold.version,
+        reason: reason.to_owned(),
+    };
+    let field = input.invalid_field();
+    input.normalized().map_err(|error| (field, error))
+}
+
+pub fn build_cancel(
+    hold: &Hold,
+    action: Option<&str>,
+    reason: &str,
+) -> Result<CancelInput, (Option<Field>, QualityError)> {
+    let input = CancelInput {
+        expected_version: hold.version,
+        action: action.unwrap_or_default().to_owned(),
         reason: reason.to_owned(),
     };
     let field = input.invalid_field();
@@ -441,6 +511,10 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
     let mut local_error = use_signal(|| None::<(Option<Field>, QualityError)>);
     let mut inspect_attempt = use_signal(|| None::<Attempt>);
     let mut release_attempt = use_signal(|| None::<ReleaseAttempt>);
+    let mut cancel_attempt = use_signal(|| None::<CancelAttempt>);
+    let mut cancel_reason = use_signal(String::new);
+    let mut cancel_choice = use_signal(|| None::<String>);
+    let mut cedits = use_signal(|| 0u64);
     let mut bound = use_signal(|| port.clone());
     let bound_now = bound.read().clone();
     if !Arc::ptr_eq(&bound_now, &port) || bound_now.scope_stamp() != port.scope_stamp() {
@@ -515,6 +589,27 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
             }
         }
     });
+    let cancel_res = use_resource(move || {
+        let p = bound.read().clone();
+        async move {
+            let stamp = flight_stamp(&p);
+            match cancel_attempt.read().clone() {
+                Some(want) => {
+                    let key = want.key.clone();
+                    let outcome = p
+                        .cancel(&want.config, &want.hold_id, &want.input, &want.key)
+                        .map(Some);
+                    let current = stamp == flight_stamp(&bound.read())
+                        && cancel_attempt
+                            .read()
+                            .as_ref()
+                            .is_some_and(|now| now.key == key);
+                    guard_none(current, outcome)
+                }
+                None => Ok(None),
+            }
+        }
+    });
     use_effect(move || {
         let inspect_now = view_for(
             inspect_attempt.read().as_ref(),
@@ -526,7 +621,12 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
             (*release_res.read()).as_ref(),
             *redits.read(),
         );
-        if settle_ready(*pending.read(), &inspect_now, &release_now) {
+        let cancel_now = cancel_view_for(
+            cancel_attempt.read().as_ref(),
+            (*cancel_res.read()).as_ref(),
+            *cedits.read(),
+        );
+        if settle_ready(*pending.read(), &inspect_now, &release_now, &cancel_now) {
             pending.set(false);
         }
     });
@@ -538,10 +638,14 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
         values.set(BTreeMap::new());
         edits.set(0);
         redits.set(0);
+        cedits.set(0);
         pending.set(false);
         local_error.set(None);
         inspect_attempt.set(None);
         release_attempt.set(None);
+        cancel_attempt.set(None);
+        cancel_reason.set(String::new());
+        cancel_choice.set(None);
         let mut d = detail_res;
         d.restart();
     });
@@ -553,10 +657,14 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
         values.set(BTreeMap::new());
         edits.set(0);
         redits.set(0);
+        cedits.set(0);
         pending.set(false);
         local_error.set(None);
         inspect_attempt.set(None);
         release_attempt.set(None);
+        cancel_attempt.set(None);
+        cancel_reason.set(String::new());
+        cancel_choice.set(None);
         let mut d = detail_res;
         d.restart();
     });
@@ -567,10 +675,14 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
         values.set(BTreeMap::new());
         edits.set(0);
         redits.set(0);
+        cedits.set(0);
         pending.set(false);
         local_error.set(None);
         inspect_attempt.set(None);
         release_attempt.set(None);
+        cancel_attempt.set(None);
+        cancel_reason.set(String::new());
+        cancel_choice.set(None);
         let mut d = detail_res;
         d.restart();
         let mut w = ws_res;
@@ -649,6 +761,7 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
             },
         }
     });
+    let cancel_config = config.clone();
     let on_release = Callback::new(move |_: ()| {
         if *pending.read() {
             return;
@@ -715,6 +828,77 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
             },
         }
     });
+    let on_cancel = Callback::new(move |action: Option<String>| {
+        if *pending.read() {
+            return;
+        }
+        let Some(hold_id) = selected.read().clone() else {
+            return;
+        };
+        let detail_now = match (*detail_res.read()).clone() {
+            Some(Ok(Some(detail))) => detail,
+            _ => return,
+        };
+        let view_now = cancel_view_for(
+            cancel_attempt.read().as_ref(),
+            (*cancel_res.read()).as_ref(),
+            *cedits.read(),
+        );
+        if matches!(view_now, CancelView::Sending) {
+            return;
+        }
+        let action = action.or_else(|| cancel_choice.read().clone());
+        let built = build_cancel(
+            &detail_now.hold,
+            action.as_deref(),
+            &cancel_reason.read(),
+        );
+        let input = match built {
+            Ok(input) => input,
+            Err((field, error)) => {
+                local_error.set(Some((field, error)));
+                return;
+            }
+        };
+        let candidate = CancelAttempt {
+            config: cancel_config.clone(),
+            hold_id,
+            input,
+            key: String::new(),
+            edits: *cedits.read(),
+        };
+        let same = cancel_attempt
+            .read()
+            .clone()
+            .is_some_and(|current| same_cancel(&current, &candidate));
+        match cancel_plan(&view_now, same) {
+            AttemptPlan::Replay => {
+                local_error.set(None);
+                pending.set(true);
+                let mut s = cancel_res;
+                s.restart();
+            }
+            AttemptPlan::Blocked => {
+                local_error.set(Some((
+                    None,
+                    QualityError::Invalid(
+                        "Retry the submitted cancellation first. Your newer reason is still here."
+                            .into(),
+                    ),
+                )));
+            }
+            AttemptPlan::Mint => match mint_key("cancel") {
+                Some(key) => {
+                    local_error.set(None);
+                    cancel_attempt.set(Some(CancelAttempt { key, ..candidate }));
+                    pending.set(true);
+                    let mut s = cancel_res;
+                    s.restart();
+                }
+                None => local_error.set(Some((None, unavailable_key()))),
+            },
+        }
+    });
     let on_retry_inspect = Callback::new(move |_: ()| {
         let view_now = view_for(
             inspect_attempt.read().as_ref(),
@@ -745,6 +929,21 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
             s.restart();
         }
     });
+    let on_retry_cancel = Callback::new(move |_: ()| {
+        let view_now = cancel_view_for(
+            cancel_attempt.read().as_ref(),
+            (*cancel_res.read()).as_ref(),
+            *cedits.read(),
+        );
+        if cancel_attempt.read().is_some()
+            && retry_ready(*pending.read(), matches!(view_now, CancelView::Uncertain(_)))
+        {
+            local_error.set(None);
+            pending.set(true);
+            let mut s = cancel_res;
+            s.restart();
+        }
+    });
     let ws_snapshot = (*ws_res.read()).clone();
     let detail_snapshot = (*detail_res.read()).clone();
     let inspect_view_now = view_for(
@@ -757,6 +956,13 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
         (*release_res.read()).as_ref(),
         *redits.read(),
     );
+    let cancel_view_now = cancel_view_for(
+        cancel_attempt.read().as_ref(),
+        (*cancel_res.read()).as_ref(),
+        *cedits.read(),
+    );
+    let cancel_reason_now = cancel_reason.read().clone();
+    let cancel_choice_now = cancel_choice.read().clone();
     let selected_now = selected.read().clone();
     let evidence_now = evidence.read().clone();
     let reason_now = reason.read().clone();
@@ -894,6 +1100,9 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
                                             local_now.clone(),
                                             &inspect_view_now,
                                             &release_view_now,
+                                            &cancel_view_now,
+                                            cancel_reason_now.clone(),
+                                            cancel_choice_now.clone(),
                                             derived_now,
                                             evidence,
                                             reason,
@@ -901,11 +1110,16 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
                                             values,
                                             edits,
                                             redits,
+                                            cedits,
+                                            cancel_reason,
+                                            cancel_choice,
                                             on_back,
                                             on_inspect,
                                             on_release,
+                                            on_cancel,
                                             on_retry_inspect,
                                             on_retry_release,
+                                            on_retry_cancel,
                                             on_reload,
                                         )
                                     }
@@ -916,6 +1130,57 @@ fn QualityBody(port: Arc<dyn QualityPort>, config: Config) -> Element {
                 }
             }
         }
+    }
+}
+
+#[allow(non_snake_case)]
+fn cancel_outcome(
+    view: &CancelView,
+    pending_now: bool,
+    on_retry_cancel: Callback<()>,
+    on_reload: Callback<()>,
+) -> Element {
+    match view {
+        CancelView::Ready => rsx! {},
+        CancelView::Sending => rsx! {
+            p { class: "q-muted", role: "status", "Recording cancellation…" }
+        },
+        CancelView::Uncertain(error) => rsx! {
+            div { class: "q-load-error", role: "alert",
+                p { "{error.message()}" }
+                button {
+                    class: "q-btn",
+                    type: "button",
+                    disabled: pending_now,
+                    onclick: move |_| on_retry_cancel.call(()),
+                    "Retry cancellation"
+                }
+            }
+        },
+        CancelView::Failed(error) => rsx! {
+            p { class: "q-error", role: "alert", "{error.message()}" }
+            if failed_can_reload(error) {
+                button {
+                    class: "q-btn-ghost",
+                    type: "button",
+                    onclick: move |_| on_reload.call(()),
+                    "Reload hold"
+                }
+            }
+        },
+        CancelView::Recorded(receipt, settled) => rsx! {
+            div { role: "status",
+                p { "Cancellation recorded: hold is now {status_label(&receipt.status)} (version {receipt.version})." }
+                if *settled {
+                    button {
+                        class: "q-btn-ghost",
+                        type: "button",
+                        onclick: move |_| on_reload.call(()),
+                        "Reload hold"
+                    }
+                }
+            }
+        },
     }
 }
 
@@ -931,6 +1196,9 @@ fn detail_element(
     local_now: Option<(Option<Field>, QualityError)>,
     inspect_view: &View,
     release_view: &ReleaseView,
+    cancel_view: &CancelView,
+    cancel_reason_now: String,
+    cancel_choice_now: Option<String>,
     derived_now: Option<&'static str>,
     mut evidence: Signal<String>,
     mut reason: Signal<String>,
@@ -938,11 +1206,16 @@ fn detail_element(
     mut values: Signal<BTreeMap<String, String>>,
     mut edits: Signal<u64>,
     mut redits: Signal<u64>,
+    mut cedits: Signal<u64>,
+    mut cancel_reason: Signal<String>,
+    mut cancel_choice: Signal<Option<String>>,
     on_back: Callback<()>,
     on_inspect: Callback<()>,
     on_release: Callback<()>,
+    on_cancel: Callback<Option<String>>,
     on_retry_inspect: Callback<()>,
     on_retry_release: Callback<()>,
+    on_retry_cancel: Callback<()>,
     on_reload: Callback<()>,
 ) -> Element {
     let local_field = local_now.as_ref().and_then(|(field, _)| *field);
@@ -950,6 +1223,8 @@ fn detail_element(
     let measurements_by = field_error(local_field, Field::Measurements).unwrap_or("");
     let result_by = field_error(local_field, Field::Result).unwrap_or("");
     let reason_by = field_error(local_field, Field::Reason).unwrap_or("");
+    let action_by = field_error(local_field, Field::Action).unwrap_or("");
+    let cancel_reason_by = field_error(local_field, Field::CancelReason).unwrap_or("");
     rsx! {
         section { aria_label: "Quality hold detail",
             button {
@@ -1181,6 +1456,88 @@ fn detail_element(
                     }
                 }
             }
+            if detail.hold.decision.can_cancel {
+                section { class: "q-panel", aria_label: "Request cancellation",
+                    h3 { "Request cancellation" }
+                    p { class: "q-note", "Use only for an uninspected hold created in error. Stock remains quarantined until another Quality manager approves. An inspected hold must follow quality disposition." }
+                    label { class: "q-label", "Why was this hold incorrect?"
+                        input {
+                            class: "q-input",
+                            type: "text",
+                            aria_invalid: if cancel_reason_by.is_empty() { "false" } else { "true" },
+                            aria_describedby: "{cancel_reason_by}",
+                            value: "{cancel_reason_now}",
+                            oninput: move |event| {
+                                cancel_reason.set(event.value());
+                                let bumped = cedits.read().saturating_add(1);
+                                cedits.set(bumped);
+                            },
+                        }
+                    }
+                    { cancel_outcome(cancel_view, pending_now, on_retry_cancel, on_reload) }
+                    button {
+                        class: "q-btn",
+                        type: "button",
+                        disabled: pending_now,
+                        onclick: move |_| on_cancel.call(Some("request".to_owned())),
+                        "Request cancellation"
+                    }
+                }
+            }
+            if detail.hold.decision.can_review_cancellation {
+                section { class: "q-panel", aria_label: "Review cancellation",
+                    h3 { "Review cancellation" }
+                    p { class: "q-note", "Approval removes this hold only; other holds and reservations remain in force." }
+                    div { role: "group", aria_label: "Cancellation decision",
+                        button {
+                            class: "q-btn-ghost q-choice",
+                            type: "button",
+                            aria_describedby: "{action_by}",
+                            aria_pressed: if cancel_choice_now.as_deref() == Some("reject") { "true" } else { "false" },
+                            onclick: move |_| {
+                                cancel_choice.set(Some("reject".to_owned()));
+                                let bumped = cedits.read().saturating_add(1);
+                                cedits.set(bumped);
+                            },
+                            "Reject — retain quarantine"
+                        }
+                        button {
+                            class: "q-btn-ghost q-choice",
+                            type: "button",
+                            aria_describedby: "{action_by}",
+                            aria_pressed: if cancel_choice_now.as_deref() == Some("approve") { "true" } else { "false" },
+                            onclick: move |_| {
+                                cancel_choice.set(Some("approve".to_owned()));
+                                let bumped = cedits.read().saturating_add(1);
+                                cedits.set(bumped);
+                            },
+                            "Approve cancellation"
+                        }
+                    }
+                    label { class: "q-label", "Independent evidence and reason"
+                        input {
+                            class: "q-input",
+                            type: "text",
+                            aria_invalid: if cancel_reason_by.is_empty() { "false" } else { "true" },
+                            aria_describedby: "{cancel_reason_by}",
+                            value: "{cancel_reason_now}",
+                            oninput: move |event| {
+                                cancel_reason.set(event.value());
+                                let bumped = cedits.read().saturating_add(1);
+                                cedits.set(bumped);
+                            },
+                        }
+                    }
+                    { cancel_outcome(cancel_view, pending_now, on_retry_cancel, on_reload) }
+                    button {
+                        class: "q-btn",
+                        type: "button",
+                        disabled: pending_now,
+                        onclick: move |_| on_cancel.call(None),
+                        "Record cancellation decision"
+                    }
+                }
+            }
             section { aria_label: "Inspection history",
                 h3 { "Inspections" }
                 if detail.inspections.is_empty() {
@@ -1268,18 +1625,18 @@ mod tests {
     use erpx_client::wire::valid_command_key;
 
     use super::{
-        Attempt, AttemptPlan, Field, LOCAL_ERROR_ID, ReleaseAttempt, ReleaseView, ScreenPort, View,
-        attempt_plan, bound_hint, build_inspection, build_release, context_scope, derived_preview,
+        Attempt, AttemptPlan, CancelAttempt, CancelView, Field, LOCAL_ERROR_ID, ReleaseAttempt,
+        ReleaseView, ScreenPort, View, attempt_plan, bound_hint, build_cancel, build_inspection,
+        build_release, cancel_plan, cancel_view_for, context_scope, derived_preview,
         failed_can_reload, field_error, flight_stamp, guard, guard_none, is_uncertain, mint_key,
-        passed_label,
-        quantity_text,
-        release_plan, release_view_for, result_label, retry_ready, route_config, route_stamp,
-        same_inspection,
-        same_release, settle_ready, stamp_guard, status_label, view_for,
+        passed_label, quantity_text, release_plan, release_view_for, result_label, retry_ready,
+        route_config, route_stamp, same_cancel, same_inspection, same_release, settle_ready,
+        stamp_guard, status_label, view_for,
     };
     use crate::port::{
-        Config, Decision, Detail, Hold, InspectionInput, InspectionReceipt, MeasurementInput,
-        Metric, QualityError, QualityPort, ReleaseInput, ReleaseReceipt, Workspace,
+        CancelInput, CancelReceipt, Config, Decision, Detail, Hold, InspectionInput,
+        InspectionReceipt, MeasurementInput, Metric, QualityError, QualityPort, ReleaseInput,
+        ReleaseReceipt, Workspace,
     };
 
     fn hold(version: i64, can_inspect: bool, can_release: bool) -> Hold {
@@ -1464,6 +1821,75 @@ mod tests {
         let short = build_release(&hold(4, false, true), "no").unwrap_err();
         assert_eq!(short.0, Some(Field::Reason));
         assert!(matches!(short.1, QualityError::Invalid(_)));
+    }
+
+    #[test]
+    fn build_cancel_trims_and_validates_each_action() {
+        let built = build_cancel(
+            &hold(4, false, false),
+            Some("request"),
+            "  Hold created in error  ",
+        )
+        .unwrap();
+        assert_eq!(built.expected_version, 4);
+        assert_eq!(built.action, "request");
+        assert_eq!(built.reason, "Hold created in error");
+
+        let review = build_cancel(&hold(5, false, false), Some("approve"), "Duplicate hold reported")
+            .unwrap();
+        assert_eq!(review.action, "approve");
+
+        let missing = build_cancel(&hold(4, false, false), None, "Hold created in error")
+            .unwrap_err();
+        assert_eq!(missing.0, Some(Field::Action));
+        assert!(matches!(missing.1, QualityError::Invalid(_)));
+
+        let bogus = build_cancel(&hold(4, false, false), Some("sideways"), "Hold created in error")
+            .unwrap_err();
+        assert_eq!(bogus.0, Some(Field::Action));
+
+        let short = build_cancel(&hold(4, false, false), Some("request"), "no").unwrap_err();
+        assert_eq!(short.0, Some(Field::CancelReason));
+    }
+
+    #[test]
+    fn cancel_view_and_plan_mirror_release() {
+        let want = CancelAttempt {
+            config: Config::new("https://acme.example.test", "acme")
+                .with_origin("https://acme.example.test"),
+            hold_id: "hold-1".into(),
+            input: CancelInput {
+                expected_version: 4,
+                action: "request".into(),
+                reason: "Hold created in error".into(),
+            },
+            key: "quality-cancel-key-1".into(),
+            edits: 1,
+        };
+        let recorded = CancelReceipt {
+            id: "hold-1".into(),
+            hold_id: "hold-1".into(),
+            cancellation_id: "quality-cancel-quality-cancel-key-1".into(),
+            status: "cancel_pending".into(),
+            version: 5,
+        };
+        assert_eq!(
+            cancel_view_for(Some(&want), Some(&Ok(Some(recorded.clone()))), 1),
+            CancelView::Recorded(recorded, true)
+        );
+        assert_eq!(cancel_view_for(None, None, 0), CancelView::Ready);
+        let uncertain = CancelView::Uncertain(QualityError::Unavailable("down".into()));
+        assert_eq!(cancel_plan(&uncertain, true), AttemptPlan::Replay);
+        assert_eq!(cancel_plan(&uncertain, false), AttemptPlan::Blocked);
+        assert_eq!(cancel_plan(&CancelView::Sending, true), AttemptPlan::Blocked);
+        let same = CancelAttempt {
+            key: "quality-cancel-key-9".into(),
+            ..want.clone()
+        };
+        assert!(same_cancel(&want, &same));
+        let mut changed = want.clone();
+        changed.input.action = "approve".into();
+        assert!(!same_cancel(&want, &changed));
     }
 
     #[test]
@@ -1768,24 +2194,39 @@ mod tests {
         assert!(!settle_ready(
             true,
             &View::Sending,
-            &ReleaseView::Uncertain(down())
+            &ReleaseView::Uncertain(down()),
+            &CancelView::Ready
         ));
         assert!(!settle_ready(
             true,
             &View::Uncertain(down()),
-            &ReleaseView::Sending
+            &ReleaseView::Sending,
+            &CancelView::Ready
+        ));
+        assert!(!settle_ready(
+            true,
+            &View::Uncertain(down()),
+            &ReleaseView::Ready,
+            &CancelView::Sending
         ));
         assert!(settle_ready(
             true,
             &View::Uncertain(down()),
-            &ReleaseView::Ready
+            &ReleaseView::Ready,
+            &CancelView::Ready
         ));
         assert!(settle_ready(
             true,
             &View::Ready,
-            &ReleaseView::Failed(down())
+            &ReleaseView::Failed(down()),
+            &CancelView::Ready
         ));
-        assert!(!settle_ready(false, &View::Ready, &ReleaseView::Ready));
+        assert!(!settle_ready(
+            false,
+            &View::Ready,
+            &ReleaseView::Ready,
+            &CancelView::Ready
+        ));
     }
 
     struct StubPort;
@@ -1816,6 +2257,16 @@ mod tests {
             _input: &ReleaseInput,
             _key: &str,
         ) -> Result<ReleaseReceipt, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+
+        fn cancel(
+            &self,
+            _config: &Config,
+            _hold_id: &str,
+            _input: &CancelInput,
+            _key: &str,
+        ) -> Result<CancelReceipt, QualityError> {
             Err(QualityError::Unavailable("stub".into()))
         }
     }
@@ -1870,6 +2321,16 @@ mod tests {
             _input: &ReleaseInput,
             _key: &str,
         ) -> Result<ReleaseReceipt, QualityError> {
+            Err(QualityError::Unavailable("stub".into()))
+        }
+
+        fn cancel(
+            &self,
+            _config: &Config,
+            _hold_id: &str,
+            _input: &CancelInput,
+            _key: &str,
+        ) -> Result<CancelReceipt, QualityError> {
             Err(QualityError::Unavailable("stub".into()))
         }
     }
