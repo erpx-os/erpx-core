@@ -286,4 +286,23 @@ mod tests {
             Err(CatalogError::Unavailable(_))
         ));
     }
+
+    #[test]
+    fn latest_plans_orders_by_id_and_keeps_first_on_revision_tie() {
+        let plans = vec![
+            plan("standard", 1, 90_000),
+            plan("priority", 2, 180_000),
+            plan("priority", 2, 111_111),
+            plan("priority", 1, 150_000),
+            plan("infrastructure", 1, 0),
+        ];
+        assert_eq!(
+            latest_plans(&plans),
+            vec![
+                plan("infrastructure", 1, 0),
+                plan("priority", 2, 180_000),
+                plan("standard", 1, 90_000),
+            ]
+        );
+    }
 }

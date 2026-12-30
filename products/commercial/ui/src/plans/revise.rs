@@ -195,4 +195,24 @@ mod tests {
                 if message.as_str() == "No billing account is available for this workspace, so a plan revision cannot be published."
         ));
     }
+
+    #[test]
+    fn revise_reason_rejects_disallowed_controls_but_allows_newline_tab_and_carriage_return() {
+        fn input(reason: &str) -> ReviseInput {
+            ReviseInput {
+                expected_version: 3,
+                reason: reason.to_owned(),
+                plan_id: "priority".to_owned(),
+                support_satang: 180_000,
+                plan_revision: 2,
+            }
+        }
+        assert_eq!(revise_error(&input("abc\ndef\rghi\tjkl")), None);
+        let rejected = Some(CatalogError::Invalid(
+            "Enter a reason with at least 3 characters before saving.".to_owned(),
+        ));
+        for reason in ["abc\u{0007}def", "abc\u{001b}[31mdef", "abc\u{007f}def"] {
+            assert_eq!(revise_error(&input(reason)), rejected);
+        }
+    }
 }

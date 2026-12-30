@@ -214,3 +214,43 @@ fn InvoiceVoid(port: Arc<dyn FinancePort>, detail: InvoiceDetail, done: Callback
         rsx! {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::port::{Access, Invoice};
+
+    fn detail(version: i64) -> InvoiceDetail {
+        InvoiceDetail {
+            invoice: Invoice {
+                id: "inv1".to_owned(),
+                number: "INV-1".to_owned(),
+                counterparty: "Acme".to_owned(),
+                total_minor: 500,
+                currency: "THB".to_owned(),
+                state: "draft".to_owned(),
+                due_date: None,
+                outstanding_minor: None,
+            },
+            version,
+            kind: "receivable".to_owned(),
+            source_type: "standalone".to_owned(),
+            access: Access {
+                read: true,
+                write: true,
+                approve: true,
+                pay: false,
+                role: Some("accountant".to_owned()),
+            },
+        }
+    }
+
+    #[test]
+    fn void_version_bounds_are_inclusive() {
+        assert!(can_void(&detail(1)));
+        assert!(can_void(&detail(9_007_199_254_740_990)));
+        assert!(!can_void(&detail(0)));
+        assert!(!can_void(&detail(-1)));
+        assert!(!can_void(&detail(9_007_199_254_740_991)));
+    }
+}

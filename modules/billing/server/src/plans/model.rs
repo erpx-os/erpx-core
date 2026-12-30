@@ -210,4 +210,34 @@ mod tests {
             assert_eq!(error(&command).code, "BILLING_REQUEST_INVALID");
         }
     }
+
+    #[test]
+    fn identity_binds_actor_holding_action_and_trimmed_reason() {
+        let actor = BillingActor {
+            user_id: erpx_platform_shared_server::public::UserId::new("u001").unwrap(),
+            assignment_id: erpx_platform_shared_server::public::AssignmentId::new("a001").unwrap(),
+            holding_id: None,
+            platform: true,
+            role: "platform_admin".into(),
+            expires_at: None,
+        };
+        let target = HoldingId::new("h001").unwrap();
+        let mut command = plan();
+        command.reason = "  Revised support price  ".into();
+        let identity = command.identity(&actor, &target);
+        assert!(identity.contains(r#""actor":"u001""#), "{identity}");
+        assert!(identity.contains(r#""holding":"h001""#), "{identity}");
+        assert!(identity.contains(r#""action":"revise-plan""#), "{identity}");
+        assert_eq!(
+            command.details(),
+            r#"{"planId":"standard","planRevision":1,"reason":"Revised support price","supportSatang":1000,"version":0}"#
+        );
+        assert_ne!(
+            identity,
+            command.identity(&actor, &HoldingId::new("h002").unwrap())
+        );
+        let mut other_actor = actor.clone();
+        other_actor.user_id = erpx_platform_shared_server::public::UserId::new("u002").unwrap();
+        assert_ne!(identity, command.identity(&other_actor, &target));
+    }
 }
