@@ -8,11 +8,10 @@ use crate::domain::owner_write_wave3::{
     CALLER_RECEIPT_KIND, CallerReceipt, OWNER_WRITE_OPERATION, OwnerWrite, parse_caller_receipt,
     parse_owner_write,
 };
-use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
+use serde_json::{self, Value};
 use erpx_platform_shared_server::public::{
     BusinessError, CommandKey, FailureKind, TimestampMillis,
 };
-use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -39,7 +38,6 @@ pub struct LedgerEntry<'a> {
 /// Owner repository port. The Postgres adapter is the only SQL holder.
 pub trait OwnerWriteRepository: Send {
     type Error: From<BusinessError> + Send;
-    fn connection(&mut self) -> Option<&mut PgConnection>;
     fn lock_command<'a>(&'a mut self, key: &'a str) -> OwnerWriteFuture<'a, (), Self::Error>;
     fn request_hash<'a>(
         &'a mut self,
@@ -135,7 +133,7 @@ pub async fn execute_owner_write<R: OwnerWriteRepository>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_platform_runtime_server::public::http_support::serde_json::json;
+    use serde_json::json;
 
     #[test]
     fn command_key_is_required() {

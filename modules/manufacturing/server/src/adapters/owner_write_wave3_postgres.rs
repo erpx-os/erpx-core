@@ -226,10 +226,6 @@ impl<'c> PgOwnerWrite<'c> {
 impl OwnerWriteRepository for PgOwnerWrite<'_> {
     type Error = Error;
 
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        Some(&mut *self.connection)
-    }
-
     fn lock_command<'a>(&'a mut self, key: &'a str) -> OwnerWriteFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;

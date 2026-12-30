@@ -5,7 +5,7 @@
 //! Account session resolution, the selected Company/branch scope, package
 //! admission and the serializable owner read remain composition
 //! responsibilities behind [`PlanningHttpBackend`].
-use crate::domain::planning::source_invalid;
+use erpx_planning_server::public::planning::{identifier, source_invalid};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     header, routing::get, serde_json,
@@ -167,7 +167,7 @@ fn parse_selectors(query: Option<&str>) -> Result<(Option<String>, Option<String
             "recommendation" => &mut recommendation_id,
             _ => return Err(request_invalid()),
         };
-        if slot.is_some() || value.is_empty() || !crate::domain::planning::identifier(value) {
+        if slot.is_some() || value.is_empty() || !identifier(value) {
             return Err(request_invalid());
         }
         *slot = Some(value.to_owned());

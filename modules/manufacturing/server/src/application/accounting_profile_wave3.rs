@@ -9,12 +9,11 @@ use crate::domain::accounting_profile_wave3::{
     PROFILE_CREATE_OPERATION, ProfileDraft, ProfileRow, ReviewInput, ReviewPlan, invalid,
     plan_create, plan_review, require_profile_sources,
 };
-use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value};
+use serde_json::{self, Value};
 use erpx_platform_shared_server::public::{
     BusinessError, CommandKey, FailureKind, TimestampMillis,
 };
 use serde::Serialize;
-use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -90,7 +89,6 @@ pub struct ProfileReview<'a> {
 pub trait ProfileRepository: Send {
     type Error: From<BusinessError> + Send;
 
-    fn connection(&mut self) -> Option<&mut PgConnection>;
 
     fn lock_command<'a>(&'a mut self, key: &'a str) -> ProfileFuture<'a, (), Self::Error>;
     fn request_hash<'a>(&'a mut self, identity: &'a str) -> ProfileFuture<'a, String, Self::Error>;
@@ -284,7 +282,7 @@ pub async fn review_profile<R: ProfileRepository>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_platform_runtime_server::public::http_support::serde_json::json;
+    use serde_json::json;
 
     fn actor(user: &str) -> ProfileActor {
         ProfileActor {

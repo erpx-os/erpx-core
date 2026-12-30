@@ -157,10 +157,6 @@ impl<'c> PgProfileCommand<'c> {
 impl ProfileRepository for PgProfileCommand<'_> {
     type Error = Error;
 
-    fn connection(&mut self) -> Option<&mut PgConnection> {
-        Some(&mut *self.connection)
-    }
-
     fn lock_command<'a>(&'a mut self, key: &'a str) -> ProfileFuture<'a, (), Self::Error> {
         Box::pin(async move {
             self.ready().await?;

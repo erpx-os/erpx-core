@@ -6,7 +6,6 @@
 //! Holding transaction and the selected Company scope are supplied by the
 //! composition; this module enforces the read policy and every source fact
 //! before presentation.
-use erpx_platform_runtime_server::public::http_support::serde_json;
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis,
 };

@@ -11,7 +11,7 @@ use crate::domain::specification::{
     idempotency_conflict, readback_invalid, require_reviewable, source_changed, source_invalid,
     specification_not_found,
 };
-use erpx_platform_runtime_server::public::http_support::serde_json::{self, Value, json};
+use serde_json::{self, Value, json};
 use erpx_platform_shared_server::public::{
     BusinessError, CommandKey, FailureKind, TimestampMillis,
 };
