@@ -334,6 +334,126 @@ class WorkspaceBuild(unittest.TestCase):
         times = [float(e[1]) for e in events]
         self.assertLessEqual(times[1], times[2] + 0.02, json.dumps(events))
 
+    def run_batch(self, entries, rc=0):
+        return self.run_main(["--batch", json.dumps(entries)], rc=rc)
+
+    def test_batch_help(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(self.mod.main(["--help"]), 0)
+        self.assertIn("--batch", buf.getvalue())
+        self.assertEqual(self.mod.main(["--batch"]), 2)
+        self.assertEqual(self.mod.main(["--batch", "[]", "extra"]), 2)
+        self.assertEqual(self.calls, [])
+
+    def test_batch_sequential_one_lock_ensure_once(self):
+        (self.ws / ".cargo/config.toml").write_text('rustc-wrapper = "sccache"\n')
+        lock = self.target_root() / ".workspace-build.lock"
+        states = []
+        def fake(cmd, **kw):
+            self.calls.append((list(cmd), dict(kw.get("env", {}))))
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                try:
+                    self.mod.fcntl.flock(fd, self.mod.fcntl.LOCK_EX | self.mod.fcntl.LOCK_NB)
+                    states.append("free")
+                    self.mod.fcntl.flock(fd, self.mod.fcntl.LOCK_UN)
+                except OSError:
+                    states.append("locked")
+            finally:
+                os.close(fd)
+            return FakeProc(0)
+        entries = [["cargo", "check", "-p", "a"], ["cargo", "test", "-p", "b"], ["cargo", "build", "-p", "c"]]
+        with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: self.ensure_calls.append((dict(env), sdir))):
+            self.assertEqual(self.mod.main(["--batch", json.dumps(entries)]), 0)
+        self.assertEqual([c[0] for c in self.calls], entries)
+        self.assertEqual(states, ["locked"] * 3)
+        self.assertEqual(len(self.ensure_calls), 1)
+        tr = self.target_root()
+        self.assertTrue(all(c[1]["CARGO_TARGET_DIR"] == str(tr) for c in self.calls))
+
+    def test_batch_fail_fast(self):
+        rcs = iter([0, 7, 0])
+        def fake(cmd, **kw):
+            self.calls.append((list(cmd), dict(kw.get("env", {}))))
+            return FakeProc(next(rcs))
+        entries = [["cargo", "check", "-p", "a"], ["cargo", "test", "-p", "b"], ["cargo", "check", "-p", "c"]]
+        with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: None):
+            self.assertEqual(self.mod.main(["--batch", json.dumps(entries)]), 7)
+        self.assertEqual([c[0] for c in self.calls], entries[:2])
+
+    def test_batch_dedup_consecutive_check_test_only(self):
+        a = ["cargo", "check", "-p", "a"]
+        b = ["cargo", "test", "-p", "b"]
+        c = ["cargo", "build", "-p", "c"]
+        d = ["cargo", "clippy", "-p", "d"]
+        entries = [a, a, b, b, c, c, a, d, d]
+        self.assertEqual(self.run_batch(entries), 0)
+        self.assertEqual([x[0] for x in self.calls], [a, b, c, c, a, d, d])
+
+    def test_batch_dedup_after_target_dir_canonicalization(self):
+        first = ["cargo", "check", "--target-dir=target/td"]
+        second = ["cargo", "check", "--target-dir=./target/td"]
+        self.assertEqual(self.run_batch([first, second]), 0)
+        self.assertEqual([x[0] for x in self.calls], [["cargo", "check", "--target-dir=" + str(self.target_root() / "td")]])
+
+    def test_batch_validation_before_execution(self):
+        bad = ["not json", "{}", "[]", '["cargo"]', "[[]]", "[[1]]", '[[""]]', '[["echo","hi"]]', '[["cargo"]]', '[["cargo","run"]]', '[["cargo","--locked","check"]]', '[["cargo","check","a\\u0000b"]]', '[["cargo","check","--target-dir"]]', '[["cargo","check","--target-dir="]]', json.dumps([["cargo", "check"], ["cargo", "test"], ["cargo", "check", "--target-dir=/tmp/evil"]])]
+        for raw in bad:
+            with self.subTest(raw=raw):
+                self.calls.clear()
+                with self.assertRaises(SystemExit) as cm:
+                    self.run_main(["--batch", raw])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+
+    def test_batch_stdin(self):
+        entries = [["cargo", "check", "-p", "a"]]
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(entries))):
+            self.assertEqual(self.run_main(["--batch", "-"]), 0)
+        self.assertEqual([c[0] for c in self.calls], entries)
+
+    def test_batch_preserves_jobs_and_cache_env(self):
+        with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": "target/custom", "SCCACHE_DIR": "target/cache"}):
+            self.assertEqual(self.run_batch([["cargo", "check", "-j", "2", "--locked", "-p", "a"]]), 0)
+        cmd, env = self.calls[0]
+        self.assertEqual(cmd, ["cargo", "check", "-j", "2", "--locked", "-p", "a"])
+        self.assertEqual(env["CARGO_TARGET_DIR"], str(self.target_root() / "custom"))
+        self.assertEqual(env["SCCACHE_DIR"], str(self.target_root() / "cache"))
+
+    def test_batch_signal_stops_after_current(self):
+        entries = [["cargo", "check"], ["cargo", "test"]]
+        def fake(cmd, **kw):
+            self.calls.append((list(cmd), dict(kw.get("env", {}))))
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            return FakeProc(0)
+        with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: None), mock.patch.object(os, "killpg") as killpg:
+            self.assertEqual(self.mod.main(["--batch", json.dumps(entries)]), 128 + signal.SIGTERM)
+        killpg.assert_called_once_with(FakeProc.pid, signal.SIGTERM)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_batch_integrated_single_lock_across_processes(self):
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        log = Path(self.tmp.name) / "cargo.log"
+        shim = bin_dir / "cargo"
+        shim.write_text("#!" + sys.executable + "\nimport os,sys,time\nlabel=sys.argv[2]\nopen(os.environ['FAKE_CARGO_LOG'],'a').write(f'S {label}\\n')\ntime.sleep(0.3)\nopen(os.environ['FAKE_CARGO_LOG'],'a').write(f'E {label}\\n')\n")
+        shim.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")}
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        env["FAKE_CARGO_LOG"] = str(log)
+        procs = []
+        for label in ("A", "B"):
+            batch = json.dumps([["cargo", "check", label], ["cargo", "test", label]])
+            procs.append(subprocess.Popen([sys.executable, str(self.script), "--batch", batch], cwd=self.ws, env=env))
+        self.assertEqual([p.wait(timeout=15) for p in procs], [0, 0])
+        events = [line.split() for line in log.read_text().splitlines() if line.strip()]
+        self.assertEqual([e[0] for e in events], ["S", "E", "S", "E"] * 2)
+        labels = [e[1] for e in events]
+        self.assertEqual(len(set(labels[:4])), 1, labels)
+        self.assertEqual(len(set(labels[4:])), 1, labels)
+        self.assertNotEqual(labels[0], labels[4])
+
     def test_integrated_main_subprocess(self):
         tr = self.target_root()
         bin_dir = Path(self.tmp.name) / "bin"

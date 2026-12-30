@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -10,8 +11,12 @@ import time
 import zlib
 from pathlib import Path
 
-USAGE = "usage: workspace_build.py -- <command> [args...]"
+USAGE = "usage: workspace_build.py -- <command> [args...]\n       workspace_build.py --batch '<JSON list of argv vectors>'\n       workspace_build.py --batch - < batch.json"
 TARGET_VARS = ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR")
+BUILD_SUBCOMMANDS = ("check", "test", "build", "clippy")
+DEDUP_SUBCOMMANDS = ("check", "test")
+MAX_BATCH_COMMANDS = 512
+MAX_BATCH_ARGV = 512
 
 
 def fail(msg):
@@ -151,17 +156,66 @@ def ensure_sccache(env, sccache_dir):
     fail(f"sccache server not verified for {want}: show-stats rc={second.returncode} {tail(second.stderr, second.stdout)}; --start-server rc={started.returncode} {tail(started.stderr, started.stdout)}")
 
 
+def parse_batch(text):
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        fail("invalid --batch JSON")
+    if not isinstance(data, list) or not data:
+        fail("--batch requires a non-empty JSON list of argv vectors")
+    if len(data) > MAX_BATCH_COMMANDS:
+        fail(f"--batch exceeds {MAX_BATCH_COMMANDS} commands")
+    subs = "|".join(BUILD_SUBCOMMANDS)
+    for n, cmd in enumerate(data):
+        if not isinstance(cmd, list) or not cmd:
+            fail(f"--batch[{n}] must be a non-empty argv list")
+        if len(cmd) > MAX_BATCH_ARGV:
+            fail(f"--batch[{n}] exceeds {MAX_BATCH_ARGV} arguments")
+        for tok in cmd:
+            if not isinstance(tok, str) or not tok or "\x00" in tok:
+                fail(f"--batch[{n}] argv tokens must be non-empty strings")
+        if Path(cmd[0]).name != "cargo":
+            fail(f"--batch[{n}] must invoke cargo")
+        if len(cmd) < 2 or cmd[1] not in BUILD_SUBCOMMANDS:
+            fail(f"--batch[{n}] subcommand must be cargo {subs}")
+        for i, tok in enumerate(cmd):
+            if tok == "--":
+                break
+            if tok == "--target-dir" and (i + 1 >= len(cmd) or cmd[i + 1] == "--"):
+                fail(f"--batch[{n}] --target-dir requires a value")
+            if tok.startswith("--target-dir=") and not tok.split("=", 1)[1]:
+                fail(f"--batch[{n}] --target-dir requires a value")
+    return [list(cmd) for cmd in data]
+
+
+def dedup(cmds):
+    out = []
+    for cmd in cmds:
+        if out and cmd[1] in DEDUP_SUBCOMMANDS and out[-1] == cmd:
+            continue
+        out.append(cmd)
+    return out
+
+
 def main(argv):
     if argv in (["-h"], ["--help"]):
         print(USAGE)
         return 0
-    if "--" not in argv:
-        print(USAGE, file=sys.stderr)
-        return 2
-    cmd = argv[argv.index("--") + 1:]
-    if not cmd:
-        print(USAGE, file=sys.stderr)
-        return 2
+    batch = bool(argv) and argv[0] == "--batch"
+    if batch:
+        if len(argv) != 2:
+            print(USAGE, file=sys.stderr)
+            return 2
+        cmds = parse_batch(sys.stdin.read() if argv[1] == "-" else argv[1])
+    else:
+        if "--" not in argv:
+            print(USAGE, file=sys.stderr)
+            return 2
+        cmd = argv[argv.index("--") + 1:]
+        if not cmd:
+            print(USAGE, file=sys.stderr)
+            return 2
+        cmds = [cmd]
     ws = root()
     target_root = (ws / "target").resolve()
     cwd = Path.cwd().resolve()
@@ -181,7 +235,7 @@ def main(argv):
         sccache_dir = validated(sd_raw, cwd, target_root, "SCCACHE_DIR")
     if uds_raw:
         env["SCCACHE_SERVER_UDS"] = str(validated(uds_raw, cwd, target_root, "SCCACHE_SERVER_UDS"))
-    need = needs_sccache(cmd, env, ws)
+    need = any(needs_sccache(cmd, env, ws) for cmd in cmds)
     if need:
         if env.get("SCCACHE_SERVER_UDS"):
             env.pop("SCCACHE_SERVER_PORT", None)
@@ -192,16 +246,19 @@ def main(argv):
                 env.pop("SCCACHE_SERVER_PORT", None)
             else:
                 env["SCCACHE_SERVER_PORT"] = str(20000 + zlib.crc32(str(sccache_dir.resolve()).encode()) % 10000)
-    td_args = []
-    for i, arg in enumerate(cmd):
-        if arg == "--":
-            break
-        if arg == "--target-dir" and i + 1 < len(cmd):
-            cmd[i + 1] = str(validated(cmd[i + 1], cwd, target_root, "--target-dir"))
-            td_args.append((i + 1, False))
-        elif arg.startswith("--target-dir="):
-            cmd[i] = "--target-dir=" + str(validated(arg.split("=", 1)[1], cwd, target_root, "--target-dir"))
-            td_args.append((i, True))
+    all_td = []
+    for cmd in cmds:
+        td_args = []
+        for i, arg in enumerate(cmd):
+            if arg == "--":
+                break
+            if arg == "--target-dir" and i + 1 < len(cmd):
+                cmd[i + 1] = str(validated(cmd[i + 1], cwd, target_root, "--target-dir"))
+                td_args.append((i + 1, False))
+            elif arg.startswith("--target-dir="):
+                cmd[i] = "--target-dir=" + str(validated(arg.split("=", 1)[1], cwd, target_root, "--target-dir"))
+                td_args.append((i, True))
+        all_td.append(td_args)
     target_dir.mkdir(parents=True, exist_ok=True)
     if not inside(target_dir.resolve(), target_root):
         fail("CARGO_TARGET_DIR escapes workspace target after creation")
@@ -224,11 +281,12 @@ def main(argv):
         sccache_dir = validated(sd_raw, cwd, target_root, "SCCACHE_DIR")
     if uds_raw:
         env["SCCACHE_SERVER_UDS"] = str(validated(uds_raw, cwd, target_root, "SCCACHE_SERVER_UDS"))
-    for idx, eq_form in td_args:
-        if eq_form:
-            cmd[idx] = "--target-dir=" + str(validated(cmd[idx].split("=", 1)[1], cwd, target_root, "--target-dir"))
-        else:
-            cmd[idx] = str(validated(cmd[idx], cwd, target_root, "--target-dir"))
+    for cmd, td_args in zip(cmds, all_td):
+        for idx, eq_form in td_args:
+            if eq_form:
+                cmd[idx] = "--target-dir=" + str(validated(cmd[idx].split("=", 1)[1], cwd, target_root, "--target-dir"))
+            else:
+                cmd[idx] = str(validated(cmd[idx], cwd, target_root, "--target-dir"))
     if need and not uds_raw:
         sock = sccache_dir / "server.sock"
         if len(str(sock)) <= 100:
@@ -243,6 +301,7 @@ def main(argv):
     env["SCCACHE_DIR"] = str(sccache_dir.resolve())
     if need:
         ensure_sccache(env, sccache_dir)
+    run_cmds = dedup(cmds) if batch else cmds
     child = {}
     pending = []
 
@@ -258,21 +317,31 @@ def main(argv):
 
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
         signal.signal(sig, forward)
-    proc = subprocess.Popen(cmd, env=env, start_new_session=True)
-    child["proc"] = proc
-    for signum in pending:
-        try:
-            os.killpg(proc.pid, signum)
-        except (ProcessLookupError, PermissionError):
-            pass
-    while True:
-        try:
-            rc = proc.wait()
-            break
-        except InterruptedError:
-            continue
+    for cmd in run_cmds:
+        proc = subprocess.Popen(cmd, env=env, start_new_session=True)
+        child["proc"] = proc
+        delivered = list(pending)
+        pending.clear()
+        for signum in delivered:
+            try:
+                os.killpg(proc.pid, signum)
+            except (ProcessLookupError, PermissionError):
+                pass
+        while True:
+            try:
+                rc = proc.wait()
+                break
+            except InterruptedError:
+                continue
+        child["proc"] = None
+        if rc != 0:
+            os.close(lock_fd)
+            return 128 + (-rc) if rc < 0 else rc
+        if batch and delivered:
+            os.close(lock_fd)
+            return 128 + delivered[0]
     os.close(lock_fd)
-    return 128 + (-rc) if rc < 0 else rc
+    return 0
 
 
 if __name__ == "__main__":
