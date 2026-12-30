@@ -38,6 +38,10 @@ legal-processing-worker = ["existing-business", "legal-pdf-worker","legal-docume
 name = "erpx-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "erpx"
+path = "src/cli.rs"
+
 [dependencies]
 erpx-work-projection-server = { workspace = true, optional = true }
 erpx-brand-server = { workspace = true, optional = true }

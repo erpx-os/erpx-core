@@ -11,6 +11,7 @@
 | Understand who owns a business rule | [Context map](../CONTEXT-MAP.md) and [owner contracts](contracts/next/README.md) |
 | Find a feature and its use cases | [Feature-first design and examples](../GOAL.md#feature-first) and [ADR-060](adr/ADR-060-feature-first-architecture.md) |
 | Understand an architecture decision | [ADR index](adr/README.md) |
+| Understand naming or the unified CLI | [ADR-061](adr/ADR-061-naming-and-unified-cli.md) and [naming](production-plan.md#naming) |
 | See what the Foundation team is working on | [Foundation delivery plan](production-plan.md#foundation) and [Project #1](https://github.com/orgs/erpx-os/projects/1) |
 | See the Rust backend migration plan (other branch) | [Migration-first execution](production-plan.md#rust-migration-current) — governs `codex/rust-backend-migration` only |
 | Check what has been verified | [Capability delivery matrix](status/capability-delivery-matrix.md) and [Company release criteria](contracts/next/business-readiness.md) |

@@ -14,7 +14,7 @@ Start with a business decision, identify the Module that owns its invariants, th
 
 These examples explain responsibility. They make no claim of migration or acceptance. Keep Commercial package policy separate from Commerce fulfillment. When a shared rule serves several operations, keep it under the owner and document the reason and consumers. Other contexts depend only on public interfaces.
 
-Use each module's short English guide as it is introduced. Generate discoverable feature paths, public exports, dependencies and reverse callers from the [workspace inventory](scripts/testing/rust_workspace_inventory.py). Review ambiguous ownership, invariants, transaction boundaries, affected tests and extension steps with the owner. Keep the same feature and use-case names in the UI, backend and registered tests.
+Use each module's short English guide as it is introduced. Generate discoverable feature paths, public exports, dependencies and reverse callers from the [workspace inventory](scripts/testing/rust_workspace_inventory.py). Review ambiguous ownership, invariants, transaction boundaries, affected tests and extension steps with the owner. Keep the same feature and use-case names in the UI, backend and registered tests. Naming follows short internal feature/use-case names with explicit external namespaces only when needed (for example the Finance-owned `erpx_finance` database); see [business glossary](CONTEXT.md) and [production plan naming](docs/production-plan.md#naming).
 
 ## Commercial fulfillment and accounting
 

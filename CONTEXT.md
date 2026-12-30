@@ -61,6 +61,9 @@ _Avoid_: Product subdomain, Company subdomain when referring to a Holding.
 - **Storefront App Brand** — A Company-owned short name, logo, and accent color for its installable POS and PMS apps. It identifies the daily-work app and never changes the Company's legal identity or the ERPX product brand.
 - **Document Brand Mode** — Per-print composition of Holding, Branch, or both Workspace Brands, constrained by the Branch derived from the business record. It does not change the Company that legally issues the document.
 - **Visual Endorsement** — Co-display of Holding and Branch marks with structural relationship text. It communicates organizational affiliation, not approval, authenticity, or a digital signature.
+- **ERPX Desktop** — The desktop product. Its display name is always ERPX. _Avoid_: Presenting an internal launcher name as the product name.
+- **erpx CLI** — The single command-line name for operating ERPX products, using existing public interfaces. _Avoid_: Per-product supervisor commands or placeholder operations.
+- **Product Binary** — An executable named `erpx` or `erpx-<product>`, split only when its product boundary is real. It does not by itself create a service or database. See [naming](docs/production-plan.md#naming).
 - **Organization Node** — Authoritative Company, Headquarters, Branch, Department, or Team placement with lineage and an immutable parent-scoped slug.
 - **Branch** — Local organization node representing a physical or logical site.
 - **Department** — Local organization subtree, either directly under the Holding hierarchy or nested under a Branch.

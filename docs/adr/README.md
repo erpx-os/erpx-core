@@ -81,3 +81,5 @@ Historical Rust terms and dated rollout evidence in older decisions apply to tha
 - [ADR-059 — Dioxus Foundation](ADR-059-dioxus-foundation.md)
 
 - [ADR-060 — Feature-first architecture and vertical use cases](ADR-060-feature-first-architecture.md)
+
+- [ADR-061 — Additive naming and one unified CLI](ADR-061-naming-and-unified-cli.md) — short internal business names, explicit external namespaces, retained legacy names and read-only CLI scope.

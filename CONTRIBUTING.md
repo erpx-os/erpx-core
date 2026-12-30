@@ -20,6 +20,22 @@ For the qualified Rust Service Count, use the scoped [Dev Container quickstart](
 
 Ports `3000`, `3001` and `8080` belong to other projects. The development gateway uses `3100`; app processes use `3200`–`3299`. Inspect existing listeners before starting anything and reuse a healthy authorized process. Staging and production changes require their own explicit scope.
 
+## Feature names, renames, and the `erpx` CLI
+
+Use short business names internally, with the same feature and use-case name for the Rust backend and Dioxus — for example `invoices/void.rs` — and explicit namespaces only where an external contract needs one. Before any rename, inventory old → new, owner, consumers, compatibility, and the retirement condition (including aliases) across manifests, imports, build/Dioxus output, dev/runtime, CI, tests, fixtures, architecture, docs, deploy, and external callers. See [naming](docs/production-plan.md#naming); no rename is authorized by naming alone, and `erpx-server` and legacy binaries stay preserved.
+
+Build the Unified CLI locally without starting any service, then run each read-only check separately from the checkout root:
+
+```sh
+python3 scripts/local/workspace_build.py -- cargo build --locked -p erpx-platform-composition --bin erpx
+target/debug/erpx --help
+target/debug/erpx --version
+target/debug/erpx status
+target/debug/erpx doctor
+```
+
+These checks do not start services or call live health endpoints, and they promise no broader delivery.
+
 ## Make a focused change
 
 - Keep business rules and committed calculations in the owning Rust backend. Frontend domains own interaction state, not a duplicate business authority.

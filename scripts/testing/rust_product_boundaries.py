@@ -114,6 +114,7 @@ def check(meta):
             raise ValueError(f"metadata workspace member unknown package id {unknown[0]}")
     names = set()
     dirs = set()
+    bins = {}
     for pkg in members(meta):
         if pkg["name"] in names:
             raise ValueError(f"metadata duplicate workspace package name {pkg['name']}")
@@ -122,6 +123,19 @@ def check(meta):
         if crate_dir in dirs:
             raise ValueError(f"metadata duplicate workspace package directory {crate_dir}")
         dirs.add(crate_dir)
+        for target in pkg.get("targets") or []:
+            if not isinstance(target, dict) or "bin" not in (target.get("kind") or []):
+                continue
+            bname = target.get("name")
+            if not isinstance(bname, str) or not bname:
+                continue
+            if bname in bins:
+                prev, prev_manifest = bins[bname]
+                raise ValueError(
+                    f"metadata duplicate workspace binary name {bname}: "
+                    f"{prev} ({prev_manifest}), {pkg['name']} ({pkg['manifest_path']})"
+                )
+            bins[bname] = (pkg["name"], pkg["manifest_path"])
 
 
 def scan(meta):

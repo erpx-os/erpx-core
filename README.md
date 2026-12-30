@@ -141,6 +141,29 @@ Design rules that keep the platform coherent:
   interface across standalone, embedded, and detached windows, with
   keyboard support and accessible contrast.
 
+### Naming and the `erpx` CLI
+
+Use short business names internally, with the same feature and use-case
+name for the Rust backend and Dioxus — for example `invoices/void.rs` —
+and explicit namespaces only where an external contract needs one. Before
+any rename, inventory old → new, owner, consumers, compatibility, and the
+retirement condition (including aliases) across manifests, imports,
+build/Dioxus output, dev/runtime, CI, tests, fixtures, architecture,
+docs, deploy, and external callers. See
+[naming](docs/production-plan.md#naming): no rename is authorized by
+naming alone, and `erpx-server` and legacy binaries stay preserved. The
+Unified CLI is the single `erpx` command (Desktop displays as `ERPX`);
+build it locally without starting any service, then run each read-only
+check separately from the checkout root:
+
+```sh
+python3 scripts/local/workspace_build.py -- cargo build --locked -p erpx-platform-composition --bin erpx
+target/debug/erpx --help
+target/debug/erpx --version
+target/debug/erpx status
+target/debug/erpx doctor
+```
+
 The decisions behind this design are recorded as ADRs, starting with
 [ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md),
 [ADR-059](docs/adr/ADR-059-dioxus-foundation.md) and

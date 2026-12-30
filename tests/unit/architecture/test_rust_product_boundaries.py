@@ -28,13 +28,18 @@ def dep(name, path=None, kind=None, rename=None, target=None, source=None):
     }
 
 
-def pkg(name, rel, deps=()):
+def pkg(name, rel, deps=(), targets=()):
     return {
         "id": f"path+file://{WS}/{rel}#erpx@{name}",
         "name": name,
         "manifest_path": f"{WS}/{rel}/Cargo.toml",
         "dependencies": list(deps),
+        "targets": list(targets),
     }
+
+
+def tgt(name, kind):
+    return {"name": name, "kind": [kind]}
 
 
 def meta(pkgs):
@@ -444,6 +449,63 @@ class Boundaries(unittest.TestCase):
                     code = GUARD.main([WS, "--metadata", str(path), *extra])
                 self.assertEqual(code, 2)
                 self.assertIn("metadata must be an object", err.getvalue())
+
+    def test_duplicate_workspace_binary_explicit_and_inferred_are_rejected(self):
+        cases = [
+            (
+                "explicit",
+                "erpx-edge",
+                meta(
+                    [
+                        pkg("erpx-alpha-product-ui", "products/alpha/ui", targets=[tgt("erpx-edge", "bin")]),
+                        pkg("erpx-beta-product-ui", "products/beta/ui-dioxus", targets=[tgt("erpx-edge", "bin")]),
+                    ]
+                ),
+                ["erpx-alpha-product-ui", "erpx-beta-product-ui"],
+            ),
+            (
+                "inferred",
+                "erpx-finance",
+                meta(
+                    [
+                        pkg("erpx-finance", "products/finance/ui", targets=[tgt("erpx-finance", "bin")]),
+                        pkg("erpx-finance-server", "modules/finance/server", targets=[tgt("erpx-finance", "bin")]),
+                    ]
+                ),
+                ["erpx-finance", "erpx-finance-server"],
+            ),
+        ]
+        for label, bname, payload, names in cases:
+            with self.subTest(label=label):
+                for fn in (GUARD.check, GUARD.scan, GUARD.inventory):
+                    with self.assertRaises(ValueError) as ctx:
+                        fn(payload)
+                    msg = str(ctx.exception)
+                    self.assertIn(f"duplicate workspace binary name {bname}", msg)
+                    for name in names:
+                        self.assertIn(name, msg)
+
+    def test_binary_name_shared_with_test_or_lib_is_allowed(self):
+        payload = meta(
+            [
+                pkg("erpx-alpha-product-ui", "products/alpha/ui", targets=[tgt("erpx-edge", "bin")]),
+                pkg("erpx-beta-product-ui", "products/beta/ui-dioxus", targets=[tgt("erpx-edge", "lib")]),
+                pkg("erpx-client", "platform/client", targets=[tgt("erpx-edge", "test")]),
+            ]
+        )
+        self.assertIsNone(GUARD.check(payload))
+        self.assertEqual(GUARD.hits(payload), [])
+
+    def test_nonmember_package_binary_collision_is_allowed(self):
+        payload = meta(
+            [
+                pkg("erpx-alpha-product-ui", "products/alpha/ui", targets=[tgt("erpx-edge", "bin")]),
+                pkg("erpx-outsider", "outside/erpx-outsider", targets=[tgt("erpx-edge", "bin")]),
+            ]
+        )
+        payload["workspace_members"] = payload["workspace_members"][:1]
+        self.assertIsNone(GUARD.check(payload))
+        self.assertEqual(GUARD.hits(payload), [])
 
     def test_real_workspace_inventory(self):
         meta = GUARD.load(ROOT)

@@ -108,6 +108,18 @@ Find the domain first, then the feature, then the use case. For example, Finance
 
 Continue Plan 1 on the existing PAR issues. Preserve accepted work, pending edits, prior migration evidence and working callers. Apply [ADR-060](docs/adr/ADR-060-feature-first-architecture.md) progressively. A layer-first directory is transitional evidence and earns no feature-first certification by itself.
 
+### ERPX Naming Convention and Unified CLI Architecture (PAR-01)
+
+Naming is additive in Plan 1: keep the current Plan 1 structure and both pilots, and add no new plan, layer, dependency or resource, no cosmetic bulk renames, and no service, staging, production or database changes. This spec starts neither Plan 2 nor any later plan. Detail and examples live in [production-plan naming](docs/production-plan.md#naming).
+
+- Use short business names internally, with the same feature and use-case name in the Rust backend and Dioxus, for example `invoices/void.rs`. Use explicit namespaces externally only when a name crosses a real boundary.
+- The one user-facing CLI is `erpx`; the desktop display name is always **ERPX**. `erpx-launcher` remains internal only if a launcher stays separate.
+- A Cargo package is `erpx-<owner>`, plus `-<role-or-capability>` only for a real role or capability. A library or dependency alias exists only when it is clear. An executable is `erpx` or `erpx-<product>`, for example `erpx-edge` or `erpx-finance`; a further suffix names a real role only, for example `erpx-files-worker`.
+- Preserve `erpx-server` and legacy binaries, published packages, public APIs, workspace, cache and lock resolution, and environment and deployment contracts. Split actual product binaries only in Plan 2 wave M05.
+- External examples only: repository `erpx`; the finance directory, module and CLI product `finance`; database `erpx_finance`; image `erpx/finance`; and the display name **Finance** service.
+- The target `erpx` CLI provides the four useful read-only, offline commands `--help`, `--version`, `status` and `doctor` through existing public interfaces, with no duplicate supervisor or logic and no placeholder commands. Its deferred roadmap adds `init`, `start`, `stop` and `restart [product]`, `logs`, `migrate`, `backup`, `restore`, `update` and `config`.
+- Before any rename, inventory manifests, imports, build, Dioxus, dev and runtime wiring, CI, tests, fixtures, architecture and status checks, docs, deploy and external consumers. Record old to new, owner, consumers, compatibility and the retirement condition, including aliases.
+
 <a id="feature-rollout"></a>
 
 ### Delivery order
@@ -404,6 +416,7 @@ Workers may write code, investigate and prepare tests in parallel while compile 
 - [ ] Shared code has a real owner and demonstrated consumers. No misplaced cross-owner business logic, duplicated domain rules, unnecessary layers, unused abstractions or unjustified crates remain
 - [ ] Shared Platform and Composition hold no multi-workflow business implementation gathered into central files
 - [ ] Registration and shared contracts have clear owners
+- [ ] The PAR-01 naming inventory covers manifests, imports, build, Dioxus, dev and runtime wiring, CI, tests, fixtures, checks, docs, deploy and external consumers, with old-to-new, owner, compatibility and alias retirement recorded; no rename broke a preserved contract
 - [ ] Every workflow has a verifiable file boundary and dependency boundary
 - [ ] Human and AI parallel work is demonstrated through disjoint edits to multiple features within a module, within a product and across products
 - [ ] No overlapping file writes and no build target created outside the project
@@ -428,7 +441,7 @@ Plan 2 starts immediately after the Architecture Gate passes across the whole sy
 | M02 | Shared runtime, authentication, authorization, Accounts, Shell and product discovery |
 | M03 | Workflow Engine, AI Builder, Inbox, Files and shared capabilities that are dependencies |
 | M04 | Migrate each product's workflows in parallel along the dependency graph |
-| M05 | Separate product services, database ownership and cross-product orchestration |
+| M05 | Separate product services, database ownership and cross-product orchestration — the only place actual product binaries split (`erpx-<product>`, `erpx_finance`, `erpx/<product>`), under the preserved contracts and aliases in section 2 |
 | M06 | Data migration, reconciliation, cutover and rollback |
 | M07 | Remove Next.js, React and the TypeScript business runtime |
 | M08 | Full verification, Web/macOS parity and final CI |
@@ -815,21 +828,21 @@ Update these existing acceptance criteria in place. Preserve prior evidence and 
 
 | Stable ID | Acceptance focus |
 | --- | --- |
-| PAR-01 | Map owners, features, use cases, dependencies, callers, transaction boundaries and collision hotspots from actual code and WIP |
+| PAR-01 | Map owners, features, use cases, dependencies, callers, transaction boundaries and collision hotspots from actual code and WIP, including the naming inventory in [ERPX Naming Convention and Unified CLI Architecture](#feature-first) |
 | PAR-02 | Apply single-lead handoff and exclusive worker ownership to features, use cases and shared resources |
-| PAR-03 | Enforce and measure workspace-local build caches |
-| PAR-04 | Serialize focused Cargo verification batches on the root target |
-| PAR-05 | **Backend Vertical Slice Decomposition** — Group backend responsibilities by business feature with inward dependencies and preserved transactions |
-| PAR-06 | **Dioxus Feature and Use Case Decomposition** — Group Dioxus screens, state and interactions by matching business feature |
-| PAR-07 | **Feature-owned Ports and Adapters** — Keep capability-specific ports and adapters with the owning feature and verify callers |
+| PAR-03 | Enforce and measure workspace-local build caches, preserving workspace, cache and lock resolution under package and binary names |
+| PAR-04 | Serialize focused Cargo verification batches on the root target; target `erpx` commands (`--help`, `--version`, read-only `status` and `doctor`) run through existing public interfaces with no duplicate supervisor or placeholders |
+| PAR-05 | **Backend Vertical Slice Decomposition** — Group backend responsibilities by business feature with inward dependencies and preserved transactions, using short internal business names and `erpx-<owner>` packages |
+| PAR-06 | **Dioxus Feature and Use Case Decomposition** — Group Dioxus screens, state and interactions by matching business feature, with the same short use-case names as the backend |
+| PAR-07 | **Feature-owned Ports and Adapters** — Keep capability-specific ports and adapters with the owning feature and verify callers; explicit namespaces only at real external boundaries |
 | PAR-08 | **Shared UI and Component Ownership** — Separate shared UI by component and responsibility, keeping business UI with its owner |
-| PAR-09 | **Composition and Registration Boundaries** — Partition Composition, Launcher routing and registration by product and feature |
+| PAR-09 | **Composition and Registration Boundaries** — Partition Composition, Launcher routing and registration by product and feature; one user-facing `erpx` CLI, desktop display name always ERPX, and `erpx-launcher` internal only if separate |
 | PAR-10 | **Generated SQL and Registry Partition** — Partition generated SQL and registries by feature and prove statement and positional-binding equivalence |
-| PAR-11 | **Logical Architecture Validation** — Check feature boundaries, dependency direction, ownership and conflicting edits across transition layouts |
+| PAR-11 | **Logical Architecture Validation** — Check feature boundaries, dependency direction, ownership and conflicting edits across transition layouts, including package, library-alias and executable naming |
 | PAR-12 | **AI Capability Boundaries** — Limit AI extensions to authorized public feature contracts |
-| PAR-13 | Safely retire superseded instructions, paths and obsolete caches after caller and recovery checks |
+| PAR-13 | Safely retire superseded instructions, paths and obsolete caches after caller and recovery checks, retiring old names and aliases only under their recorded condition |
 | PAR-14 | **Parallel Development Validation** — Compare both pilots and demonstrate parallel human and AI development within modules, within products and across products |
-| PAR-15 | **Full Architecture Certification** — Certify the full Architecture Gate across all workspace members with independent evidence |
+| PAR-15 | **Full Architecture Certification** — Certify the full Architecture Gate across all workspace members with independent evidence, including the naming inventory and preserved `erpx-server` and legacy-binary contracts |
 
 Split child issues by owner and product only where real work exists, using IDs such as `PAR-05-FINANCE` and `PAR-06-PEOPLE`. Check existing issues before creating any, prevent duplicates, and use GitHub parent/dependency relationships. Keep the PAR denominator separate from Foundation, ARCH, GRAPH and BUILD.
 
@@ -974,6 +987,14 @@ Humans define the goals. AI handles the work. Humans retain control.
 People should be able to describe a business goal by voice or text and follow it through to a verified outcome without operating each ERP screen. They can inspect, correct, pause or stop the work at any time.
 
 Consider these proposals only after both Plan 1 and Plan 2 are complete. Recording them adds no work or changes to either plan’s acceptance criteria. Implementation requires a separate decision. Levels 5 and 6 are working labels without milestone approval or industry-standard status. See the [production plan](docs/production-plan.md#future-plan).
+
+<a id="horizontal-scaling-readiness"></a>
+
+### Future Capability — Horizontal Scaling Readiness
+
+**Status: Planned — Not Started.** This capability sits outside Plan 1, Plan 2 and Future Plan 3. It adds no phase, gate, acceptance criterion or implementation now, and no scale, high-availability or performance claim is made. Any future decision on it is based on actual demand. There is no set phase, order, or gate for that decision. It uses the Rust backend and Dioxus feature-first vertical slices, preserved naming and the single `erpx` CLI. Full detail: [production plan — Horizontal Scaling Readiness](docs/production-plan.md#horizontal-scaling-readiness).
+
+ERPX targets user-managed single-server operation first (one independent product binary and product-owned database per product), then enterprise multi-instance operation on an operator-managed substrate. ERPX owns business logic, application security, permissions, authorization, transaction integrity, multi-instance correctness, health and configuration contracts, safe concurrency and observability. Built-in replica or node management, automatic node scheduling (automatic placement of instances on nodes; not a general scheduling feature), a custom cluster manager, a distributed scheduler or supervisor, load balancing, autoscaling, an orchestrator and a Kubernetes controller are out of scope for ERPX Core; the operator's external infrastructure owns replicas, node registration and automatic node scheduling, load balancing, autoscaling, self-healing, clusters, orchestration, networking, database replication, high availability and resource allocation. There are no `erpx scale`, `erpx cluster`, `erpx node join`, `erpx node drain`, or `erpx autoscale` commands. Optional deployment choices, each distinct, are: an optional native binary, Linux, a virtual machine (VM), Docker, and Docker Compose. No claim precedes the multi-instance verification evidence listed in the production plan.
 
 <a id="future-plan-3"></a>
 
