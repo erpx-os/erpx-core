@@ -7,17 +7,35 @@
 //! kind. No I/O, session, purchase or SQL execution lives here; the
 //! application layer resolves those facts and the Postgres adapter runs
 //! the registered statements from `public::native_read`.
-use crate::public::native_read::{
-    RD_EXEC_METRIC_IN_SERVICE_ENFORCED_BRANCH, RD_EXEC_METRIC_IN_SERVICE_ENFORCED_DEPARTMENT,
-    RD_EXEC_METRIC_IN_SERVICE_ENFORCED_DEFAULT, RD_EXEC_METRIC_IN_SERVICE_OPEN_BRANCH,
-    RD_EXEC_METRIC_IN_SERVICE_OPEN_DEPARTMENT, RD_EXEC_METRIC_IN_SERVICE_OPEN_DEFAULT,
-    RD_EXEC_METRIC_RETIREMENTS_ENFORCED_BRANCH, RD_EXEC_METRIC_RETIREMENTS_ENFORCED_DEFAULT,
-    RD_EXEC_METRIC_RETIREMENTS_ENFORCED_RETIRED, RD_EXEC_METRIC_RETIREMENTS_OPEN_BRANCH,
-    RD_EXEC_METRIC_RETIREMENTS_OPEN_DEFAULT, RD_EXEC_METRIC_RETIREMENTS_OPEN_RETIRED,
-    RD_METRIC_SOURCE_ENFORCED_ASSETS, RD_METRIC_SOURCE_ENFORCED_WORK,
-    RD_METRIC_SOURCE_OPEN_ASSETS, RD_METRIC_SOURCE_OPEN_WORK,
-};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+
+/// Metric source rows retired from the TypeScript `assetMetricSource`
+/// composition (lane 915). Open mode is the fixed all-rows projection;
+/// enforced mode is the metric-clock CTE over current assignment authority
+/// and the history purchase predicate, per source table.
+pub const RD_METRIC_SOURCE_OPEN_ASSETS: &str = "asset-metric-source-open-operational-assets";
+pub const RD_METRIC_SOURCE_OPEN_WORK: &str = "asset-metric-source-open-maintenance-work";
+pub const RD_METRIC_SOURCE_ENFORCED_ASSETS: &str = "asset-metric-source-enforced-operational-assets";
+pub const RD_METRIC_SOURCE_ENFORCED_WORK: &str = "asset-metric-source-enforced-maintenance-work";
+
+// Executive metric breakdown reads (misc12 census: mode x collapsed label;
+// active-assets and asset-condition-location share the in-service branch).
+pub const RD_EXEC_METRIC_IN_SERVICE_OPEN_DEFAULT: &str = "asset-exec-metric-in-service-open-default";
+pub const RD_EXEC_METRIC_IN_SERVICE_OPEN_BRANCH: &str = "asset-exec-metric-in-service-open-branch";
+pub const RD_EXEC_METRIC_IN_SERVICE_OPEN_DEPARTMENT: &str = "asset-exec-metric-in-service-open-department";
+pub const RD_EXEC_METRIC_IN_SERVICE_ENFORCED_DEFAULT: &str = "asset-exec-metric-in-service-enforced-default";
+pub const RD_EXEC_METRIC_IN_SERVICE_ENFORCED_BRANCH: &str = "asset-exec-metric-in-service-enforced-branch";
+pub const RD_EXEC_METRIC_IN_SERVICE_ENFORCED_DEPARTMENT: &str = "asset-exec-metric-in-service-enforced-department";
+
+// Executive retirements breakdown reads. The RETIRED label kind serves the
+// department breakdown and every other unhandled breakdown; epoch range
+// bounds ride the honest FromMs/ToMs channels after the scope binds.
+pub const RD_EXEC_METRIC_RETIREMENTS_OPEN_DEFAULT: &str = "asset-exec-metric-retirements-open-default";
+pub const RD_EXEC_METRIC_RETIREMENTS_OPEN_BRANCH: &str = "asset-exec-metric-retirements-open-branch";
+pub const RD_EXEC_METRIC_RETIREMENTS_OPEN_RETIRED: &str = "asset-exec-metric-retirements-open-retired";
+pub const RD_EXEC_METRIC_RETIREMENTS_ENFORCED_DEFAULT: &str = "asset-exec-metric-retirements-enforced-default";
+pub const RD_EXEC_METRIC_RETIREMENTS_ENFORCED_BRANCH: &str = "asset-exec-metric-retirements-enforced-branch";
+pub const RD_EXEC_METRIC_RETIREMENTS_ENFORCED_RETIRED: &str = "asset-exec-metric-retirements-enforced-retired";
 
 /// The six metric ids the retained TypeScript `assetMetricSource` accepts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

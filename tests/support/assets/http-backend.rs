@@ -592,7 +592,10 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
                         let outcome = {
                             let mut register = PgAssetRegister::new(connection, actor.clone())
                                 .with_cost_provider(cost);
-                            if operation == "asset.retire-request" {
+                            if matches!(
+                                operation.as_str(),
+                                "asset.retire-request" | "asset.retire-approve"
+                            ) {
                                 register = register.with_retirement_work_source(TestRetirementSource);
                             }
                             let outcome = match parsed {

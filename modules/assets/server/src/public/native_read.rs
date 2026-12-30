@@ -10,6 +10,17 @@ use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransac
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, RecordId};
 use sqlx::{Connection, PgConnection};
 
+pub use crate::domain::asset_metric::{
+    RD_EXEC_METRIC_IN_SERVICE_ENFORCED_BRANCH, RD_EXEC_METRIC_IN_SERVICE_ENFORCED_DEPARTMENT,
+    RD_EXEC_METRIC_IN_SERVICE_ENFORCED_DEFAULT, RD_EXEC_METRIC_IN_SERVICE_OPEN_BRANCH,
+    RD_EXEC_METRIC_IN_SERVICE_OPEN_DEPARTMENT, RD_EXEC_METRIC_IN_SERVICE_OPEN_DEFAULT,
+    RD_EXEC_METRIC_RETIREMENTS_ENFORCED_BRANCH, RD_EXEC_METRIC_RETIREMENTS_ENFORCED_DEFAULT,
+    RD_EXEC_METRIC_RETIREMENTS_ENFORCED_RETIRED, RD_EXEC_METRIC_RETIREMENTS_OPEN_BRANCH,
+    RD_EXEC_METRIC_RETIREMENTS_OPEN_DEFAULT, RD_EXEC_METRIC_RETIREMENTS_OPEN_RETIRED,
+    RD_METRIC_SOURCE_ENFORCED_ASSETS, RD_METRIC_SOURCE_ENFORCED_WORK,
+    RD_METRIC_SOURCE_OPEN_ASSETS, RD_METRIC_SOURCE_OPEN_WORK,
+};
+
 /// Operation id a future native owner-read transport will advertise.
 pub const OWNER_READ_OPERATION: &str = "assets.owner-read.v1";
 
@@ -28,14 +39,6 @@ pub const RD_ATTACHMENT_DESCRIPTOR: &str = "asset-attachment-descriptor";
 pub const RD_FINANCIAL_PHYSICAL_SOURCE: &str = "asset-financial-physical-source";
 pub const RD_FINANCIAL_PHYSICAL_LINKS: &str = "asset-financial-physical-links";
 pub const RD_METRIC_PERMISSION: &str = "asset-metric-permission";
-/// Metric source rows retired from the TypeScript `assetMetricSource`
-/// composition (lane 915). Open mode is the fixed all-rows projection;
-/// enforced mode is the metric-clock CTE over current assignment authority
-/// and the history purchase predicate, per source table.
-pub const RD_METRIC_SOURCE_OPEN_ASSETS: &str = "asset-metric-source-open-operational-assets";
-pub const RD_METRIC_SOURCE_OPEN_WORK: &str = "asset-metric-source-open-maintenance-work";
-pub const RD_METRIC_SOURCE_ENFORCED_ASSETS: &str = "asset-metric-source-enforced-operational-assets";
-pub const RD_METRIC_SOURCE_ENFORCED_WORK: &str = "asset-metric-source-enforced-maintenance-work";
 pub const RD_PURCHASE_PERMISSION_READ: &str = "asset-purchase-permission-read";
 pub const RD_PURCHASE_PERMISSION_WRITE: &str = "asset-purchase-permission-write";
 pub const RD_ASSET_EXISTS: &str = "asset-source-exists";
@@ -53,25 +56,6 @@ pub const RD_WORK_OWNER_SOURCE: &str = "maintenance-work-owner-source";
 pub const RD_WORK_OWNER_FILE_SOURCE: &str = "maintenance-work-owner-file-source";
 pub const RD_PLAN_OWNER_SOURCE: &str = "maintenance-plan-owner-source";
 pub const RD_PLAN_OWNER_FILE_SOURCE: &str = "maintenance-plan-owner-file-source";
-
-// Executive metric breakdown reads (misc12 census: mode x collapsed label;
-// active-assets and asset-condition-location share the in-service branch).
-pub const RD_EXEC_METRIC_IN_SERVICE_OPEN_DEFAULT: &str = "asset-exec-metric-in-service-open-default";
-pub const RD_EXEC_METRIC_IN_SERVICE_OPEN_BRANCH: &str = "asset-exec-metric-in-service-open-branch";
-pub const RD_EXEC_METRIC_IN_SERVICE_OPEN_DEPARTMENT: &str = "asset-exec-metric-in-service-open-department";
-pub const RD_EXEC_METRIC_IN_SERVICE_ENFORCED_DEFAULT: &str = "asset-exec-metric-in-service-enforced-default";
-pub const RD_EXEC_METRIC_IN_SERVICE_ENFORCED_BRANCH: &str = "asset-exec-metric-in-service-enforced-branch";
-pub const RD_EXEC_METRIC_IN_SERVICE_ENFORCED_DEPARTMENT: &str = "asset-exec-metric-in-service-enforced-department";
-
-// Executive retirements breakdown reads. The RETIRED label kind serves the
-// department breakdown and every other unhandled breakdown; epoch range
-// bounds ride the honest FromMs/ToMs channels after the scope binds.
-pub const RD_EXEC_METRIC_RETIREMENTS_OPEN_DEFAULT: &str = "asset-exec-metric-retirements-open-default";
-pub const RD_EXEC_METRIC_RETIREMENTS_OPEN_BRANCH: &str = "asset-exec-metric-retirements-open-branch";
-pub const RD_EXEC_METRIC_RETIREMENTS_OPEN_RETIRED: &str = "asset-exec-metric-retirements-open-retired";
-pub const RD_EXEC_METRIC_RETIREMENTS_ENFORCED_DEFAULT: &str = "asset-exec-metric-retirements-enforced-default";
-pub const RD_EXEC_METRIC_RETIREMENTS_ENFORCED_BRANCH: &str = "asset-exec-metric-retirements-enforced-branch";
-pub const RD_EXEC_METRIC_RETIREMENTS_ENFORCED_RETIRED: &str = "asset-exec-metric-retirements-enforced-retired";
 
 // Private attachment actor-current probe (authority x HR appointment),
 // mirroring the Manufacturing nullable-channel slice: SessionId and the
