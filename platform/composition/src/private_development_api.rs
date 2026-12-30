@@ -26310,7 +26310,7 @@ if !finance_payment_export_targets.is_empty() {
                 erpx_identity_access_server::public::iam_roles_http::iam_roles_reviews_http_router(
                     iam_roles_targets,
                 )
-                .map_err(|_| "PRIVATE_API_IDENTITY_ACCESS_CONFIGURATION_INVALID")?,
+                .map_err(|_| "PRIVATE_API_IAM_ROLES_CONFIGURATION_INVALID")?,
             );
         }
         if !position_gpo_targets.is_empty() {
@@ -26352,7 +26352,7 @@ if !finance_payment_export_targets.is_empty() {
                 erpx_identity_access_server::public::people_access_http::people_relationships_http_router(
                     people_relationship_targets,
                 )
-                .map_err(|_| "PRIVATE_API_IDENTITY_ACCESS_CONFIGURATION_INVALID")?,
+                .map_err(|_| "PRIVATE_API_PEOPLE_RELATIONSHIPS_CONFIGURATION_INVALID")?,
             );
         }
         if !people_grants_targets.is_empty() {
@@ -26360,7 +26360,7 @@ if !finance_payment_export_targets.is_empty() {
                 erpx_identity_access_server::public::people_grants_http::people_grants_http_router(
                     people_grants_targets,
                 )
-                .map_err(|_| "PRIVATE_API_IDENTITY_ACCESS_CONFIGURATION_INVALID")?,
+                .map_err(|_| "PRIVATE_API_PEOPLE_GRANTS_CONFIGURATION_INVALID")?,
             );
         }
         if !user_management_targets.is_empty() {
