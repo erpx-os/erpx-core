@@ -12631,10 +12631,10 @@ impl<T: Transport> HttpFinancePort<T> {
         }
     }
 
-    fn field_sales_receipt_data(
+    fn field_receipt_workspace(
         &self,
         id: &str,
-    ) -> Result<Option<SalesReceiptDetail>, FinanceError> {
+    ) -> Result<(Context, String, Value), FinanceError> {
         let stale = || FinanceError::Unavailable(STALE_SCOPE.into());
         let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
         let held = self.held_context().ok_or_else(stale)?;
@@ -12667,11 +12667,46 @@ impl<T: Transport> HttpFinancePort<T> {
         if !field_receipt_context_ok(root.get("context"), &held, user.as_deref()) {
             return Err(stale());
         }
+        Ok((held, stamp, root))
+    }
+
+    fn field_sales_receipt_data(
+        &self,
+        id: &str,
+    ) -> Result<Option<SalesReceiptDetail>, FinanceError> {
+        let stale = || FinanceError::Unavailable(STALE_SCOPE.into());
+        let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
+        let (held, stamp, root) = self.field_receipt_workspace(id)?;
         let detail = field_sales_receipt_of(&root, id, held.company()).ok_or_else(malformed)?;
         if !self.stamp_live(&stamp) {
             return Err(stale());
         }
         Ok(Some(detail))
+    }
+
+    fn field_sales_receipt_export_data(
+        &self,
+        id: &str,
+    ) -> Result<Option<SalesReceiptExportData>, FinanceError> {
+        let stale = || FinanceError::Unavailable(STALE_SCOPE.into());
+        let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
+        let (held, stamp, root) = self.field_receipt_workspace(id)?;
+        let detail = field_sales_receipt_of(&root, id, held.company()).ok_or_else(malformed)?;
+        let export = root.get("export").ok_or_else(malformed)?;
+        let content = req_text(export, "content").ok_or_else(malformed)?;
+        let sha256 = req_text(export, "sha256").ok_or_else(malformed)?;
+        let document_number = req_text(export, "document_number").ok_or_else(malformed)?;
+        if sha256 != detail.sha256 || document_number != detail.document_number {
+            return Err(malformed());
+        }
+        if !self.stamp_live(&stamp) {
+            return Err(stale());
+        }
+        Ok(Some(SalesReceiptExportData {
+            content,
+            sha256,
+            document_number,
+        }))
     }
 
     fn sales_receipt_export_data(
@@ -12683,12 +12718,28 @@ impl<T: Transport> HttpFinancePort<T> {
             return Err(FinanceError::Invalid("sales receipt id is required".into()));
         }
         let suffix = format!("/sales/receipts/{}/export", escape(id));
-        let Some(reply) = self.get_opt(&suffix, &["RECEIPT_NOT_FOUND"])? else {
-            return Ok(None);
-        };
-        let export = sales_receipt_export_of(&data_of(&reply.body)?)
-            .ok_or_else(|| FinanceError::Unavailable("malformed sales receipt export".into()))?;
-        Ok(Some(export))
+        match self.send(&suffix) {
+            Ok(reply) => {
+                let malformed =
+                    || FinanceError::Unavailable("malformed sales receipt export".into());
+                let data = data_of(&reply.body)?;
+                let export = sales_receipt_export_of(&data).ok_or_else(malformed)?;
+                Ok(Some(export))
+            }
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if code == "RECEIPT_NOT_FOUND" => Ok(None),
+            Err(FetchError::Http {
+                status: 503,
+                code: Some(code),
+                ..
+            }) if code == "NATIVE_FINANCE_RECEIPT_REQUIRED" => {
+                self.field_sales_receipt_export_data(id)
+            }
+            Err(error) => Err(error.into_error()),
+        }
     }
 
     fn issue_sales_receipt_record(
@@ -39800,6 +39851,60 @@ mod detail_tests {
             "{}",
             calls[2]
         );
+    }
+
+    #[test]
+    fn field_sales_receipt_export_fallback_reads_native_workspace_on_exact_code() {
+        let (port, seen) = field_receipt_port(field_receipt_replies(field_receipt_body()));
+        let export = run(port.export_sales_receipt("receipt-1"))
+            .expect("read")
+            .expect("some");
+        assert_eq!(export.document_number, "RCP-1");
+        assert_eq!(
+            export.sha256,
+            "343ff44b2369ce922e222cbbbea4e44c57e53b32f531ca633478083fc3fa134c"
+        );
+        assert_eq!(
+            export.content,
+            "<!doctype html><html lang=\"en\"><title>Receipt RCP-1</title>"
+        );
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls[0].ends_with("/finance/sales/receipts/receipt-1/export"),
+            "{}",
+            calls[0]
+        );
+        assert!(
+            calls[1].ends_with("/finance/sales/receipts/receipt-1/runtime"),
+            "{}",
+            calls[1]
+        );
+        assert!(
+            calls[2].ends_with("/finance/sales/receipts/receipt-1/workspace"),
+            "{}",
+            calls[2]
+        );
+        drop(calls);
+        let mut cancelled = field_receipt_body();
+        cancelled["data"]["status"] = serde_json::json!("cancelled");
+        cancelled["data"]["receipt"]["payment_status"] = serde_json::json!("cancelled");
+        let (port, seen) = field_receipt_port(field_receipt_replies(cancelled));
+        let export = run(port.export_sales_receipt("receipt-1"))
+            .expect("read cancelled")
+            .expect("some");
+        assert_eq!(export.document_number, "RCP-1");
+        assert_eq!(seen.lock().expect("lock").len(), 3);
+        let (port, seen) = field_receipt_port(vec![err_reply(
+            503,
+            "FINANCE_SALES_RECEIPT_UNAVAILABLE",
+            "The customer receipt is unavailable.",
+        )]);
+        assert_eq!(
+            run(port.export_sales_receipt("receipt-1")).expect_err("other code"),
+            FinanceError::Unavailable("The customer receipt is unavailable.".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]
