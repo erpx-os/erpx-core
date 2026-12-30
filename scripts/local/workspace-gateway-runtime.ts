@@ -11,7 +11,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import {readContributorActionKey, type ContributorActionApp} from "./contributor-action-keys";
 import { appDefinitions, appDirectory, appForHost, unregisteredDevelopmentProductHost } from "@erpx/platform-contracts/apps";
 import {holdingRoutingEnabled,holdingHostForHost,holdingPathMatches,contributorExactOrigin,contributorOriginProfile,originProfile,originProfileForEnvironment} from '@erpx/platform-runtime-ui/lib/holding-hosts';
-import { accountDevelopmentOrigin, activeHoldingHosts, holdingHostForHost as holdingHostForProfile } from "@erpx/platform-contracts/holding-hosts";
+import { accountDevelopmentOrigin, activeHoldingHosts, holdingHostForHost as holdingHostForProfile, holdingHostForSlug } from "@erpx/platform-contracts/holding-hosts";
 import { accountGatewayRoute, accountLoginBundleUrl, accountNativeTransportOptions, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
 import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
 import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
@@ -380,6 +380,33 @@ function target(req: IncomingMessage) {
   if(app && (settings().activeApps.includes(app.id) || options.preview!==false && previewed))return app.id;
   throw new Error("HOST_OUTSIDE_DEVELOPMENT_PROFILE");
 }
+function erpxInternalRedirectLocation(req: IncomingMessage) {
+  if (options.port !== 3100 || environment.ERPX_ENVIRONMENT !== 'local' || environment.ERPX_PRODUCT_ENVIRONMENT !== 'development' || !holdingRoutingEnabled(environment) || originProfileForEnvironment(environment) !== 'public') return null;
+  if (req.method !== 'GET' && req.method !== 'HEAD') return null;
+  if (req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === 'host').length !== 1) return null;
+  if (req.headers.host !== 'erpx-internal.jesadakorn.com') return null;
+  const canonical = holdingHostForSlug('erpx', 'public');
+  if (!canonical || canonical.holdingId !== 'h003' || canonical.holdingSlug !== 'erpx' || canonical.hostname !== 'admin.jesadakorn.com') return null;
+  const raw = req.url ?? '';
+  if (!raw || raw.includes('#')) return null;
+  const path = raw.split('?')[0] ?? '';
+  if (!path.startsWith('/') || path.startsWith('//') || path.includes('%') || /[\u0000-\u001f\u007f\\]/.test(path)) return null;
+  const seg = path.split('/').slice(1);
+  if (!seg.length || seg.some(segment => !segment || segment === '.' || segment === '..')) return null;
+  const listSlug = financeSalesReceiptListSlug(path);
+  const receiptSlug = financeSalesReceiptSlug(path);
+  const shortDetailId = seg.length === 5 && seg[0] === 'finance' && seg[1] === 'documents' && seg[2] === 'sales' && seg[3] === 'receipts' ? seg[4] : undefined;
+  const shortDetail = shortDetailId !== undefined && shortDetailId.length <= 128 && /^[A-Za-z0-9\-_.:]+$/.test(shortDetailId);
+  const allowed =
+    listSlug === 'erpx' ||
+    (receiptSlug === 'erpx' && listSlug === null) ||
+    financeReportsCompanyPageSlug(path) === 'erpx' ||
+    isFinanceSalesReceiptListShortPath(path) ||
+    shortDetail ||
+    isFinanceReportsCompanyShortPath(path);
+  if (!allowed) return null;
+  return `https://${canonical.hostname}${path}`;
+}
 function failed(res: ServerResponse, error: unknown) {
   if (error instanceof Error && error.message === 'HOLDING_ROUTE_NOT_FOUND' && !res.headersSent) { res.writeHead(404, {'Cache-Control':'private, no-store','Content-Type':'text/plain; charset=utf-8'});res.end('Not Found\n');return; }
   console.error(error instanceof Error ? error.message : "GATEWAY_REQUEST_FAILED");
@@ -387,6 +414,8 @@ function failed(res: ServerResponse, error: unknown) {
   else res.destroy();
 }
 const server = createServer(async (req, res) => {
+  const erpxInternalRedirect = erpxInternalRedirectLocation(req);
+  if (erpxInternalRedirect) { res.writeHead(307, { Location: erpxInternalRedirect, 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' }); res.end(); return; }
   const profile = originProfile();
   const browserAccount = accountGatewayRoute(req.url ?? '/', environment) && browserAccountTransportOptions(environment, options.port);
   if (browserAccount && req.headers.host === new URL(browserAccount.browserLoopbackOrigin).host) {

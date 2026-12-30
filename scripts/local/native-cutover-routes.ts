@@ -407,13 +407,48 @@ function financeSalesReceiptScopedListSlug(url: string): string | null {
   return null;
 }
 
+function financeSalesReceiptScopedDetailSlug(url: string): string | null {
+  const path = url.split('?', 1)[0]!;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return null;
+  if (decoded.split('/').some(segment => segment === '.' || segment === '..')) return null;
+  const segments = path.split('/');
+  const valid = (segment: string | undefined): segment is string => !!segment && /^[a-z0-9_-]{1,128}$/.test(segment);
+  if (segments[0] !== '' || segments[1] !== 'holdings' || !valid(segments[2])) return null;
+  let index = 3;
+  if (segments[index] === 'branches') {
+    if (!valid(segments[index + 1])) return null;
+    index += 2;
+    if (segments[index] === 'departments') {
+      if (!valid(segments[index + 1])) return null;
+      index += 2;
+    }
+  } else if (segments[index] === 'departments') {
+    if (!valid(segments[index + 1])) return null;
+    index += 2;
+  } else {
+    return null;
+  }
+  const tail = segments.slice(index);
+  if (tail.length !== 5 || tail[0] !== 'finance' || tail[1] !== 'documents' || tail[2] !== 'sales' || tail[3] !== 'receipts') return null;
+  const id = tail[4]!;
+  if (!id || id.length > 128 || id === '.' || id === '..') return null;
+  if (!/^[A-Za-z0-9\-_.:]+$/.test(id)) return null;
+  return segments[2]!;
+}
+
 export function financeSalesReceiptPagePath(url: string): boolean {
   const receipt = financeSalesReceipt(url);
-  return !!receipt?.detail && receipt.slug === 'acme';
+  return (!!receipt?.detail && receipt.slug === 'acme') || financeSalesReceiptScopedDetailSlug(url) === 'acme';
 }
 
 export function financeSalesReceiptSlug(url: string): string | null {
-  return financeSalesReceipt(url)?.slug ?? null;
+  return financeSalesReceipt(url)?.slug ?? financeSalesReceiptScopedDetailSlug(url);
 }
 
 export function financeSalesReceiptListSlug(url: string): string | null {

@@ -5,6 +5,8 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { isPmsRecordShellPath, isShellBundlePath, isSupportShellPath, pmsRecordPathSlug, proxyShellBundle, respondToShellBundleMethod, supportPathSlug } from "../../../scripts/local/native-api-proxy";
 import { accountLoginBundleUrl } from "../../../scripts/local/native-account-cutover";
 import { financeReportsCompanyPagePath, financeReportsCompanyPageSlug, financeReportsCompanyRoute, financeSalesReceiptListRoute, financeSalesReceiptListSlug, financeSalesReceiptPagePath, financeSalesReceiptSlug, isFinanceReportsCompanyShortPath, isFinanceSalesReceiptListShortPath } from "../../../scripts/local/native-cutover-routes";
+import { holdingHostForSlug, holdingRoutingEnabled } from "@erpx/platform-contracts/holding-hosts";
+import { originProfileForEnvironment } from "@erpx/platform-runtime-ui/lib/holding-hosts";
 
 describe("shell bundle path matcher", () => {
   it("matches dom and blitz indexes and assets with queries", () => {
@@ -327,6 +329,7 @@ const upstreamBase = await new Promise<URL>((resolve) => {
 const HOLDING_SLUGS: Record<string, string> = {
   "acme.jesadakorn.com": "acme",
   "northstar.jesadakorn.com": "northstar",
+  "admin.jesadakorn.com": "erpx",
 };
 
 function gatewayWith(base: URL) {
@@ -923,6 +926,119 @@ describe("finance reports company route", () => {
   });
 });
 
+describe("finance sales receipt scoped detail path matchers", () => {
+  const branchDetail = "/holdings/acme/branches/main/finance/documents/sales/receipts/r-1";
+  const departmentDetail = "/holdings/acme/departments/ops/finance/documents/sales/receipts/r-1";
+  const bothDetail = "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r-1";
+
+  it("permits branch, department and both scoped detail shapes with queries for any holding slug", () => {
+    for (const url of [branchDetail, `${branchDetail}?tab=overview`, `${branchDetail}?`, departmentDetail, bothDetail, `${bothDetail}?view=full`]) {
+      expect(financeSalesReceiptSlug(url), url).toBe("acme");
+      expect(financeSalesReceiptListSlug(url), url).toBeNull();
+      expect(financeSalesReceiptPagePath(url), url).toBe(true);
+    }
+    for (const [url, slug] of [
+      ["/holdings/erpx/branches/main/finance/documents/sales/receipts/r-1", "erpx"],
+      ["/holdings/erpx/departments/ops/finance/documents/sales/receipts/r-1", "erpx"],
+      ["/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts/r-1?view=full", "erpx"],
+      ["/holdings/northstar/branches/main/departments/ops/finance/documents/sales/receipts/n-1", "northstar"],
+    ] as const) {
+      expect(financeSalesReceiptSlug(url), url).toBe(slug);
+      expect(financeSalesReceiptListSlug(url), url).toBeNull();
+      expect(financeSalesReceiptPagePath(url), url).toBe(false);
+    }
+    expect(financeSalesReceiptSlug(`/holdings/acme/branches/${"b".repeat(128)}/finance/documents/sales/receipts/r-1`), "128 branch").toBe("acme");
+    expect(financeSalesReceiptSlug(`/holdings/acme/departments/${"d".repeat(128)}/finance/documents/sales/receipts/r-1`), "128 department").toBe("acme");
+    expect(financeSalesReceiptSlug(`/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/${"r".repeat(128)}`), "128 id").toBe("acme");
+    expect(financeSalesReceiptSlug("/holdings/acme/branches/bkk-1_2/departments/ops-3/finance/documents/sales/receipts/receipt:2026.01_1-9"), "punctuation branch department id").toBe("acme");
+    expect(financeSalesReceiptPagePath("/holdings/acme/branches/bkk-1_2/departments/ops-3/finance/documents/sales/receipts/receipt:2026.01_1-9"), "acme punctuation page").toBe(true);
+    expect(financeSalesReceiptPagePath("/holdings/erpx/branches/bkk-1_2/departments/ops-3/finance/documents/sales/receipts/receipt:2026.01_1-9"), "erpx punctuation page").toBe(false);
+  });
+
+  it("keeps scoped detail out of the list slug and route while scoped lists stay lists", () => {
+    for (const url of [branchDetail, departmentDetail, bothDetail]) {
+      expect(financeSalesReceiptListSlug(url), url).toBeNull();
+      expect(financeSalesReceiptListRoute({ url, holdingSlug: "acme", env: receiptListEnv }), url).toBeUndefined();
+    }
+    for (const [url, slug] of [
+      ["/holdings/acme/branches/main/finance/documents/sales/receipts", "acme"],
+      ["/holdings/acme/departments/ops/finance/documents/sales/receipts?tab=open", "acme"],
+      ["/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts", "erpx"],
+    ] as const) {
+      expect(financeSalesReceiptListSlug(url), url).toBe(slug);
+    }
+    expect(financeSalesReceiptListRoute({ url: "/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts", holdingSlug: "erpx", env: receiptListEnv })).toEqual({ kind: "finance-sales-receipt-list", holdingSlug: "erpx", alias: "scoped", url: "/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts" });
+  });
+
+  it("rejects malformed scoped detail branch, department and id segments", () => {
+    const both = (id: string) => `/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/${id}`;
+    for (const url of [
+      "/holdings/acme/branches/MAIN/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/departments/OPS/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/departments/OPS/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/branches/main/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/departments/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/departments/ops/branches/main/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches//main/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/@record/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/@record/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/departments/ops/@record/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/departments/ops/@record/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/companies/co-1/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/companies/co-1/finance/documents/sales/receipts/r-1",
+      "/holdings/ACME/branches/main/departments/ops/finance/documents/sales/receipts/r-1",
+      `/holdings/${"a".repeat(129)}/branches/main/finance/documents/sales/receipts/r-1`,
+      `/holdings/acme/branches/${"b".repeat(129)}/finance/documents/sales/receipts/r-1`,
+      `/holdings/acme/departments/${"d".repeat(129)}/finance/documents/sales/receipts/r-1`,
+      `/holdings/acme/branches/main/departments/${"d".repeat(129)}/finance/documents/sales/receipts/r-1`,
+      "/holdings/acme/Branches/main/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/Departments/ops/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/departments/ops/Finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/departments/ops/finance/documents/sales/Receipts/r-1",
+      `${bothDetail}/`,
+      `${bothDetail}/overview`,
+      `${bothDetail}#frag`,
+      both(""),
+      both(".."),
+      both("."),
+      both("%2e%2e"),
+      both("a%2f1"),
+      both("has%20space"),
+      both("r\\1"),
+      both("r 1"),
+      both("r\t1"),
+      both("%72%31"),
+      both("receipt%2d1"),
+      both("r".repeat(129)),
+      "/holdings/acme/branches/%6dain/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/departments/%6fps/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/departments/%6fps/finance/documents/sales/receipts/r-1",
+      "/holdings/%61cme/branches/main/departments/ops/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/main/finance/%2e/documents/sales/receipts/r-1",
+      "/holdings/acme/branches/%256dain/finance/documents/sales/receipts/r-1",
+    ]) {
+      expect(financeSalesReceiptSlug(url), url).toBeNull();
+      expect(financeSalesReceiptListSlug(url), url).toBeNull();
+      expect(financeSalesReceiptPagePath(url), url).toBe(false);
+    }
+  });
+
+  it("wires scoped detail through the acme page gate and any-holding slug gate in the workspace gateway", () => {
+    const source = readFileSync(new URL("../../../scripts/local/workspace-gateway-runtime.ts", import.meta.url), "utf8");
+    expect(source).toContain("financeSalesReceiptPagePath(requestUrl)");
+    expect(source).toContain("holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== 'acme'");
+    expect(source).toContain("financeSalesReceiptSlug(requestUrl)");
+    expect(source).toContain("holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== financeSalesReceiptAnyHoldingSlug");
+    const detail = source.indexOf("financeSalesReceiptPagePath(requestUrl)");
+    const anyHolding = source.indexOf("financeSalesReceiptSlug(requestUrl)");
+    const list = source.indexOf("const receiptListRoute = financeSalesReceiptListRoute");
+    expect(detail).toBeGreaterThanOrEqual(0);
+    expect(anyHolding).toBeGreaterThan(detail);
+    expect(list).toBeGreaterThan(anyHolding);
+  });
+});
+
 describe("finance development cutover gateway routing", () => {
   it("wires the company report, independent receipt detail and receipt list branches with host and loop guards", () => {
     const source = readFileSync(new URL("../../../scripts/local/workspace-gateway-runtime.ts", import.meta.url), "utf8");
@@ -1245,6 +1361,378 @@ describe("finance development cutover proxy", () => {
       expect(finSeen.url).toBeUndefined();
     } finally {
       await missing.close();
+    }
+  });
+
+  it("proxies gated scoped receipt detail for branch, department and both scopes on the h001 acme host", async () => {
+    const gw = await startFinanceGateway({ receipt: true });
+    try {
+      for (const url of [
+        "/holdings/acme/branches/main/finance/documents/sales/receipts/r-1",
+        "/holdings/acme/departments/ops/finance/documents/sales/receipts/r-1?tab=overview",
+        "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r-1?view=full",
+      ]) {
+        resetFin();
+        const res = await callFin(gw.port, url);
+        expect(res.status, url).toBe(200);
+        expect(res.body, url).toBe("<html>finance</html>");
+        expect(finSeen, url).toMatchObject({ method: "GET", url, host: "acme.jesadakorn.com" });
+        expect(finSeen.forged, url).toBeUndefined();
+      }
+      resetFin();
+      const head = await callFin(gw.port, "/holdings/acme/departments/ops/finance/documents/sales/receipts/r-1", "HEAD");
+      expect(head.status).toBe(200);
+      expect(head.body).toBe("");
+      expect(finSeen.method).toBe("HEAD");
+      expect(finSeen.url).toBe("/holdings/acme/departments/ops/finance/documents/sales/receipts/r-1");
+      resetFin();
+      const post = await callFin(gw.port, "/holdings/acme/branches/main/finance/documents/sales/receipts/r-1", "POST");
+      expect(post.status).toBe(405);
+      expect(post.headers.allow).toBe("GET, HEAD");
+      expect(finSeen.method).toBeUndefined();
+      expect(finSeen.url).toBeUndefined();
+      resetFin();
+      const foreign = await callFin(gw.port, "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r-1", "GET", "northstar.jesadakorn.com");
+      expect(foreign.status).toBe(404);
+      expect(finSeen.method).toBeUndefined();
+      expect(finSeen.url).toBeUndefined();
+      resetFin();
+      const otherHolding = await callFin(gw.port, "/holdings/northstar/branches/main/departments/ops/finance/documents/sales/receipts/n-1");
+      expect(otherHolding.status).toBe(418);
+      expect(otherHolding.body).toBe("fallback");
+      expect(finSeen.method).toBeUndefined();
+      expect(finSeen.url).toBeUndefined();
+    } finally {
+      await gw.close();
+    }
+  });
+
+  it("serves gated scoped receipt detail under any-holding with a strict h003 erpx host slug", async () => {
+    const gw = await startFinanceGateway({ anyHolding: true });
+    try {
+      for (const [url, host] of [
+        ["/holdings/erpx/branches/main/finance/documents/sales/receipts/r-1", "admin.jesadakorn.com"],
+        ["/holdings/erpx/departments/ops/finance/documents/sales/receipts/r-1", "admin.jesadakorn.com"],
+        ["/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts/r-1?view=full", "admin.jesadakorn.com"],
+        ["/holdings/northstar/departments/ops/finance/documents/sales/receipts/n-1", "northstar.jesadakorn.com"],
+        ["/holdings/acme/branches/main/finance/documents/sales/receipts/r-1", "acme.jesadakorn.com"],
+      ] as const) {
+        resetFin();
+        const res = await callFin(gw.port, url, "GET", host);
+        expect(res.status, `${host} ${url}`).toBe(200);
+        expect(res.body, `${host} ${url}`).toBe("<html>finance</html>");
+        expect(finSeen, url).toMatchObject({ method: "GET", url, host });
+        expect(finSeen.forged, url).toBeUndefined();
+      }
+      for (const method of ["GET", "HEAD", "POST"]) {
+        resetFin();
+        const cross = await callFin(gw.port, "/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts/r-1", method, "acme.jesadakorn.com");
+        expect(cross.status, `${method} cross`).toBe(404);
+        expect(finSeen.method, `${method} cross`).toBeUndefined();
+        expect(finSeen.url, `${method} cross`).toBeUndefined();
+      }
+      for (const [url, host] of [
+        ["/holdings/acme/branches/main/finance/documents/sales/receipts/r-1", "admin.jesadakorn.com"],
+        ["/holdings/erpx/branches/main/finance/documents/sales/receipts/r-1", "unknown.example.test"],
+        ["/holdings/erpx/departments/ops/finance/documents/sales/receipts/r-1", "ADMIN.jesadakorn.com"],
+      ] as const) {
+        resetFin();
+        const res = await callFin(gw.port, url, "GET", host);
+        expect(res.status, `${host} ${url}`).toBe(404);
+        expect(finSeen.method, `${host} ${url}`).toBeUndefined();
+        expect(finSeen.url, `${host} ${url}`).toBeUndefined();
+      }
+      resetFin();
+      const missing = await callFin(gw.port, "/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts/r-1", "GET", null);
+      expect([400, 404]).toContain(missing.status);
+      expect(finSeen.method).toBeUndefined();
+      expect(finSeen.url).toBeUndefined();
+      for (const method of ["POST", "PUT"]) {
+        resetFin();
+        const write = await callFin(gw.port, "/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts/r-1", method, "admin.jesadakorn.com");
+        expect(write.status, method).toBe(405);
+        expect(write.headers.allow, method).toBe("GET, HEAD");
+        expect(finSeen.method, method).toBeUndefined();
+        expect(finSeen.url, method).toBeUndefined();
+      }
+    } finally {
+      await gw.close();
+    }
+  });
+
+  it("fails closed on malformed scoped receipt detail ids and shapes under the detail bridges", async () => {
+    const gw = await startFinanceGateway({ anyHolding: true });
+    try {
+      for (const url of [
+        `/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/${"r".repeat(129)}`,
+        "/holdings/acme/branches/main/finance/documents/sales/receipts/%2e%2e",
+        "/holdings/acme/departments/ops/finance/documents/sales/receipts/a%2f1",
+        "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r-1/",
+        "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r-1/overview",
+        "/holdings/acme/branches/MAIN/finance/documents/sales/receipts/r-1",
+        "/holdings/acme/branches/%6dain/finance/documents/sales/receipts/r-1",
+        "/holdings/acme/branches/main/departments/ops/@record/finance/documents/sales/receipts/r-1",
+      ]) {
+        resetFin();
+        const res = await callFin(gw.port, url);
+        expect(res.status, url).toBe(418);
+        expect(res.body, url).toBe("fallback");
+        expect(finSeen.method, url).toBeUndefined();
+        expect(finSeen.url, url).toBeUndefined();
+      }
+      resetFin();
+      const post = await callFin(gw.port, "/holdings/acme/branches/main/finance/documents/sales/receipts/%2e%2e", "POST");
+      expect(post.status).toBe(418);
+      expect(finSeen.method).toBeUndefined();
+      expect(finSeen.url).toBeUndefined();
+    } finally {
+      await gw.close();
+    }
+  });
+
+  it("does not capture scoped receipt detail under the list bridge alone or with every bridge disabled", async () => {
+    const listOnly = await startFinanceGateway({ list: true });
+    try {
+      for (const url of [
+        "/holdings/acme/branches/main/finance/documents/sales/receipts/r-1",
+        "/holdings/acme/departments/ops/finance/documents/sales/receipts/r-1?tab=overview",
+        "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r-1",
+      ]) {
+        resetFin();
+        const res = await callFin(listOnly.port, url);
+        expect(res.status, url).toBe(418);
+        expect(res.body, url).toBe("fallback");
+        expect(finSeen.method, url).toBeUndefined();
+        expect(finSeen.url, url).toBeUndefined();
+      }
+    } finally {
+      await listOnly.close();
+    }
+    const disabled = await startFinanceGateway({});
+    try {
+      for (const url of [
+        "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r-1",
+        "/holdings/erpx/branches/main/finance/documents/sales/receipts/r-1",
+      ]) {
+        resetFin();
+        const res = await callFin(disabled.port, url, "GET", url.includes("erpx") ? "admin.jesadakorn.com" : "acme.jesadakorn.com");
+        expect(res.status, url).toBe(418);
+        expect(res.body, url).toBe("fallback");
+        expect(finSeen.method, url).toBeUndefined();
+        expect(finSeen.url, url).toBeUndefined();
+      }
+    } finally {
+      await disabled.close();
+    }
+  });
+
+  it("returns 503 when the gated scoped receipt detail edge is missing", async () => {
+    const acmeEdge = await startFinanceGateway({ receipt: true }, null);
+    try {
+      resetFin();
+      const res = await callFin(acmeEdge.port, "/holdings/acme/branches/main/finance/documents/sales/receipts/r-1");
+      expect(res.status).toBe(503);
+      expect(finSeen.method).toBeUndefined();
+      expect(finSeen.url).toBeUndefined();
+    } finally {
+      await acmeEdge.close();
+    }
+    const anyEdge = await startFinanceGateway({ anyHolding: true }, null);
+    try {
+      resetFin();
+      const res = await callFin(anyEdge.port, "/holdings/erpx/departments/ops/finance/documents/sales/receipts/r-1", "GET", "admin.jesadakorn.com");
+      expect(res.status).toBe(503);
+      expect(finSeen.method).toBeUndefined();
+      expect(finSeen.url).toBeUndefined();
+    } finally {
+      await anyEdge.close();
+    }
+  });
+});
+
+describe("erpx-internal h003 finance redirect", () => {
+  const gatewaySource = readFileSync(new URL("../../../scripts/local/workspace-gateway-runtime.ts", import.meta.url), "utf8");
+  const deps: Record<string, unknown> = {
+    options: { port: 3100 },
+    environment: { ERPX_ENVIRONMENT: "local", ERPX_PRODUCT_ENVIRONMENT: "development", ERPX_HOLDING_ROUTING: "enabled" },
+    holdingRoutingEnabled,
+    originProfileForEnvironment,
+    holdingHostForSlug,
+    financeSalesReceiptListSlug,
+    financeSalesReceiptSlug,
+    financeReportsCompanyPageSlug,
+    isFinanceSalesReceiptListShortPath,
+    isFinanceReportsCompanyShortPath,
+  };
+
+  function locationFor(overrides: Record<string, unknown> = {}) {
+    const start = gatewaySource.indexOf("function erpxInternalRedirectLocation(req: IncomingMessage)");
+    const end = gatewaySource.indexOf("\nfunction failed", start);
+    expect(start, "erpxInternalRedirectLocation definition").toBeGreaterThanOrEqual(0);
+    expect(end, "erpxInternalRedirectLocation end").toBeGreaterThan(start);
+    const code = gatewaySource.slice(start, end).replace("(req: IncomingMessage)", "(req)");
+    const merged = { ...deps, ...overrides };
+    const names = Object.keys(merged);
+    const factory = new Function(...names, `${code}\nreturn erpxInternalRedirectLocation;`) as (...args: unknown[]) => (req: unknown) => string | null;
+    return factory(...names.map((name) => merged[name]));
+  }
+
+  function requestFor(overrides: { method?: string; url?: string; host?: string | null; rawHeaders?: string[] } = {}) {
+    const host = "host" in overrides ? overrides.host : "erpx-internal.jesadakorn.com";
+    return {
+      method: overrides.method ?? "GET",
+      url: "url" in overrides ? overrides.url : "/finance/reports/company",
+      headers: { host: host ?? undefined },
+      rawHeaders: overrides.rawHeaders ?? (host === null ? [] : ["Host", host]),
+    };
+  }
+
+  const redirect = (reqOverrides: Parameters<typeof requestFor>[0] = {}, depOverrides: Record<string, unknown> = {}) =>
+    locationFor(depOverrides)(requestFor(reqOverrides));
+
+  it("wires a 307 to the canonical h003 host before other gateway handling, with the query dropped in the source", () => {
+    expect(gatewaySource).toContain("function erpxInternalRedirectLocation(req: IncomingMessage)");
+    expect(gatewaySource).toContain("options.port !== 3100 || environment.ERPX_ENVIRONMENT !== 'local' || environment.ERPX_PRODUCT_ENVIRONMENT !== 'development' || !holdingRoutingEnabled(environment) || originProfileForEnvironment(environment) !== 'public'");
+    expect(gatewaySource).toContain("req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === 'host').length !== 1");
+    expect(gatewaySource).toContain("req.headers.host !== 'erpx-internal.jesadakorn.com'");
+    expect(gatewaySource).toContain("holdingHostForSlug('erpx', 'public')");
+    expect(gatewaySource).toContain("canonical.holdingId !== 'h003' || canonical.holdingSlug !== 'erpx' || canonical.hostname !== 'admin.jesadakorn.com'");
+    expect(gatewaySource).toContain("raw.includes('#')");
+    expect(gatewaySource).toContain("path.startsWith('//') || path.includes('%')");
+    expect(gatewaySource).toContain("return `https://${canonical.hostname}${path}`;");
+    expect(gatewaySource).toContain("res.writeHead(307, { Location: erpxInternalRedirect, 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' })");
+    const handler = gatewaySource.indexOf("const erpxInternalRedirect = erpxInternalRedirectLocation(req);");
+    expect(handler).toBeGreaterThanOrEqual(0);
+    expect(handler).toBeLessThan(gatewaySource.indexOf("const profile = originProfile();"));
+    expect(holdingHostForSlug("erpx", "public")).toMatchObject({ holdingId: "h003", holdingSlug: "erpx", hostname: "admin.jesadakorn.com" });
+  });
+
+  it("allows only the exact approved h003 finance paths, for GET and HEAD, and never retains the query", () => {
+    const approved = [
+      "/holdings/erpx/finance/documents/sales/receipts",
+      "/holdings/erpx/branches/main/finance/documents/sales/receipts",
+      "/holdings/erpx/departments/ops/finance/documents/sales/receipts",
+      "/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts",
+      "/holdings/erpx/finance/documents/sales/receipts/r-1",
+      "/holdings/erpx/branches/main/finance/documents/sales/receipts/r-1",
+      "/holdings/erpx/departments/ops/finance/documents/sales/receipts/r-1",
+      "/holdings/erpx/branches/main/departments/ops/finance/documents/sales/receipts/r-1",
+      "/holdings/erpx/finance/reports/company",
+      "/finance/documents/sales/receipts",
+      "/finance/documents/sales/receipts/r-1",
+      "/finance/documents/sales/receipts/receipt:2026.01_1-9",
+      `/finance/documents/sales/receipts/${"r".repeat(128)}`,
+      "/finance/reports/company",
+    ];
+    for (const path of approved) {
+      const expected = `https://admin.jesadakorn.com${path}`;
+      expect(redirect({ url: path }), path).toBe(expected);
+      expect(redirect({ url: path, method: "HEAD" }), `HEAD ${path}`).toBe(expected);
+      for (const suffix of ["?tab=overview", "?token=synthetic-secret&next=https://evil.example/phish", "?"]) {
+        const location = redirect({ url: `${path}${suffix}` });
+        expect(location, `${path}${suffix}`).toBe(expected);
+        expect(location, `${path}${suffix}`).not.toContain("?");
+        expect(location, `${path}${suffix}`).not.toContain("synthetic-secret");
+      }
+    }
+  });
+
+  it("rejects other-holding erpx lookalikes and unrelated finance paths on the alias host", () => {
+    for (const url of [
+      "/holdings/acme/finance/documents/sales/receipts",
+      "/holdings/northstar/finance/documents/sales/receipts/n-1",
+      "/holdings/acme/finance/reports/company",
+      "/holdings/ezze/finance/reports/company",
+      "/holdings/erpx2/finance/reports/company",
+      "/holdings/ERPX/finance/reports/company",
+      "/holdings/acme/branches/main/finance/documents/sales/receipts/r-1",
+      "/holdings/acme/departments/ops/finance/documents/sales/receipts",
+      "/holdings/erpx/branches/MAIN/finance/documents/sales/receipts",
+      "/holdings/erpx/finance/documents/sales/invoices",
+      "/holdings/erpx/finance/reports/group",
+      "/holdings/erpx/home",
+      "/holdings/erpx/finance/documents/sales/receipts/r-1/overview",
+      "/finance/documents/sales/invoices",
+      "/finance/reports/group",
+      "/finance/reports/company/extra",
+      "/finance/reports/company;jsessionid=synthetic",
+      "/FINANCE/reports/company",
+      "/api/health",
+      "/",
+      "",
+      `/finance/documents/sales/receipts/${"r".repeat(129)}`,
+      "/finance/documents/sales/receipts/@record",
+      "/finance/documents/sales/receipts/r-1/overview",
+    ]) {
+      expect(redirect({ url }), url).toBeNull();
+    }
+    expect(locationFor()(requestFor({ url: undefined })), "missing url").toBeNull();
+  });
+
+  it("rejects writes, wrong or multiple hosts, and every environment, port, profile and canonical gate failure", () => {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+      expect(redirect({ method }), method).toBeNull();
+    }
+    for (const host of [null, "", "admin.jesadakorn.com", "acme.jesadakorn.com", "ERPX-INTERNAL.jesadakorn.com", "erpx-internal.jesadakorn.com:3100", "erpx-internal.jesadakorn.com.", "erpx-internal.jesadakorn.com.evil.example"]) {
+      expect(redirect({ host }), String(host)).toBeNull();
+    }
+    for (const rawHeaders of [
+      ["Host", "erpx-internal.jesadakorn.com", "Host", "erpx-internal.jesadakorn.com"],
+      ["host", "erpx-internal.jesadakorn.com", "HOST", "admin.jesadakorn.com"],
+      ["Host", "admin.jesadakorn.com", "Host", "erpx-internal.jesadakorn.com"],
+      [],
+    ]) {
+      expect(redirect({ rawHeaders }), rawHeaders.join(" ")).toBeNull();
+    }
+    const baseEnv = { ERPX_ENVIRONMENT: "local", ERPX_PRODUCT_ENVIRONMENT: "development", ERPX_HOLDING_ROUTING: "enabled" };
+    for (const depOverrides of [
+      { options: { port: 3104 } },
+      { environment: { ...baseEnv, ERPX_ENVIRONMENT: "staging" } },
+      { environment: { ...baseEnv, ERPX_PRODUCT_ENVIRONMENT: "production" } },
+      { environment: { ...baseEnv, ERPX_HOLDING_ROUTING: "disabled" } },
+      { environment: { ...baseEnv, NODE_ENV: "development", NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE: "container-localhost" } },
+      { holdingHostForSlug: () => undefined },
+      { holdingHostForSlug: () => ({ holdingId: "h001", holdingSlug: "erpx", hostname: "admin.jesadakorn.com" }) },
+      { holdingHostForSlug: () => ({ holdingId: "h003", holdingSlug: "acme", hostname: "admin.jesadakorn.com" }) },
+      { holdingHostForSlug: () => ({ holdingId: "h003", holdingSlug: "erpx", hostname: "evil.example" }) },
+    ]) {
+      expect(redirect({}, depOverrides), JSON.stringify(Object.keys(depOverrides))).toBeNull();
+    }
+    const canonical = vi.fn(holdingHostForSlug);
+    expect(redirect({}, { holdingHostForSlug: canonical })).toBe("https://admin.jesadakorn.com/finance/reports/company");
+    expect(canonical).toHaveBeenCalledWith("erpx", "public");
+  });
+
+  it("rejects protocol-relative, absolute-form, traversal, encoded, backslash, control and fragment urls", () => {
+    for (const url of [
+      "//holdings/erpx/finance/reports/company",
+      "//evil.example/finance/reports/company",
+      "///finance/reports/company",
+      "//evil.example/finance/reports/company?next=/holdings/erpx/finance/reports/company",
+      "https://erpx-internal.jesadakorn.com/finance/reports/company",
+      "holdings/erpx/finance/reports/company",
+      "/holdings/erpx/finance/documents/sales/receipts/..",
+      "/holdings/erpx/finance/documents/sales/receipts/../invoices",
+      "/./finance/reports/company",
+      "/finance/documents/./sales/receipts",
+      "/holdings/erpx/finance/reports/company/.",
+      "/holdings/erpx/finance/reports/company/..",
+      "/holdings/%65rpx/finance/reports/company",
+      "/holdings/erpx/finance/documents/sales/receipts/%2e%2e",
+      "/holdings/erpx/finance/documents/sales/receipts/a%2f1",
+      "/finance/documents/sales/receipts/%72%31",
+      "/holdings/erpx%2ffinance/reports/company",
+      "/finance/documents/sales/receipts/r\\1",
+      "/finance\\reports\\company",
+      "/finance/reports/company\t",
+      "/holdings//erpx/finance/reports/company",
+      "/finance//reports/company",
+      "/finance/reports/company/",
+      "/holdings/erpx/finance/reports/company/",
+      "/finance/reports/company#frag",
+      "/finance/reports/company?next=/holdings/acme#frag",
+    ]) {
+      expect(redirect({ url }), url).toBeNull();
     }
   });
 });
