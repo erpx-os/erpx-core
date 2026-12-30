@@ -1343,7 +1343,7 @@ impl IamRolesReviewRepository for PgIamRolesReviews<'_> {
                  i.scope_node_id,i.source,i.valid_until,i.decision,c.status campaign_status,\
                  c.version::bigint campaign_version,c.created_by \
                  FROM iam_access_review_items i \
-                 JOIN iam_access_review_campaigns c ON c.id=i.campaign_id \
+                 JOIN iam_access_review_campaigns c ON c.id=i.campaign_id AND c.company_id=i.company_id \
                  WHERE i.id=$1 AND i.company_id=$2 FOR UPDATE OF i,c",
             )
             .bind(item_id)

@@ -1491,15 +1491,13 @@ pub fn ensure_independent_review(
 pub fn ensure_campaign_independent(
     actor: &IamRoleActor,
     item: &ReviewItemRow,
-    same_person: bool,
+    same_creator: bool,
+    same_subject: bool,
 ) -> Result<(), BusinessError> {
-    if item.created_by == actor.user_id.as_str() {
+    if actor.same_person_user(&item.created_by) || same_creator {
         return Err(independent_review_required());
     }
-    if item.user_id == actor.user_id.as_str()
-        || actor.same_person_user(&item.user_id)
-        || same_person
-    {
+    if actor.same_person_user(&item.user_id) || same_subject {
         return Err(self_access_review());
     }
     Ok(())

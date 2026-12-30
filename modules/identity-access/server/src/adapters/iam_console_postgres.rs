@@ -100,6 +100,7 @@ const ASSIGNMENTS_TAIL: &str = "m.status identity_status,m.login_policy,m.person
 
 const ASSIGNMENTS_TAIL_PLATFORM: &str = "m.status identity_status,m.login_policy,m.person_id,m.connection_id,m.version identity_version,mp.group_id,mapping_group.name group_name,mp.connection_id mapping_connection_id,i.enabled directory_enabled,i.observed_at,c.status connection_status FROM platform_assignments a LEFT JOIN iam_members m ON m.user_id=a.user_id AND m.company_id=$1 LEFT JOIN iam_identities i ON i.id=m.identity_id LEFT JOIN iam_connections c ON c.id=m.connection_id LEFT JOIN iam_mappings mp ON a.source='directory' AND mp.id=a.source_id AND mp.company_id='platform' LEFT JOIN iam_groups mapping_group ON mapping_group.connection_id=mp.connection_id AND mapping_group.external_id=mp.group_id";
 
+const CAMPAIGN_ITEMS_SQL: &str = "SELECT i.* FROM iam_access_review_items i JOIN iam_access_review_campaigns c ON c.id=i.campaign_id AND c.company_id=i.company_id WHERE c.company_id=$1 AND c.id IN (SELECT jsonb_array_elements_text($2::jsonb)) ORDER BY c.created_at DESC,i.user_id,i.role";
 const ROLE_IDS_SQL: &str = "SELECT DISTINCT r.id FROM iam_roles r WHERE r.company_id IN ('*',$1) AND r.status='active' ORDER BY r.id";
 
 const ROLE_SQL: &str = "SELECT r.id,r.name,r.published_revision revision,v.permissions_json permissions,v.grantable_json FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.id=$1 AND r.company_id IN ('*',$2) AND r.status='active' ORDER BY CASE WHEN r.company_id=$2 THEN 0 ELSE 1 END LIMIT 1";
@@ -343,7 +344,7 @@ impl IamConsoleReadPorts for PgIamConsole<'_> {
         Box::pin(async move {
             let ids: Vec<String> = campaigns.iter().map(|c| text_of(c, "id")).collect();
             let encoded = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_owned());
-            let rows = sqlx::query("SELECT i.* FROM iam_access_review_items i JOIN iam_access_review_campaigns c ON c.id=i.campaign_id WHERE c.company_id=$1 AND c.id IN (SELECT jsonb_array_elements_text($2::jsonb)) ORDER BY c.created_at DESC,i.user_id,i.role")
+            let rows = sqlx::query(CAMPAIGN_ITEMS_SQL)
                 .bind(&actor.company_id).bind(encoded).fetch_all(&mut *self.connection).await.map_err(PgTransactionError::from).map_err(biz)?;
             Ok(rows_value(rows))
         })
@@ -1150,6 +1151,33 @@ mod tests {
             assert_eq!(error.code, code);
             assert!(!is_api(error));
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated ERPX_IDENTITY_ACCESS_TEST_DATABASE_URL"]
+    async fn campaign_items_exclude_mismatched_company() {
+        use sqlx::Connection;
+
+        let url = std::env::var("ERPX_IDENTITY_ACCESS_TEST_DATABASE_URL")
+            .expect("isolated identity access test database required");
+        let mut connection = PgConnection::connect(&url).await.unwrap();
+        let query = format!(
+            "WITH iam_access_review_campaigns(id,company_id,created_at) AS (
+                VALUES ('campaign-a','a',1), ('campaign-b','b',2)
+            ), iam_access_review_items(campaign_id,company_id,user_id,role) AS (
+                VALUES ('campaign-a','a','allowed','staff'),
+                       ('campaign-a','b','mismatched','staff'),
+                       ('campaign-b','b','foreign','staff')
+            ) {CAMPAIGN_ITEMS_SQL}"
+        );
+        let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+            .bind("a")
+            .bind(r#"["campaign-a","campaign-b"]"#)
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get::<String, _>("user_id"), "allowed");
     }
 
     #[test]

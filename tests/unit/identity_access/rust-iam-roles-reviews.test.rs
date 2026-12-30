@@ -85,7 +85,7 @@ struct Fake {
     role_commits: Vec<RoleSavePlan>,
     review: Option<ReviewRow>,
     review_commits: Vec<ReviewDecisionPlan>,
-    same_person: bool,
+    linked_user_id: Option<&'static str>,
     branch_covers: bool,
     proposer: Option<ProposerAuthority>,
     allows: bool,
@@ -278,9 +278,9 @@ impl IamRolesReviewRepository for Fake {
     fn same_person<'a>(
         &'a mut self,
         _: &'a IamRoleActor,
-        _: &'a str,
+        user_id: &'a str,
     ) -> IamRolesFuture<'a, bool, Self::Error> {
-        Box::pin(async move { Ok(self.same_person) })
+        Box::pin(async move { Ok(self.linked_user_id == Some(user_id)) })
     }
     fn branch_covers<'a>(
         &'a mut self,
@@ -642,7 +642,7 @@ async fn review_decision_enforces_independence_scope_delegation_and_publication(
     let service_actor = manager();
     let mut fake = ready();
     fake.review = Some(review());
-    fake.same_person = true;
+    fake.linked_user_id = Some("proposer");
     assert_eq!(
         decide_review(
             &mut fake,
@@ -658,7 +658,7 @@ async fn review_decision_enforces_independence_scope_delegation_and_publication(
         .code,
         "INDEPENDENT_REVIEW_REQUIRED"
     );
-    fake.same_person = false;
+    fake.linked_user_id = None;
     fake.affected_reviewer = true;
     assert_eq!(
         decide_review(
@@ -1138,22 +1138,28 @@ async fn campaign_decision_enforces_independence_source_and_revocation_guards() 
         "SELF_ACCESS_REVIEW"
     );
     fake.item = Some(item());
-    fake.same_person = true;
-    assert_eq!(
-        decide_access_review_item(
-            &mut fake,
-            &actor,
-            &key(),
-            "ar-item-iam-role-key-1-0",
-            &campaign_decision("keep"),
-            NOW
-        )
-        .await
-        .unwrap_err()
-        .code,
-        "SELF_ACCESS_REVIEW"
-    );
-    fake.same_person = false;
+    for (linked_user, expected_error) in [
+        ("creator", "INDEPENDENT_REVIEW_REQUIRED"),
+        ("target", "SELF_ACCESS_REVIEW"),
+    ] {
+        fake.linked_user_id = Some(linked_user);
+        assert_eq!(
+            decide_access_review_item(
+                &mut fake,
+                &actor,
+                &key(),
+                "ar-item-iam-role-key-1-0",
+                &campaign_decision("keep"),
+                NOW
+            )
+            .await
+            .unwrap_err()
+            .code,
+            expected_error
+        );
+        assert!(fake.decision_commits.is_empty());
+    }
+    fake.linked_user_id = None;
     fake.current_assignment = None;
     assert_eq!(
         decide_access_review_item(

@@ -590,8 +590,9 @@ pub async fn decide_access_review_item<R: IamRolesReviewRepository>(
     if item.campaign_version != input.expected_campaign_version {
         return Err(access_review_campaign_changed().into());
     }
-    let same_person = repository.same_person(actor, &item.user_id).await?;
-    ensure_campaign_independent(actor, &item, same_person)?;
+    let same_creator = repository.same_person(actor, &item.created_by).await?;
+    let same_subject = repository.same_person(actor, &item.user_id).await?;
+    ensure_campaign_independent(actor, &item, same_creator, same_subject)?;
     let assignment = repository
         .assignment_for_update(actor, &item.assignment_id)
         .await?
@@ -765,8 +766,8 @@ mod tests {
         fn review_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<ReviewRow>, Self::Error> {
             Box::pin(async move { Ok(None) })
         }
-        fn same_person<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, bool, Self::Error> {
-            Box::pin(async move { Ok(false) })
+        fn same_person<'a>(&'a mut self, _: &'a IamRoleActor, user_id: &'a str) -> IamRolesFuture<'a, bool, Self::Error> {
+            Box::pin(async move { Ok(user_id == "linked-manager") })
         }
         fn branch_covers<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, bool, Self::Error> {
             Box::pin(async move { Ok(false) })
@@ -789,8 +790,32 @@ mod tests {
         fn commit_campaign_start<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, plan: &'a AccessReviewStartPlan, _: &'a str) -> IamRolesFuture<'a, Value, Self::Error> {
             Box::pin(async move { Ok(serde_json::from_str(&plan.receipt_json()).unwrap()) })
         }
-        fn review_item_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<ReviewItemRow>, Self::Error> {
-            Box::pin(async move { Ok(None) })
+        fn review_item_for_update<'a>(&'a mut self, _: &'a IamRoleActor, id: &'a str) -> IamRolesFuture<'a, Option<ReviewItemRow>, Self::Error> {
+            Box::pin(async move {
+                let (creator, subject) = match id {
+                    "creator-alias" => ("linked-manager", "subject"),
+                    "subject-alias" => ("creator", "linked-manager"),
+                    "independent" => ("creator", "subject"),
+                    _ => return Ok(None),
+                };
+                Ok(Some(ReviewItemRow {
+                    id: id.into(),
+                    campaign_id: "campaign-1".into(),
+                    company_id: "company".into(),
+                    assignment_id: "assignment-1".into(),
+                    assignment_version: 1,
+                    user_id: subject.into(),
+                    role: "staff".into(),
+                    scope_kind: "holding".into(),
+                    scope_node_id: None,
+                    source: "manual".into(),
+                    valid_until: 1000,
+                    decision: "pending".into(),
+                    campaign_status: "open".into(),
+                    campaign_version: 1,
+                    created_by: creator.into(),
+                }))
+            })
         }
         fn assignment_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<ReviewAssignment>, Self::Error> {
             Box::pin(async move { Ok(None) })
@@ -802,7 +827,10 @@ mod tests {
             Box::pin(async move { Ok(RevocationGuardFacts::default()) })
         }
         fn commit_campaign_decision<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str, plan: &'a AccessReviewDecisionPlan, _: &'a str) -> IamRolesFuture<'a, Value, Self::Error> {
-            Box::pin(async move { Ok(serde_json::from_str(&plan.receipt_json("completed")).unwrap()) })
+            Box::pin(async move {
+                self.commits += 1;
+                Ok(serde_json::from_str(&plan.receipt_json("completed")).unwrap())
+            })
         }
         fn campaign_for_update<'a>(&'a mut self, _: &'a IamRoleActor, _: &'a str) -> IamRolesFuture<'a, Option<CampaignRow>, Self::Error> {
             Box::pin(async move { Ok(None) })
@@ -861,6 +889,34 @@ mod tests {
             grantable_permissions: Vec::new(),
             scopes: vec!["holding".into()],
             reason: "Remove revoked permission".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn campaign_decisions_check_current_creator_and_subject_aliases() {
+        let mut repository = Fake { role: None, commits: 0 };
+        let key = CommandKey::new("iam-campaign-decision-1").unwrap();
+        let reviewer = actor();
+        assert!(!reviewer.same_person_user("linked-manager"));
+        for decision in ["keep", "revoke"] {
+            let input = AccessReviewDecisionInput {
+                expected_campaign_version: 1,
+                decision: decision.into(),
+                reason: "Review current assignment".into(),
+            };
+            for (item, code) in [
+                ("creator-alias", "INDEPENDENT_REVIEW_REQUIRED"),
+                ("subject-alias", "SELF_ACCESS_REVIEW"),
+                ("independent", "REVIEW_SOURCE_CHANGED"),
+            ] {
+                let error = decide_access_review_item(
+                    &mut repository, &reviewer, &key, item, &input, 500,
+                )
+                .await
+                .unwrap_err();
+                assert_eq!(error.code, code);
+                assert_eq!(repository.commits, 0);
+            }
         }
     }
 

@@ -612,7 +612,7 @@ const PLAN_SHAS: Readonly<Record<string, string>> = {
   ['pc_user_id_name_email_names']: 'f360b07cfb7ce09af411940f537097f203ed148d7fe03e5207cae62b82217c0e',
   ['pc_active_recipients_json']: 'a91d6322c5b5b7bf7bd53a6d6b0752bfe946583467d6ca0a84e35276b33f93fd',
   ['pc_exec_active_context_assignments_json']: 'b5449858f29f15315946597e004f2da6a09f31dde773a0cca3bd253f97bde534',
-  ['pc_campaign_items_json']: '02c7dc68f8eef52563cd9d66edc6e6000d607c71780094ed51328ae9566293ba',
+  ['pc_campaign_items_json']: 'aaa3f36a1ff3bbe10fa2e17ac0cbdafe5d462a68860967c1a8ddfbee61d14ef0',
   ['pc_commercial_seat_accounts_json']: '8b57e6d8e50dc5edc4307e3282f698a934ae11ae66652efb19b686f80094e845',
   ['pc_iam_roles_json']: '7a96a33b66c2320551829863dcb91770199842995dadf04a366925b985163f48',
   ['pc_beta_reviewed_role_guard']: '9d4d40b57218ef3a73b7def5c72683ab67e782de1e51cec48e9f37b6ddbf36a7',

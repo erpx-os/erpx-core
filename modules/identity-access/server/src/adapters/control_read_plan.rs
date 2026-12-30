@@ -1944,7 +1944,7 @@ pub const SQL_ACTIVE_RECIPIENTS_JSON: &str =
 pub const SQL_EXEC_ACTIVE_CONTEXT_ASSIGNMENTS_JSON: &str =
     "SELECT assignment_id FROM active_work_contexts WHERE company_id=? AND expires_at>? AND assignment_id IN (SELECT jsonb_array_elements_text(?::jsonb))";
 pub const SQL_CAMPAIGN_ITEMS_JSON: &str =
-    "SELECT i.* FROM iam_access_review_items i JOIN iam_access_review_campaigns c ON c.id=i.campaign_id WHERE c.company_id=? AND c.id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY c.created_at DESC,i.user_id,i.role";
+    "SELECT i.* FROM iam_access_review_items i JOIN iam_access_review_campaigns c ON c.id=i.campaign_id AND c.company_id=i.company_id WHERE c.company_id=? AND c.id IN (SELECT jsonb_array_elements_text(?::jsonb)) ORDER BY c.created_at DESC,i.user_id,i.role";
 pub const SQL_COMMERCIAL_SEAT_ACCOUNTS_JSON: &str =
     "SELECT u.id user_id,p.status,\n      EXISTS(SELECT 1 FROM platform_assignments x WHERE x.user_id=u.id) platform_identity\n      FROM \"user\" u LEFT JOIN principals p ON p.user_id=u.id\n      WHERE u.id IN (SELECT jsonb_array_elements_text(?::jsonb))";
 pub const SQL_SESSION_IDS_LOCK_JSON: &str =
@@ -5098,7 +5098,7 @@ mod tests {
             (PC_USER_ID_NAME_EMAIL_NAMES, SQL_USER_ID_NAME_EMAIL_NAMES, "f360b07cfb7ce09af411940f537097f203ed148d7fe03e5207cae62b82217c0e", 106, vec![Value::from("[\"u1\"]")]),
             (PC_ACTIVE_RECIPIENTS_JSON, SQL_ACTIVE_RECIPIENTS_JSON, "a91d6322c5b5b7bf7bd53a6d6b0752bfe946583467d6ca0a84e35276b33f93fd", 227, vec![Value::from("c1"), Value::from("[\"u1\"]"), Value::from(1_700_000_000_000_i64), Value::from(1_700_000_000_000_i64)]),
             (PC_EXEC_ACTIVE_CONTEXT_ASSIGNMENTS_JSON, SQL_EXEC_ACTIVE_CONTEXT_ASSIGNMENTS_JSON, "b5449858f29f15315946597e004f2da6a09f31dde773a0cca3bd253f97bde534", 148, vec![Value::from("c1"), Value::from(1_700_000_000_000_i64), Value::from("[\"a1\"]")]),
-            (PC_CAMPAIGN_ITEMS_JSON, SQL_CAMPAIGN_ITEMS_JSON, "02c7dc68f8eef52563cd9d66edc6e6000d607c71780094ed51328ae9566293ba", 220, vec![Value::from("c1"), Value::from("[\"camp1\"]")]),
+            (PC_CAMPAIGN_ITEMS_JSON, SQL_CAMPAIGN_ITEMS_JSON, "aaa3f36a1ff3bbe10fa2e17ac0cbdafe5d462a68860967c1a8ddfbee61d14ef0", 250, vec![Value::from("c1"), Value::from("[\"camp1\"]")]),
             (PC_COMMERCIAL_SEAT_ACCOUNTS_JSON, SQL_COMMERCIAL_SEAT_ACCOUNTS_JSON, "8b57e6d8e50dc5edc4307e3282f698a934ae11ae66652efb19b686f80094e845", 245, vec![Value::from("[\"u1\"]")]),
             (PC_SESSION_IDS_LOCK_JSON, SQL_SESSION_IDS_LOCK_JSON, "1e3cc5d0d18afd9578ffade5e9079f541dd86cdd6f864489c6b0fa621ac8f87e", 102, vec![Value::from("[\"s1\"]")]),
             (PC_IAM_ROLES_JSON, SQL_IAM_ROLES_JSON, "7a96a33b66c2320551829863dcb91770199842995dadf04a366925b985163f48", 371, vec![Value::from("c1"), Value::from("[\"r1\"]")]),
