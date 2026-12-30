@@ -5052,7 +5052,6 @@ fn local_web_bundle_router(
     check_local_web_bundle_dir(&root)?;
     let mut router = Router::new();
     for prefix in LOCAL_WEB_BUNDLE_PREFIXES {
-        let dir = Arc::new(root.join(prefix));
         let bundle = Router::new()
             .route(
                 &format!("/{prefix}"),
@@ -5066,7 +5065,10 @@ fn local_web_bundle_router(
                 &format!("/{prefix}/{{*path}}"),
                 axum::routing::get(local_web_bundle_file),
             )
-            .with_state(Arc::clone(&dir));
+            .with_state(Arc::new(LocalWebBundleFormsState {
+                dir: root.join(prefix),
+                hosts: forms_hosts.to_vec(),
+            }));
         router = router.merge(bundle);
     }
     let dom_dir = Arc::new(root.join("dom"));
@@ -5310,16 +5312,36 @@ fn local_web_bundle_router(
 }
 
 async fn local_web_bundle_index(
-    axum::extract::State(dir): axum::extract::State<Arc<std::path::PathBuf>>,
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
 ) -> Response {
-    local_web_bundle_serve(&dir, "").await
+    local_web_bundle_serve(&state.dir, "").await
 }
 
 async fn local_web_bundle_file(
-    axum::extract::State(dir): axum::extract::State<Arc<std::path::PathBuf>>,
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
     axum::extract::Path(path): axum::extract::Path<String>,
 ) -> Response {
-    local_web_bundle_serve(&dir, &path).await
+    let response = local_web_bundle_serve(&state.dir, &path).await;
+    if response.status() != StatusCode::NOT_FOUND
+        || state.dir.file_name().and_then(|name| name.to_str()) != Some("blitz")
+        || uri.path().contains('%')
+    {
+        return response;
+    }
+    let Some(entry) = local_web_bundle_blitz_business_entry(&path) else {
+        return response;
+    };
+    if let BlitzBusinessEntry::Holding(slug) | BlitzBusinessEntry::PortalTicket(slug) = entry {
+        if !local_web_bundle_registered_host_entry(&state.hosts, &headers, &slug) {
+            return response;
+        }
+    }
+    let Some(dom_dir) = state.dir.parent().map(|root| root.join("dom")) else {
+        return response;
+    };
+    local_web_bundle_serve(&dom_dir, "").await
 }
 
 async fn local_web_bundle_support_index(
@@ -5954,6 +5976,52 @@ fn local_web_bundle_dom_ticket_entry(dir: &Path, trimmed: &str) -> bool {
         && slug.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
         })
+}
+
+enum BlitzBusinessEntry<'a> {
+    Holding(&'a str),
+    PortalTicket(&'a str),
+}
+
+fn local_web_bundle_blitz_business_entry(path: &str) -> Option<BlitzBusinessEntry<'_>> {
+    let trimmed = path.trim_matches('/');
+    if trimmed.is_empty()
+        || trimmed.contains('\\')
+        || trimmed.contains('%')
+        || trimmed
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return None;
+    }
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    if segments.len() > 32
+        || segments.iter().any(|segment| {
+            segment.is_empty()
+                || *segment == "."
+                || *segment == ".."
+                || segment.trim() != *segment
+                || segment.chars().count() > 200
+        })
+    {
+        return None;
+    }
+    let last = segments.last().copied().unwrap_or_default();
+    if last
+        .rsplit_once('.')
+        .is_some_and(|(name, extension)| !name.is_empty() && !extension.is_empty())
+    {
+        return None;
+    }
+    match segments.as_slice() {
+        ["customer-portal", slug, "tickets"] if local_web_bundle_page_slug(slug) => {
+            Some(BlitzBusinessEntry::PortalTicket(slug))
+        }
+        ["holdings", slug, ..] if segments.len() >= 3 && local_web_bundle_page_slug(slug) => {
+            Some(BlitzBusinessEntry::Holding(slug))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) async fn local_web_bundle_serve(dir: &Path, raw_path: &str) -> Response {
@@ -49240,11 +49308,6 @@ mod local_web_bundle_tests {
                 vec!["acme.jesadakorn.com"],
             ),
             (
-                "/blitz/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales"
-                    .to_owned(),
-                vec!["acme.jesadakorn.com"],
-            ),
-            (
                 "/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales"
                     .to_owned(),
                 vec!["acme.jesadakorn.com"],
@@ -49255,6 +49318,21 @@ mod local_web_bundle_tests {
         }
         let unscoped = local_web_bundle_router(root.clone(), &[]).unwrap();
         let (status, _, _) = get_with_hosts(&unscoped, record, &["acme.jesadakorn.com"]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, body) = get_with_hosts(
+            &router,
+            "/blitz/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales",
+            &["acme.jesadakorn.com"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        let (status, _, _) = get_with_hosts(
+            &router,
+            "/blitz/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales",
+            &["northstar.jesadakorn.com"],
+        )
+        .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let response = router
             .clone()
@@ -49829,6 +49907,98 @@ mod local_web_bundle_tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn local_web_bundle_resolves_blitz_business_urls_with_dom_only_in_scope() {
+        let root = bundle_root();
+        let hosts: Vec<(String, String)> = [
+            ("acme.jesadakorn.com", "acme"),
+            ("northstar.jesadakorn.com", "northstar"),
+        ]
+        .iter()
+        .map(|(host, slug)| (host.to_string(), slug.to_string()))
+        .collect();
+        let router = local_web_bundle_router(root.clone(), &hosts).unwrap();
+        for uri in [
+            "/blitz/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+            "/blitz/holdings/acme/finance/documents/sales/receipts/r-1?tab=1",
+            "/blitz/holdings/acme/services/assets/register/a-1",
+        ] {
+            let (status, content_type, body) =
+                get_with_hosts(&router, uri, &["acme.jesadakorn.com"]).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(content_type.starts_with("text/html"), "{uri} {content_type}");
+            assert!(body.contains("dom index"), "{uri} {body}");
+        }
+        let (status, _, body) = get_with_hosts(
+            &router,
+            "/blitz/customer-portal/acme/tickets?ticket=bind-1",
+            &["acme.jesadakorn.com"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        for (uri, present) in [
+            ("/blitz/customer-portal/local/tickets?ticket=bind-1", vec![]),
+            (
+                "/blitz/customer-portal/local/tickets?ticket=bind-1",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/blitz/customer-portal/acme/tickets?ticket=bind-1",
+                vec![],
+            ),
+            (
+                "/blitz/customer-portal/acme/tickets?ticket=bind-1",
+                vec!["northstar.jesadakorn.com"],
+            ),
+            (
+                "/blitz/customer-portal/acme/tickets?ticket=bind-1",
+                vec!["unknown.example.test"],
+            ),
+        ] {
+            let (status, _, _) = get_with_hosts(&router, uri, &present).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {present:?}");
+        }
+        let (status, content_type, body) = get(&router, "/blitz/assets/app.js").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(content_type.starts_with("text/javascript"), "{content_type}");
+        assert!(body.contains("console.log(1)"), "{body}");
+        let (status, _, body) = get(&router, "/blitz").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("blitz index"), "{body}");
+        for (uri, present) in [
+            (
+                "/blitz/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+                vec!["northstar.jesadakorn.com"],
+            ),
+            (
+                "/blitz/holdings/ACME/customers-sales/sales/documents/sales/o1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/blitz/holdings/acme/customers-sales/sales/documents/sales/o1/overview.js",
+                vec!["acme.jesadakorn.com"],
+            ),
+        ] {
+            let (status, _, _) = get_with_hosts(&router, uri, &present).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {present:?}");
+        }
+        for uri in [
+            "/blitz/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+            "/blitz/holdings/acme/%2e%2e/overview",
+            "/blitz/holdings/acme/customers-sales/missing.js",
+            "/blitz/reset-password?token=synthetic",
+            "/blitz/forgot-password",
+            "/blitz/login",
+            "/blitz/wasm/missing.wasm",
+            "/blitz/assets/accounting/fin-1",
+        ] {
+            let (status, _, _) = get(&router, uri).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 }
