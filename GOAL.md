@@ -915,3 +915,41 @@ Interactive UI issues require a reviewed, sanitized GIF from an actual functiona
 - [ ] Active documentation carries no conflicting superseded instruction
 
 Final acceptance also requires all applicable milestones closed, verified installation, upgrade, rollback and restoration, zero outstanding owned dirty paths, and a verified local and remote SHA, with release readiness recorded separately from release authorization. The goal is blocked only when no safe independent work can advance; one blocked card never stops other lanes. Under this goal, never merge into `development`, force-push, publish packages, run full production acceptance, touch staging, deploy, change production or Cloudflare routes, or alter unrelated services without separate owner authorization. Escalate decisions that change user rights, public scope, pricing or irreversible data behavior, and continue unaffected work.
+
+## 9. Future Plan
+
+<a id="future-plan"></a>
+
+Humans define the goals. AI handles the work. Humans retain control.
+
+People should be able to describe a business goal by voice or text and follow it through to a verified outcome without operating each ERP screen. They can inspect, correct, pause or stop the work at any time.
+
+Consider these proposals only after both Plan 1 and Plan 2 are complete. Recording them adds no work or changes to either plan’s acceptance criteria. Implementation requires a separate decision. Levels 5 and 6 are working labels without milestone approval or industry-standard status. See the [production plan](docs/production-plan.md#future-plan).
+
+<a id="future-plan-3"></a>
+
+### Future Plan 3 — Adaptive AI ERP (Level 5)
+
+**Planned — Not Started**
+
+The Level 5 Adaptive ERP proposal uses evidence from completed work to improve workflows under human control.
+
+- **Process Mining** — reconstructs actual workflow paths, handoffs and timing from recorded work so bottlenecks and rework become visible.
+- **Business Knowledge Graph** — links processes, roles, policies, data and outcomes into one navigable map of how the business actually operates.
+- **AI Process Optimization** — proposes targeted changes to steps, routing or timing from observed patterns and stated goals.
+- **Simulation Engine** — tests each proposal against recorded and forecast conditions before any change touches live work.
+- **Policy Engine** — checks every proposal and action against authority, limits, separation of duties and business rules before approval is requested.
+- **Human Approval** — keeps a named accountable person able to inspect, amend, accept or reject each proposal before publish.
+- **Versioning** — publishes every accepted workflow as an immutable numbered version with its evidence and approval record.
+- **Rollback** — restores the prior approved version promptly when measured results or policy checks fail after publish.
+- **Continuous Feedback Loop** — compares live outcomes with the simulated expectation and feeds measured results into the next improvement cycle.
+
+### Level 6 Autonomous ERP — voice-first goal delegation
+
+**Planned — Not Started**
+
+ERPX would interpret spoken or written goals and constraints, plan across modules and execute only authorized actions. It would track outstanding work, reconcile uncertain outcomes and report verified results and exceptions. It would ask for clarification when the answer materially affects the outcome or authority.
+
+For example, "Keep stock available this week while maintaining at least THB 2 million in cash." ERPX checks stock, demand and cash commitments. It compares suppliers and prepares orders. It executes only within delegated limits. It escalates conflicting constraints and required approvals. It tracks delivery and reports outstanding exceptions. Order submission alone does not establish delivery.
+
+Human control and safeguards remain in place. Use verified identity, active role, Holding and company scope. Voice alone grants no authority. Support observation, suggestions, drafts, approval-required execution, policy-limited automation and ongoing delegation. Recheck authority at action time. Enforce separation of duties. Honor revocation. Prevent duplicate effects. Keep an audit trail. Reconcile uncertain results before retrying. Handle irreversible effects explicitly. Keep human controls accessible through the UI.

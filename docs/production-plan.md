@@ -1981,3 +1981,9 @@ At this historical foundation checkpoint, all41 business-owner completion flags 
 The final component pass also corrects the PDF supervisor's macOS fast-exit/zero-RSS classification: a fresh status sample defers an observed exited child to its owned wait/pipe handling, while live zero-RSS remains unavailable and any observed excess RSS is rejected first. Its registered21-case target includes deterministic status/ceiling checks and32 actual fast exits. The unchanged15-case Document target and900ms positive partial-work assertion pass; the earlier missing-marker failure remains unlocalized and was not hidden by changing its fixture, deadline or assertion. Files test roots now explicitly request0700 instead of depending on an ambient shell umask; I/O4 passes under both022/077 and PostgreSQL8 under normal022, with unchanged production storage guards.
 
 At an earlier 2026-10-27 checkpoint, the native unit phase passed293 cases across53 registered targets with zero failures/ignored cases; its Node phase passed6257 cases in270 files plus nine gateway cases. Earlier runner-environment/invocation failures, fixture failures and process-classification observations remain separate receipts. These are verification results for a private WIP checkpoint, not full migration acceptance or evidence that any of the41 owners is complete.
+
+## Future Plan
+
+**Planned — Not Started**
+
+Consider [Future Plan 3 — Adaptive AI ERP (Level 5)](../GOAL.md#future-plan-3) only after both Plan 1 and Plan 2 are complete. The [long-term vision](../GOAL.md#future-plan) also records Level 6 Autonomous ERP as a separate proposal for voice-first goal delegation. Neither proposal starts development or changes the workload or acceptance criteria of either current plan. Implementation requires a separate decision.
