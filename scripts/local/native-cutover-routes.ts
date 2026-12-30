@@ -316,6 +316,44 @@ export function financeReportsCompanyPagePath(url: string): boolean {
   return url.split('?', 1)[0] === '/holdings/acme/finance/reports/company';
 }
 
+export function financeReportsCompanyPageSlug(url: string): string | null {
+  const segments = url.split('?', 1)[0]!.split('/');
+  if (segments.length !== 6) return null;
+  const [empty, holdings, slug, finance, reports, company] = segments;
+  if (empty !== '' || holdings !== 'holdings' || finance !== 'finance' ||
+      reports !== 'reports' || company !== 'company') return null;
+  return slug && /^[a-z0-9_-]{1,128}$/.test(slug) ? slug : null;
+}
+
+export function isFinanceReportsCompanyShortPath(url: string): boolean {
+  return url.split('?', 1)[0] === '/finance/reports/company';
+}
+
+export type FinanceReportsCompanyRoute = {
+  kind: 'finance-reports-company';
+  holdingSlug: string;
+  alias: 'scoped' | 'short';
+  url: string;
+};
+
+export function financeReportsCompanyRoute(input: {
+  url: string;
+  holdingSlug: string | undefined;
+  env: Readonly<Record<string, string | undefined>>;
+}): FinanceReportsCompanyRoute | undefined {
+  if (input.env.ERPX_DEV_BRIDGE_FINANCE_REPORTS_COMPANY !== 'enabled') return;
+  if (!input.holdingSlug) return;
+  const slug = financeReportsCompanyPageSlug(input.url);
+  if (slug !== null) {
+    if (slug !== input.holdingSlug) return;
+    return { kind: 'finance-reports-company', holdingSlug: input.holdingSlug, alias: 'scoped', url: input.url };
+  }
+  if (!isFinanceReportsCompanyShortPath(input.url)) return;
+  const path = input.url.split('?', 1)[0]!;
+  return { kind: 'finance-reports-company', holdingSlug: input.holdingSlug, alias: 'short',
+    url: `/holdings/${input.holdingSlug}/finance/reports/company${input.url.slice(path.length)}` };
+}
+
 function financeSalesReceipt(url: string): { slug: string; detail: boolean } | null {
   const path = url.split('?', 1)[0]!;
   let decoded: string;
@@ -345,6 +383,40 @@ export function financeSalesReceiptPagePath(url: string): boolean {
 
 export function financeSalesReceiptSlug(url: string): string | null {
   return financeSalesReceipt(url)?.slug ?? null;
+}
+
+export function financeSalesReceiptListSlug(url: string): string | null {
+  const receipt = financeSalesReceipt(url);
+  return receipt && !receipt.detail ? receipt.slug : null;
+}
+
+export function isFinanceSalesReceiptListShortPath(url: string): boolean {
+  return url.split('?', 1)[0] === '/finance/documents/sales/receipts';
+}
+
+export type FinanceSalesReceiptListRoute = {
+  kind: 'finance-sales-receipt-list';
+  holdingSlug: string;
+  alias: 'scoped' | 'short';
+  url: string;
+};
+
+export function financeSalesReceiptListRoute(input: {
+  url: string;
+  holdingSlug: string | undefined;
+  env: Readonly<Record<string, string | undefined>>;
+}): FinanceSalesReceiptListRoute | undefined {
+  if (input.env.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_LIST !== 'enabled') return;
+  if (!input.holdingSlug) return;
+  const slug = financeSalesReceiptListSlug(input.url);
+  if (slug !== null) {
+    if (slug !== input.holdingSlug) return;
+    return { kind: 'finance-sales-receipt-list', holdingSlug: input.holdingSlug, alias: 'scoped', url: input.url };
+  }
+  if (!isFinanceSalesReceiptListShortPath(input.url)) return;
+  const path = input.url.split('?', 1)[0]!;
+  return { kind: 'finance-sales-receipt-list', holdingSlug: input.holdingSlug, alias: 'short',
+    url: `/holdings/${input.holdingSlug}/finance/documents/sales/receipts${input.url.slice(path.length)}` };
 }
 
 export function marketingLandingPageSlug(url: string): string | null {

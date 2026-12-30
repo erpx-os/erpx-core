@@ -19,7 +19,7 @@ import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-
 import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from "./edge-sso-proxy";
 import { proxyOperatorReadiness, readinessPath } from "./native-api-proxy";
 import { isPlatformBillingForecastPath, isPmsRecordShellPath, isShellBundlePath, isSupportShellPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic, proxyShellBundle, pmsRecordPathSlug, respondToShellBundleMethod, supportPathSlug, assetsRegisterPathSlug, legalRecordPathSlug, customerPortalPathSlug, isAssetsRegisterShellPath, isLegalRecordShellPath, isCustomerPortalShellPath, projectsPagePathSlug, isProjectsPageShellPath } from "./native-api-proxy";
-import { financeReportsCompanyPagePath, financeSalesReceiptPagePath, financeSalesReceiptSlug, holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, marketingLandingPageSlug, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
+import { financeReportsCompanyPageSlug, financeReportsCompanyRoute, financeSalesReceiptListRoute, financeSalesReceiptListSlug, financeSalesReceiptPagePath, financeSalesReceiptSlug, holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isFinanceReportsCompanyShortPath, isFinanceSalesReceiptListShortPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, marketingLandingPageSlug, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
 
 /** Optional local budget; isolated fixtures always retain their declared cap. */
 export function developmentApplicationBudget(configured:number,override:string|undefined){
@@ -62,16 +62,16 @@ const financeReportsEdgeBase = ((): URL | undefined => {
   if (raw === undefined || raw === "") return undefined;
   let base: URL;
   try { base = new URL(raw); } catch { throw new Error("INVALID_DEV_FINANCE_REPORTS_EDGE"); }
-  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "" || base.hash !== "" || base.username !== "" || base.password !== "") throw new Error("INVALID_DEV_FINANCE_REPORTS_EDGE");
+  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "" || base.hash !== "" || base.username !== "" || base.password !== "" || Number(base.port || 80) === options.port) throw new Error("INVALID_DEV_FINANCE_REPORTS_EDGE");
   return base;
 })();
 const financeSalesReceiptEdgeBase = ((): URL | undefined => {
-  if (environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT !== "enabled" && environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_ANY_HOLDING !== "enabled") return undefined;
+  if (environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT !== "enabled" && environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_ANY_HOLDING !== "enabled" && environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_LIST !== "enabled") return undefined;
   const raw = environment.ERPX_DEV_FINANCE_SALES_RECEIPT_EDGE;
   if (raw === undefined || raw === "") return undefined;
   let base: URL;
   try { base = new URL(raw); } catch { throw new Error("INVALID_DEV_FINANCE_SALES_RECEIPT_EDGE"); }
-  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "" || base.hash !== "" || base.username !== "" || base.password !== "") throw new Error("INVALID_DEV_FINANCE_SALES_RECEIPT_EDGE");
+  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "" || base.hash !== "" || base.username !== "" || base.password !== "" || Number(base.port || 80) === options.port) throw new Error("INVALID_DEV_FINANCE_SALES_RECEIPT_EDGE");
   return base;
 })();
 const marketingLandingEdgeBase = ((): URL | undefined => {
@@ -417,6 +417,7 @@ const server = createServer(async (req, res) => {
   const financeReportsCompanyBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_REPORTS_COMPANY === "enabled";
   const financeSalesReceiptBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT === "enabled";
   const financeSalesReceiptAnyHoldingBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_ANY_HOLDING === "enabled";
+  const financeSalesReceiptListBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_LIST === "enabled";
   const marketingLandingBridgeEnabled = environment.ERPX_DEV_BRIDGE_MARKETING_LANDING === "enabled";
   const requestUrl = req.url ?? "/";
   if (nativeBase && readinessPath(requestUrl)) {
@@ -478,14 +479,18 @@ const server = createServer(async (req, res) => {
     await proxyEdgeSso({ base: edgeBase, req, res }).catch(error => failed(res, error));
     return;
   }
-  if (financeReportsCompanyBridgeEnabled && financeReportsCompanyPagePath(requestUrl)) {
-    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== 'acme') {
+  const reportsRoute = financeReportsCompanyRoute({ url: requestUrl, holdingSlug: holdingHostForProfile(req.headers.host, profile)?.holdingSlug, env: environment });
+  if (reportsRoute) {
+    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== reportsRoute.holdingSlug) {
       nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
     }
     if (respondToShellBundleMethod(res, req.method)) return;
     if (!financeReportsEdgeBase) { nativeApiError(res, 503, "NATIVE_FINANCE_REPORTS_COMPANY_UNAVAILABLE", "The native finance reports company page is unavailable."); return; }
-    await proxyShellBundle({ base: financeReportsEdgeBase, req, res, url: requestUrl }).catch(error => failed(res, error));
+    await proxyShellBundle({ base: financeReportsEdgeBase, req, res, url: reportsRoute.url }).catch(error => failed(res, error));
     return;
+  }
+  if (financeReportsCompanyBridgeEnabled && (financeReportsCompanyPageSlug(requestUrl) !== null || isFinanceReportsCompanyShortPath(requestUrl))) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
   }
   if (financeSalesReceiptBridgeEnabled && financeSalesReceiptPagePath(requestUrl)) {
     if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== 'acme') {
@@ -505,6 +510,19 @@ const server = createServer(async (req, res) => {
     if (!financeSalesReceiptEdgeBase) { nativeApiError(res, 503, "NATIVE_FINANCE_SALES_RECEIPT_UNAVAILABLE", "The native finance sales receipt page is unavailable."); return; }
     await proxyShellBundle({ base: financeSalesReceiptEdgeBase, req, res, url: requestUrl }).catch(error => failed(res, error));
     return;
+  }
+  const receiptListRoute = financeSalesReceiptListRoute({ url: requestUrl, holdingSlug: holdingHostForProfile(req.headers.host, profile)?.holdingSlug, env: financeSalesReceiptListBridgeEnabled || financeSalesReceiptAnyHoldingBridgeEnabled ? { ...environment, ERPX_DEV_BRIDGE_FINANCE_SALES_RECEIPT_LIST: "enabled" } : environment });
+  if (receiptListRoute && (financeSalesReceiptListBridgeEnabled || receiptListRoute.alias === 'scoped')) {
+    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== receiptListRoute.holdingSlug) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!financeSalesReceiptEdgeBase) { nativeApiError(res, 503, "NATIVE_FINANCE_SALES_RECEIPT_UNAVAILABLE", "The native finance sales receipt page is unavailable."); return; }
+    await proxyShellBundle({ base: financeSalesReceiptEdgeBase, req, res, url: receiptListRoute.url }).catch(error => failed(res, error));
+    return;
+  }
+  if ((financeSalesReceiptListBridgeEnabled && (financeSalesReceiptListSlug(requestUrl) !== null || isFinanceSalesReceiptListShortPath(requestUrl))) || (financeSalesReceiptAnyHoldingBridgeEnabled && financeSalesReceiptListSlug(requestUrl) !== null)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
   }
   const marketingLandingSlug = marketingLandingBridgeEnabled ? marketingLandingPageSlug(requestUrl) : null;
   if (marketingLandingSlug !== null) {
