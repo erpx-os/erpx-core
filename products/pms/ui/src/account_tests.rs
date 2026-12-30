@@ -14,7 +14,7 @@ use crate::port::{
     RoomPage, SectionAction, SectionIntent, StayPage, TransferPage, build_section_command,
     can_adjustment,
     can_account_close, can_account_create, can_account_merge, can_account_rename,
-    can_correction_request, can_correction_review, can_entry_transfer,
+    can_correction_request, can_correction_review, can_entry_transfer, pos_sourced,
 };
 use crate::screens::{
     GuestAccounts, correctable_entries, correction_row, next_section_intent, pending_corrections,
@@ -61,6 +61,7 @@ fn entry(id: &str, kind: &str, total_minor: i64) -> Entry {
         tax_minor: 0,
         method: String::new(),
         original_id: String::new(),
+        source_key: String::new(),
         currency: "THB".to_owned(),
     }
 }
@@ -526,6 +527,16 @@ fn correction_gates_match_server() {
         ..entry("e1", "charge", 1053)
     };
     assert!(!can_correction_request(&cashier, "open", &open, &wrong_account, &[]));
+    let pos_entry = Entry {
+        source_key: "pos:bill-1".to_owned(),
+        ..entry("e1", "charge", 1053)
+    };
+    assert!(!can_correction_request(&cashier, "open", &open, &pos_entry, &[]));
+    let masked_pos = Entry {
+        source_key: "pos".to_owned(),
+        ..entry("e1", "charge", 1053)
+    };
+    assert!(!can_correction_request(&cashier, "open", &open, &masked_pos, &[]));
     assert!(can_correction_review(&pending, &approve, "open", "u1"));
     assert!(!can_correction_review(&pending, &cashier, "open", "u1"));
     assert!(!can_correction_review(&pending, &approve, "setup", "u1"));
@@ -539,6 +550,10 @@ fn correction_gates_match_server() {
         entry("e3", "transfer", 200),
         entry("e4", "charge", 0),
         entry("e5", "charge", 300),
+        Entry {
+            source_key: "pos:bill-1".to_owned(),
+            ..entry("e6", "charge", 400)
+        },
     ];
     let kept = correctable_entries(&entries, &[correction("e5", "pending", 1, "u2")]);
     assert_eq!(kept.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), vec!["e1", "e3"]);
@@ -559,6 +574,78 @@ fn correction_gates_match_server() {
     assert_eq!(row.title, "Minibar");
     assert!(row.sub.contains("Awaiting independent review"), "{}", row.sub);
     assert_eq!(row.amount, "10.53 THB");
+}
+
+#[test]
+fn pos_sourced_boundaries_hold() {
+    let sourced = |source_key: &str| {
+        pos_sourced(&Entry {
+            source_key: source_key.to_owned(),
+            ..entry("e1", "charge", 1053)
+        })
+    };
+    assert!(sourced("pos"));
+    assert!(sourced("pos:"));
+    assert!(sourced("pos:bill-1"));
+    assert!(sourced("pos::bill-1"));
+    assert!(!sourced(""));
+    assert!(!sourced("po"));
+    assert!(!sourced("posx"));
+    assert!(!sourced("pos-"));
+    assert!(!sourced("pos "));
+    assert!(!sourced(" pos"));
+    assert!(!sourced(" pos:bill-1"));
+    assert!(!sourced("POS"));
+    assert!(!sourced("Pos:bill-1"));
+    assert!(!sourced("POS:bill-1"));
+    assert!(!sourced("xpos:bill-1"));
+}
+
+#[test]
+fn correction_form_excludes_pos_sourced_including_masked_pos() {
+    let cashier = vec!["pms.cashier".to_owned()];
+    let open = account("ga1", "open", Some(1500), Some(0), Some(0));
+    for source_key in ["pos", "pos:", "pos:bill-1"] {
+        let masked_pos = Entry {
+            source_key: source_key.to_owned(),
+            ..entry("e1", "charge", 1053)
+        };
+        assert!(pos_sourced(&masked_pos), "{source_key}");
+        assert!(!can_correction_request(&cashier, "open", &open, &masked_pos, &[]), "{source_key}");
+        assert!(correctable_entries(std::slice::from_ref(&masked_pos), &[]).is_empty(), "{source_key}");
+        let masked_transfer = Entry {
+            source_key: source_key.to_owned(),
+            ..entry("e1", "transfer", 1053)
+        };
+        assert!(!can_correction_request(&cashier, "open", &open, &masked_transfer, &[]), "{source_key}");
+        assert!(correctable_entries(std::slice::from_ref(&masked_transfer), &[]).is_empty(), "{source_key}");
+    }
+    for source_key in ["", "posx", "Pos:bill-1", "POS:bill-1"] {
+        let ordinary = Entry {
+            source_key: source_key.to_owned(),
+            ..entry("e1", "charge", 1053)
+        };
+        assert!(!pos_sourced(&ordinary), "{source_key}");
+        assert!(can_correction_request(&cashier, "open", &open, &ordinary, &[]), "{source_key}");
+        assert_eq!(correctable_entries(std::slice::from_ref(&ordinary), &[]).len(), 1, "{source_key}");
+    }
+    let entries = vec![
+        entry("e1", "charge", 1053),
+        Entry {
+            source_key: "pos".to_owned(),
+            ..entry("e7", "charge", 400)
+        },
+        Entry {
+            source_key: "pos:bill-1".to_owned(),
+            ..entry("e6", "charge", 400)
+        },
+        Entry {
+            source_key: "posx".to_owned(),
+            ..entry("e8", "charge", 400)
+        },
+    ];
+    let kept = correctable_entries(&entries, &[]);
+    assert_eq!(kept.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), vec!["e1", "e8"]);
 }
 
 #[test]

@@ -25,7 +25,7 @@ use crate::port::{
     can_booking_retry_email, can_booking_save,
     can_cancel, can_cashier, can_charge_add, can_check_in, can_checkout, can_change_guest, can_document_view,
     can_change_dates, can_upgrade,
-    can_correction_request, can_correction_review,
+    can_correction_request, can_correction_review, pos_sourced,
     can_configure, can_credit_apply, can_credit_decide, can_credit_request,
     can_edit_request,
     can_financial,
@@ -1695,6 +1695,7 @@ pub fn correctable_entries(entries: &[Entry], corrections: &[ChargeCorrection]) 
         .filter(|entry| entry.kind == "charge" || entry.kind == "transfer")
         .filter(|entry| entry.total_minor > 0)
         .filter(|entry| entry.method != "opening")
+        .filter(|entry| !pos_sourced(entry))
         .filter(|entry| !reversed.contains(&entry.id.as_str()))
         .filter(|entry| {
             !corrections
@@ -13521,6 +13522,7 @@ fn bill_entry(row: &serde_json::Value, currency: &str) -> Option<Entry> {
         tax_minor: tax,
         method: bill_text(data, "method").unwrap_or_default(),
         original_id: bill_text(data, "originalId").unwrap_or_default(),
+        source_key: bill_text(data, "sourceKey").unwrap_or_default(),
         currency: currency.to_owned(),
     })
 }
@@ -18480,6 +18482,7 @@ mod pms_record_section_tests {
             tax_minor: 70,
             method: "cash".to_owned(),
             original_id: String::new(),
+            source_key: String::new(),
             currency: "THB".to_owned(),
         }
     }
@@ -19286,6 +19289,7 @@ mod front_desk_entry_record_tests {
                         tax_minor: 63,
                         method: String::new(),
                         original_id: String::new(),
+                        source_key: String::new(),
                         currency: "THB".to_owned(),
                     }))
                 } else {

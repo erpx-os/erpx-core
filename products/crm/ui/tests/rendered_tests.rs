@@ -93,6 +93,13 @@ fn home_swap_root(props: CaptureSwapProps) -> Element {
     CrmHome(current.0, "acme".to_owned())
 }
 
+fn marketing_swap_root(props: CaptureSwapProps) -> Element {
+    let live = use_signal(|| props.port.clone());
+    *props.slot.lock().expect("marketing port slot") = Some(live);
+    let current = live.read().clone();
+    MarketingReportsPanel(current.0, "acme".to_owned())
+}
+
 #[derive(Clone)]
 struct SwapProps {
     port: Port,
@@ -716,6 +723,27 @@ impl Live {
         live
     }
 
+    fn start_marketing_swap(fake: Fake) -> Self {
+        install_converter();
+        let slot: Arc<Mutex<Option<Signal<Port>>>> = Arc::new(Mutex::new(None));
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                marketing_swap_root,
+                CaptureSwapProps {
+                    port: Port(Arc::new(fake)),
+                    slot: slot.clone(),
+                },
+            ),
+            tree: Tree::new(),
+            port_slot: Some(slot),
+            swap_slot: None,
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
     fn start_lead_swap(fake: Fake) -> Self {
         install_converter();
         let slot: Arc<Mutex<Option<Signal<String>>>> = Arc::new(Mutex::new(None));
@@ -921,6 +949,7 @@ struct Fake {
     identities: Option<Identities>,
     work: Vec<WorkEntry>,
     marketing: Option<MarketingReportView>,
+    marketing_gate: Arc<ChangeGate>,
     change_log: Arc<Mutex<Vec<ActivityChange>>>,
     change_gate: Arc<ChangeGate>,
     list_gate: Arc<ChangeGate>,
@@ -1027,6 +1056,7 @@ impl Fake {
                 relationships: Vec::new(),
             }],
             marketing: Some(sample_marketing()),
+            marketing_gate: Arc::new(ChangeGate::new(true)),
             change_log: Arc::new(Mutex::new(Vec::new())),
             change_gate: Arc::new(ChangeGate::new(true)),
             list_gate: Arc::new(ChangeGate::new(true)),
@@ -1139,11 +1169,22 @@ fn sample_marketing() -> MarketingReportView {
             cost_minor: None,
             recognized_minor: 50_000,
             roi: None,
-            roi_reason: None,
+            roi_reason: Some("Cost unavailable".to_owned()),
             candidate_ids: Vec::new(),
             lead_ids: vec!["lead1".to_owned()],
         }],
-        last_touch: Vec::new(),
+        last_touch: vec![MarketingTouch {
+            campaign_id: Some("camp2".to_owned()),
+            source: "partner-referral".to_owned(),
+            leads: 7,
+            wins: 2,
+            cost_minor: None,
+            recognized_minor: 120_000,
+            roi: None,
+            roi_reason: Some("Cost unavailable".to_owned()),
+            candidate_ids: Vec::new(),
+            lead_ids: vec!["lead2".to_owned()],
+        }],
         unattributed: Some(2),
         unattributed_candidate_ids: Vec::new(),
     }
@@ -1465,7 +1506,9 @@ impl CrmPort for Fake {
     ) -> Fut<'a, MarketingReportView> {
         let found = self.marketing.clone();
         let fail = self.fail.clone();
+        let gate = self.marketing_gate.clone();
         Box::pin(async move {
+            gate.wait().await;
             if let Some(error) = fail {
                 return Err(error);
             }
@@ -1845,7 +1888,15 @@ fn work_panel_denied_shows_denied_without_rows() {
 fn marketing_panel_renders_attribution() {
     let rendered = render(marketing_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Marketing attribution report");
+    assert_has(&rendered, "First touch");
     assert_has(&rendered, "expo");
+    assert_has(&rendered, "4 leads · 1 won");
+    assert_has(&rendered, "Last touch");
+    assert_has(&rendered, "partner-referral");
+    assert_has(&rendered, "7 leads · 2 won");
+    assert_has(&rendered, "Cost unavailable");
+    assert_lacks(&rendered, "ROI");
+    assert_lacks(&rendered, "No last-touch attribution for these filters.");
 }
 
 #[test]
@@ -1861,6 +1912,37 @@ fn marketing_panel_denied_shows_denied_without_touch() {
     );
     assert_has(&rendered, "CRM access is denied for your role");
     assert_lacks(&rendered, "expo");
+    assert_lacks(&rendered, "partner-referral");
+    assert_lacks(&rendered, "4 leads · 1 won");
+    assert_lacks(&rendered, "7 leads · 2 won");
+    assert_lacks(&rendered, "Cost unavailable");
+}
+
+#[test]
+fn marketing_panel_stale_authorized_scope_discarded_after_switch_to_denied() {
+    let gate = Arc::new(ChangeGate::new(false));
+    let mut old = Fake::sample();
+    old.user = Some("old-user".to_owned());
+    old.scopes = vec!["old-scope".to_owned()];
+    old.marketing_gate = gate.clone();
+    let mut live = Live::start_marketing_swap(old);
+    assert!(live.showing("Loading"));
+    assert!(!live.showing("expo"));
+    let mut denied = Fake::sample();
+    denied.user = Some("new-user".to_owned());
+    denied.scopes = vec!["new-scope".to_owned()];
+    denied.fail = Some(CrmError::Denied(
+        "CRM access is denied for your role".to_owned(),
+    ));
+    let denied_port: Arc<dyn CrmPort> = Arc::new(denied);
+    live.swap_port_pending(Port(denied_port));
+    gate.release();
+    live.settle();
+    assert!(live.showing("CRM access is denied for your role"));
+    assert!(!live.showing("expo"));
+    assert!(!live.showing("partner-referral"));
+    assert!(!live.showing("4 leads · 1 won"));
+    assert!(!live.showing("7 leads · 2 won"));
 }
 
 #[test]

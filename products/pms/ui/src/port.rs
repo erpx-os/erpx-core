@@ -228,6 +228,7 @@ pub struct Entry {
     pub tax_minor: i64,
     pub method: String,
     pub original_id: String,
+    pub source_key: String,
     pub currency: String,
 }
 
@@ -1775,6 +1776,10 @@ pub fn can_entry_transfer(account: &GuestAccount, entry: &Entry, to: &GuestAccou
         && to.id != account.id
 }
 
+pub fn pos_sourced(entry: &Entry) -> bool {
+    entry.source_key == "pos" || entry.source_key.starts_with("pos:")
+}
+
 pub fn can_correction_request(
     permissions: &[String],
     property_state: &str,
@@ -1788,6 +1793,7 @@ pub fn can_correction_request(
         && entry.account_id == account.id
         && (entry.kind == "charge" || entry.kind == "transfer")
         && entry.total_minor > 0
+        && !pos_sourced(entry)
         && !corrections
             .iter()
             .any(|correction| correction.entry_id == entry.id && correction.status == "pending")
@@ -6731,6 +6737,7 @@ fn entry_of(row: &Value, currency: &str) -> Result<Entry, PmsError> {
         tax_minor: tax,
         method: opt_text_of(data, "method", "entry method")?,
         original_id: opt_text_of(data, "originalId", "entry original")?,
+        source_key: opt_text_of(data, "sourceKey", "entry source")?,
         currency: currency.to_owned(),
     })
 }

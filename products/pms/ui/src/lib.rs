@@ -62,7 +62,7 @@ pub use port::{
     can_upgrade, can_configure,
     can_adjustment, can_account_close, can_account_create, can_account_merge, can_account_rename,
     can_apply_deposit, can_document_view, can_entry_transfer,
-    can_correction_request, can_correction_review,
+    can_correction_request, can_correction_review, pos_sourced,
     can_credit_apply, can_credit_decide, can_credit_request,
     can_edit_request, can_financial, can_frontdesk, can_guest_save, can_guests_view,
     can_housekeeping, can_inspect, can_item_save, can_lost_release, can_lost_save,
