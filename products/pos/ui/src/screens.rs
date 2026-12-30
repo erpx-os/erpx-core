@@ -973,7 +973,7 @@ pub fn rm_landed(ticket: &Ticket, held: &(String, i64)) -> bool {
     ticket.version > held.1 && !ticket.lines.iter().any(|line| line.id == held.0)
 }
 
-pub type RetAct = (i64, String, Vec<(String, i64, bool)>, Option<String>, String);
+pub type RetAct = (i64, String, Vec<(String, i64, bool)>, Option<String>, String, i64);
 
 pub fn ret_uncertain(error: &PosError) -> bool {
     matches!(error, PosError::Unavailable(_))
@@ -985,11 +985,36 @@ pub fn same_ret_intent(
     reason: &str,
     lines: &[(String, i64, bool)],
     shift: &Option<String>,
+    amount_minor: i64,
 ) -> bool {
-    held.0 == version && held.1 == reason && held.2 == lines && held.3 == *shift
+    held.0 == version
+        && held.1 == reason
+        && held.2 == lines
+        && held.3 == *shift
+        && held.5 == amount_minor
+}
+
+pub fn advance_refund_minor(text: &str) -> Option<i64> {
+    minor_from_text(text).filter(|amount| *amount > 0)
+}
+
+pub fn advance_refund_ready(ticket: &Ticket, amount_minor: Option<i64>) -> bool {
+    ticket.sale.state == "payment_pending"
+        && paid_minor(ticket).is_some_and(|paid| {
+            paid > 0 && amount_minor.is_some_and(|amount| amount >= 1 && amount <= paid)
+        })
 }
 
 pub fn ret_request_resolved(ticket: &Ticket, held: &RetAct) -> bool {
+    if held.5 > 0 {
+        return ticket.refunds_known
+            && ticket.refunds.iter().any(|refund| {
+                refund.sale_id == ticket.sale.id
+                    && refund_open(&refund.state)
+                    && refund.lines.is_empty()
+                    && refund.amount_minor == held.5
+            });
+    }
     held.2.iter().any(|(id, quantity, _)| {
         ticket
             .lines
@@ -1032,6 +1057,15 @@ fn same_ret_lines(left: &[(String, i64, bool)], right: &[(String, i64, bool)]) -
 }
 
 pub fn ret_reconciled(ticket: &Ticket, held: &RetAct) -> bool {
+    if held.5 > 0 {
+        return ticket.refunds_known
+            && ticket.refunds.iter().any(|refund| {
+                refund.sale_id == ticket.sale.id
+                    && refund_open(&refund.state)
+                    && refund.lines.is_empty()
+                    && refund.amount_minor == held.5
+            });
+    }
     ticket.refunds_known
         && ticket.refunds.iter().any(|refund| {
             refund.sale_id == ticket.sale.id && same_ret_lines(&held.2, &refund.lines)
@@ -2729,8 +2763,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         }
     });
     let mut rm_ask = use_signal(|| None::<String>);
-    let mut ret_act =
-        use_signal(|| None::<(i64, String, Vec<(String, i64, bool)>, Option<String>, String)>);
+    let mut ret_act = use_signal(|| None::<RetAct>);
     let fifth = port.clone();
     let ret_id = id.clone();
     let ret = use_resource(move || {
@@ -2738,16 +2771,28 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         let ret_id = ret_id.clone();
         async move {
             match ret_act.read().clone() {
-                Some((version, reason, lines, payout_shift, nonce)) => {
-                    p.request_return(
-                        &ret_id,
-                        version,
-                        &reason,
-                        &lines,
-                        payout_shift.as_deref(),
-                        &nonce,
-                    )
-                    .await?;
+                Some((version, reason, lines, payout_shift, nonce, amount_minor)) => {
+                    if amount_minor > 0 {
+                        p.request_advance_refund(
+                            &ret_id,
+                            version,
+                            &reason,
+                            amount_minor,
+                            payout_shift.as_deref(),
+                            &nonce,
+                        )
+                        .await?;
+                    } else {
+                        p.request_return(
+                            &ret_id,
+                            version,
+                            &reason,
+                            &lines,
+                            payout_shift.as_deref(),
+                            &nonce,
+                        )
+                        .await?;
+                    }
                     Ok(Some(()))
                 }
                 None => Ok(None),
@@ -3044,6 +3089,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
     let mut add_qty = use_signal(|| 1000_i64);
     let mut add_discount = use_signal(|| String::new());
     let mut add_msg = use_signal(|| None::<String>);
+    let mut ret_advance = use_signal(String::new);
     let mut ret_sel = use_signal(|| Vec::<(String, i64, bool)>::new());
     let mut ret_reason = use_signal(|| String::new());
     let mut ret_shift = use_signal(|| None::<String>);
@@ -3407,6 +3453,16 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         .as_ref()
         .map(|found| found.sale.state == "completed")
         .unwrap_or(false);
+    let advance_sale = ready
+        .as_ref()
+        .map(|found| found.sale.state == "payment_pending")
+        .unwrap_or(false);
+    let ret_advance_value = ret_advance.read().clone();
+    let ret_advance_minor = advance_refund_minor(&ret_advance_value);
+    let ret_advance_ok = ready
+        .as_ref()
+        .map(|found| advance_refund_ready(found, ret_advance_minor))
+        .unwrap_or(false);
     let cash_payout = ready
         .as_ref()
         .map(|found| {
@@ -3480,15 +3536,20 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         .map(|found| {
             found.can_sell
                 && found.version >= 1
-                && completed_sale
                 && paid_opt.is_some_and(|value| value > 0)
-                && !picked.is_empty()
                 && reason_ok
                 && payout_ok
                 && !return_blocked
                 && !ret_uncertain_now
+                && ((completed_sale && !picked.is_empty())
+                    || (advance_sale && ret_advance_ok))
         })
         .unwrap_or(false);
+    let ret_amount_minor = if advance_sale {
+        ret_advance_minor.unwrap_or(0)
+    } else {
+        0
+    };
     let any_returnable = ready
         .as_ref()
         .map(|found| found.lines.iter().any(|line| returnable_milli(line) > 0))
@@ -3648,6 +3709,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         .collect();
     let ret_rows: Vec<(Line, i64, bool, String, String, String, String, i64)> = ready
         .as_ref()
+        .filter(|found| found.sale.state == "completed")
         .map(|found| {
             found
                 .lines
@@ -3976,6 +4038,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         rm_ask.set(None);
         if !ret_keep {
             ret_act.set(None);
+            ret_advance.set(String::new());
             ret_sel.set(Vec::new());
             ret_reason.set(String::new());
             ret_shift.set(None);
@@ -4006,6 +4069,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
         }
         if landed || settled {
             ret_act.set(None);
+            ret_advance.set(String::new());
             ret_sel.set(Vec::new());
             ret_reason.set(String::new());
             ret_shift.set(None);
@@ -5563,14 +5627,18 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                 if room_charge_ticket_ready(found) {
                     {RoomChargeSubmitPanelWithSummary(port.clone(), String::new(), Some(found.clone()))}
                 }
-                if completed_sale {
+                if completed_sale || advance_sale {
                     section { class: "pos-ready", aria_label: "Returns",
                         h3 { class: "pos-h3", "Returns" }
-                        p { class: "pos-muted", "Choose the items coming back. A reviewer checks the request before any money is paid back." }
+                        if advance_sale && !completed_sale {
+                            p { class: "pos-muted", "This bill is not completed yet, so the refund returns part of the advance already paid. Enter the amount to return. A reviewer checks the request before any money is paid back." }
+                        } else {
+                            p { class: "pos-muted", "Choose the items coming back. A reviewer checks the request before any money is paid back." }
+                        }
                         if !found.can_sell {
                             p { class: "pos-muted", "Your role cannot request returns on this sale." }
                         }
-                        if !any_returnable {
+                        if completed_sale && !any_returnable {
                             p { class: "pos-muted", "Every item on this receipt has already come back." }
                         }
                         if ret_uncertain_now {
@@ -5675,6 +5743,26 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                                 type: "button",
                                 onclick: move |_| refresh_ticket.call(()),
                                 "Refresh status"
+                            }
+                        }
+                        if advance_sale && !completed_sale {
+                            div { class: "pos-field",
+                                span { "Advance refund amount" }
+                                input {
+                                    class: "pos-input",
+                                    type: "text",
+                                    value: "{ret_advance_value}",
+                                    placeholder: "0.00",
+                                    aria_label: "Advance refund amount",
+                                    disabled: !ret_editable || busy,
+                                    oninput: move |evt| {
+                                        ret_advance.set(evt.value());
+                                        ret_note.set(None);
+                                    },
+                                }
+                            }
+                            if !ret_advance_value.trim().is_empty() && !ret_advance_ok {
+                                p { class: "pos-muted", "Enter an advance amount up to what has already been paid on this bill." }
                             }
                         }
                         div { class: "pos-lines",
@@ -5800,6 +5888,11 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                                         ));
                                         return;
                                     }
+                                    let ret_lines = if ret_amount_minor > 0 {
+                                        Vec::new()
+                                    } else {
+                                        picked.clone()
+                                    };
                                     let held_now = ret_act.read().clone();
                                     if let Some(held) = held_now {
                                         if ret_uncertain_now
@@ -5807,8 +5900,9 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                                                 &held,
                                                 version,
                                                 &ret_reason_text,
-                                                &picked,
+                                                &ret_lines,
                                                 &payout_shifted,
+                                                ret_amount_minor,
                                             )
                                         {
                                             return;
@@ -5827,12 +5921,13 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                                     ret_act.set(Some((
                                         version,
                                         ret_reason_text.clone(),
-                                        picked.clone(),
+                                        ret_lines,
                                         payout_shifted.clone(),
                                         nonce,
+                                        ret_amount_minor,
                                     )));
                                 },
-                                "Request return"
+                                if ret_amount_minor > 0 { "Request advance refund" } else { "Request return" }
                             }
                         }
                     }
@@ -14610,6 +14705,75 @@ mod tests {
         assert!(!lookup_current("R-2", Some("R-1")));
         assert!(!lookup_current("R-1", None));
         assert!(!lookup_current("", Some("R-1")));
+    }
+
+    #[test]
+    fn advance_refund_reconciled_requires_open_matching_refund() {
+        let held: RetAct = (
+            2,
+            "Customer cancelled".to_owned(),
+            Vec::new(),
+            None,
+            "nonce-adv-1".to_owned(),
+            7500,
+        );
+        let mut prior = refund("completed", 3);
+        prior.lines = Vec::new();
+        prior.amount_minor = 7500;
+        let mut t = ticket(10000, Vec::new(), vec![prior], true);
+        assert!(!ret_reconciled(&t, &held));
+        t.refunds[0].state = "rejected".to_owned();
+        assert!(!ret_reconciled(&t, &held));
+        t.refunds[0].state = "failed".to_owned();
+        assert!(!ret_reconciled(&t, &held));
+        t.refunds[0].state = "requested".to_owned();
+        assert!(ret_reconciled(&t, &held));
+        t.refunds[0].amount_minor = 1000;
+        assert!(!ret_reconciled(&t, &held));
+        t.refunds[0].amount_minor = 7500;
+        t.refunds_known = false;
+        assert!(!ret_reconciled(&t, &held));
+    }
+
+    #[test]
+    fn advance_refund_request_resolved_requires_open_matching_refund() {
+        let held: RetAct = (
+            2,
+            "Customer cancelled".to_owned(),
+            Vec::new(),
+            None,
+            "nonce-adv-1".to_owned(),
+            7500,
+        );
+        let mut prior = refund("completed", 3);
+        prior.lines = Vec::new();
+        prior.amount_minor = 7500;
+        let mut t = ticket(10000, Vec::new(), vec![prior], true);
+        assert!(!ret_request_resolved(&t, &held));
+        assert_eq!(ret_request_resolved(&t, &held), ret_reconciled(&t, &held));
+        t.refunds[0].state = "rejected".to_owned();
+        assert!(!ret_request_resolved(&t, &held));
+        t.refunds[0].state = "succeeded".to_owned();
+        assert!(!ret_request_resolved(&t, &held));
+        t.refunds[0].state = "failed".to_owned();
+        assert!(!ret_request_resolved(&t, &held));
+        for state in ["requested", "approved", "processing", "exception"] {
+            t.refunds[0].state = state.to_owned();
+            assert!(ret_request_resolved(&t, &held), "open {state} must resolve");
+            assert_eq!(ret_request_resolved(&t, &held), ret_reconciled(&t, &held));
+        }
+        t.refunds[0].state = "requested".to_owned();
+        t.refunds[0].sale_id = "sale-2".to_owned();
+        assert!(!ret_request_resolved(&t, &held));
+        t.refunds[0].sale_id = "sale-1".to_owned();
+        t.refunds[0].amount_minor = 1000;
+        assert!(!ret_request_resolved(&t, &held));
+        t.refunds[0].amount_minor = 7500;
+        t.refunds[0].lines = vec![("line-1".to_owned(), 1000, true)];
+        assert!(!ret_request_resolved(&t, &held));
+        t.refunds[0].lines = Vec::new();
+        t.refunds_known = false;
+        assert!(!ret_request_resolved(&t, &held));
     }
 
     #[test]

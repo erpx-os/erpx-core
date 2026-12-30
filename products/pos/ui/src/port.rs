@@ -1843,6 +1843,22 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
+    fn request_advance_refund<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        reason: &'a str,
+        amount_minor: i64,
+        payout_shift: Option<&'a str>,
+        nonce: &'a str,
+    ) -> Fut<'a, ()> {
+        let _ = (sale, version, reason, amount_minor, payout_shift, nonce);
+        Box::pin(async move {
+            Err(PosError::Unavailable(
+                "Advance refund requests are not available on this connection.".to_owned(),
+            ))
+        })
+    }
     fn approve_refund<'a>(
         &'a self,
         refund: &'a str,
@@ -8110,6 +8126,55 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
                 "expectedVersion": version,
                 "reason": reason,
                 "lines": wire
+            });
+            if let Some(shift) = payout_shift {
+                if shift.is_empty() {
+                    return Err(PosError::Invalid(
+                        "Choose a cash session for the payout.".into(),
+                    ));
+                }
+                body["payoutShiftId"] = Value::String(shift.to_owned());
+            }
+            let reply = self.post_cmd("refund.request", &body, nonce)?;
+            refund_receipt(&reply.body, sale)?;
+            Ok(())
+        })
+    }
+
+    fn request_advance_refund<'a>(
+        &'a self,
+        sale: &'a str,
+        version: i64,
+        reason: &'a str,
+        amount_minor: i64,
+        payout_shift: Option<&'a str>,
+        nonce: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            if sale.is_empty() {
+                return Err(PosError::Invalid("sale id is required".into()));
+            }
+            if version < 1 {
+                return Err(PosError::Invalid("ticket version is required".into()));
+            }
+            let reason = reason.trim();
+            if !(3..=1000).contains(&reason.chars().count()) {
+                return Err(PosError::Invalid(
+                    "Enter a reason between 3 and 1000 characters.".into(),
+                ));
+            }
+            if !(1..=999_999_999).contains(&amount_minor) {
+                return Err(PosError::Invalid("Review the advance refund amount.".into()));
+            }
+            if nonce.is_empty() || nonce.bytes().any(|byte| byte <= b' ' || byte == 0x7f) {
+                return Err(PosError::Invalid("Review the return reference.".into()));
+            }
+            let mut body = serde_json::json!({
+                "id": sale,
+                "expectedVersion": version,
+                "reason": reason,
+                "lines": [],
+                "amountMinor": amount_minor
             });
             if let Some(shift) = payout_shift {
                 if shift.is_empty() {

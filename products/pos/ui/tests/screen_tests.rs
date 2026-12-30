@@ -31,7 +31,7 @@ use erpx_pos_product_ui::screens::{
     line_editable, lookup_ready, lookup_sale_id, minor_from_text, money, movement_approved,
     movement_can_approve, movement_landed, movement_recorded, open_landed, open_recorded,
     open_shifts, option_summary, port_scope, PosHome, refund_review_done_text, refund_review_landed, refund_reviewable,
-    refresh_only, retryable, ret_uncertain, return_reason_ok, returnable_milli, revoked, same_ret_intent, valid_return_lines, RetAct, sale_currency_ok, sale_mode_label,
+    refresh_only, retryable, ret_uncertain, ret_reconciled, advance_refund_minor, advance_refund_ready, return_reason_ok, returnable_milli, revoked, same_ret_intent, valid_return_lines, RetAct, sale_currency_ok, sale_mode_label,
     sale_mode_ok, sale_rows, ShiftList, ticket_shown,
     same_create_intent, shift_act_landed, shift_can_close, shift_can_move, shift_can_open,
     shift_can_review, shift_done_text, shift_movements, shift_reason_ok, shift_rows,
@@ -2341,6 +2341,7 @@ fn return_retry_after_uncertain_failure_keeps_selection_and_nonce() {
         picked.clone(),
         Some("sh1".to_owned()),
         "nonce-ret-123".to_owned(),
+        0,
     );
     assert_eq!(returnable_milli(&completed.lines[0]), 2000);
     assert_eq!(valid_return_lines(&completed, &picked), picked);
@@ -2353,7 +2354,8 @@ fn return_retry_after_uncertain_failure_keeps_selection_and_nonce() {
         4,
         "Damaged packaging",
         &picked,
-        &held.3
+        &held.3,
+        held.5
     ));
     assert!(!ret_uncertain(&PosError::Forbidden));
     assert!(revoked(&PosError::Forbidden));
@@ -2365,28 +2367,32 @@ fn return_retry_after_uncertain_failure_keeps_selection_and_nonce() {
         4,
         "Damaged packaging",
         &[("l1".to_owned(), 1000, true)],
-        &held.3
+        &held.3,
+        held.5
     ));
     assert!(!same_ret_intent(
         &held,
         4,
         "Wrong item",
         &picked,
-        &held.3
+        &held.3,
+        held.5
     ));
     assert!(!same_ret_intent(
         &held,
         5,
         "Damaged packaging",
         &picked,
-        &held.3
+        &held.3,
+        held.5
     ));
     assert!(!same_ret_intent(
         &held,
         4,
         "Damaged packaging",
         &picked,
-        &None::<String>
+        &None::<String>,
+        held.5
     ));
     let body = r#"{"data":{"id":"rf1","saleId":"s1","state":"requested"},"context":{}}"#;
     let rec = CmdRec::new(200, body);
@@ -2439,6 +2445,91 @@ fn return_retry_after_uncertain_failure_keeps_selection_and_nonce() {
             held.3.as_deref(),
             "",
         )),
+        Err(PosError::Invalid("Review the return reference.".to_owned()))
+    );
+    assert!(local_rec.calls().is_empty());
+}
+
+#[test]
+fn advance_refund_ready_and_reconciled_bind_paid_amount() {
+    let (mut ticket, _) = make_ticket("payment_pending", "draft", true, 2);
+    ticket.payments = vec![Pay {
+        state: "succeeded".to_owned(),
+        method: "cash".to_owned(),
+        amount_minor: 10000,
+        refunded_minor: 2500,
+        id: "pay1".to_owned(),
+        version: 1,
+        payer_email: String::new(),
+        checkout_url: String::new(),
+        qr_data: String::new(),
+        provider_confirmed: false,
+    }];
+    assert_eq!(advance_refund_minor("75.00"), Some(7500));
+    assert_eq!(advance_refund_minor("0"), None);
+    assert_eq!(advance_refund_minor("-5.00"), None);
+    assert_eq!(advance_refund_minor("abc"), None);
+    assert!(advance_refund_ready(&ticket, Some(7500)));
+    assert!(!advance_refund_ready(&ticket, Some(7501)));
+    assert!(!advance_refund_ready(&ticket, Some(0)));
+    assert!(!advance_refund_ready(&ticket, None));
+    ticket.sale.state = "completed".to_owned();
+    assert!(!advance_refund_ready(&ticket, Some(7500)));
+    ticket.sale.state = "payment_pending".to_owned();
+    let held: RetAct = (
+        2,
+        "Customer cancelled".to_owned(),
+        Vec::new(),
+        Some("sh1".to_owned()),
+        "nonce-adv-123".to_owned(),
+        7500,
+    );
+    let mut landed = make_refund("requested", 1);
+    landed.lines = Vec::new();
+    landed.amount_minor = 7500;
+    ticket.refunds = vec![landed];
+    assert!(ret_reconciled(&ticket, &held));
+    ticket.refunds[0].amount_minor = 1000;
+    assert!(!ret_reconciled(&ticket, &held));
+    ticket.refunds[0].amount_minor = 7500;
+    ticket.refunds_known = false;
+    assert!(!ret_reconciled(&ticket, &held));
+}
+
+#[test]
+fn http_advance_refund_request_sends_amount_without_lines() {
+    let body = r#"{"data":{"id":"rf2","saleId":"s1","state":"requested"},"context":{}}"#;
+    let rec = CmdRec::new(200, body);
+    let port = cmd_http(rec.clone());
+    run(port.request_advance_refund(
+        "s1",
+        2,
+        "  Customer cancelled  ",
+        7500,
+        Some("sh1"),
+        "nonce-adv-123",
+    ))
+    .expect("advance refund request");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/pos/commands/refund.request"
+    );
+    assert!(calls[0].0.contains(r#""expectedVersion":2"#));
+    assert!(calls[0].0.contains(r#""reason":"Customer cancelled""#));
+    assert!(calls[0].0.contains(r#""lines":[]"#));
+    assert!(calls[0].0.contains(r#""amountMinor":7500"#));
+    assert!(calls[0].0.contains(r#""payoutShiftId":"sh1""#));
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("nonce-adv-123"));
+    let local_rec = CmdRec::new(200, body);
+    let local_port = cmd_http(local_rec.clone());
+    assert_eq!(
+        run(local_port.request_advance_refund("s1", 2, "Customer cancelled", 0, None, "nonce-adv-123")),
+        Err(PosError::Invalid("Review the advance refund amount.".to_owned()))
+    );
+    assert_eq!(
+        run(local_port.request_advance_refund("s1", 2, "Customer cancelled", 7500, None, "")),
         Err(PosError::Invalid("Review the return reference.".to_owned()))
     );
     assert!(local_rec.calls().is_empty());
