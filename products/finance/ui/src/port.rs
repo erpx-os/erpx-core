@@ -3093,6 +3093,13 @@ pub struct ExportedGroupEdition {
     pub content: String,
 }
 
+pub fn group_edition_export_filename(edition: &GroupEdition) -> String {
+    format!(
+        "group-{}-{}-{}.csv",
+        edition.start_date, edition.end_date, edition.edition
+    )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct YearClosing {
     pub id: String,
@@ -13487,7 +13494,14 @@ impl<T: Transport> HttpFinancePort<T> {
     }
 
     fn group_edition_export(&self, edition: &GroupEdition) -> Result<ExportedGroupEdition, FinanceError> {
-        let id = edition.id.trim();
+        let refresh = || {
+            FinanceError::Invalid(
+                "refresh the group reporting edition, then export it again".into(),
+            )
+        };
+        let malformed =
+            || FinanceError::Unavailable("malformed group edition export".into());
+        let id = edition.id.as_str();
         if id.is_empty() {
             return Err(FinanceError::Invalid("group edition id is required".into()));
         }
@@ -13496,19 +13510,129 @@ impl<T: Transport> HttpFinancePort<T> {
                 "approve this group reporting edition before exporting".into(),
             ));
         }
+        if id.trim() != id
+            || !bank_doc_id(id)
+            || edition.holding_id.is_empty()
+            || edition.holding_id.trim() != edition.holding_id
+            || !bank_doc_bounded(&edition.holding_id, 200)
+            || edition.company_id.is_empty()
+            || edition.company_id.trim() != edition.company_id
+            || !bank_doc_bounded(&edition.company_id, 200)
+            || edition.edition < 1
+            || edition.version < 1
+            || !valid_date(&edition.start_date)
+            || !valid_date(&edition.end_date)
+            || !group_currency_text(&edition.currency)
+            || edition.prepared_by.as_deref().is_some_and(|value| {
+                value.is_empty()
+                    || value.trim() != value
+                    || !bank_doc_bounded(value, 200)
+            })
+        {
+            return Err(refresh());
+        }
+        let held = self.held_context();
+        let Some(company) = held
+            .as_ref()
+            .map(|context| context.company().to_owned())
+            .filter(|value| !value.is_empty())
+        else {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        };
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let reply = self.get("/group-editions")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let data = data_of(&reply.body)?;
+        let rows = rows_of(&data, "editions", "group edition")?;
+        let mut found: Option<&Value> = None;
+        for row in rows {
+            let row_id = req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?;
+            if row_id == id {
+                if found.is_some() {
+                    return Err(malformed());
+                }
+                found = Some(row);
+            }
+        }
+        let Some(row) = found else {
+            return Err(refresh());
+        };
+        let retained_holding_id = req_text(row, "holding_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        let retained_company_id = req_text(row, "company_id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        let retained_edition = req_minor(row, "edition")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?;
+        let retained_start_date = req_text(row, "start_date")
+            .filter(|value| valid_date(value))
+            .ok_or_else(malformed)?;
+        let retained_end_date = req_text(row, "end_date")
+            .filter(|value| valid_date(value))
+            .ok_or_else(malformed)?;
+        let retained_currency = req_text(row, "currency")
+            .filter(|value| group_currency_text(value))
+            .ok_or_else(malformed)?;
+        let retained_version = req_minor(row, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?;
+        let retained_status = req_text(row, "status")
+            .filter(|value| {
+                matches!(
+                    value.as_str(),
+                    "draft" | "approved" | "rejected" | "superseded"
+                )
+            })
+            .ok_or_else(malformed)?;
+        let retained_prepared_by = opt_text(row, "prepared_by").ok_or_else(malformed)?;
+        let export_sha256 = req_text(row, "export_sha256").filter(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        });
+        if retained_company_id != company {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if retained_holding_id != edition.holding_id
+            || retained_company_id != edition.company_id
+            || retained_edition != edition.edition
+            || retained_start_date != edition.start_date
+            || retained_end_date != edition.end_date
+            || retained_currency != edition.currency
+            || retained_version != edition.version
+            || retained_status != edition.status
+            || retained_prepared_by != edition.prepared_by
+            || export_sha256.is_none()
+        {
+            return Err(refresh());
+        }
+        let export_sha256 = export_sha256.ok_or_else(refresh)?;
         let suffix = format!("/group-editions/{}/export", escape(id));
         let reply = self.get(&suffix)?;
-        if reply.body.trim().is_empty() {
-            return Err(FinanceError::Unavailable(
-                "malformed group edition export".into(),
-            ));
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let content = reply.body;
+        if content.is_empty()
+            || content.len() > 10 * 1024 * 1024
+            || !erpx_client::visit_download::verified(
+                content.as_bytes(),
+                content.len(),
+                &export_sha256,
+            )
+        {
+            return Err(malformed());
         }
         Ok(ExportedGroupEdition {
-            filename: format!(
-                "group-{}-{}-{}.csv",
-                edition.start_date, edition.end_date, edition.edition
-            ),
-            content: reply.body,
+            filename: group_edition_export_filename(edition),
+            content,
         })
     }
 
@@ -47065,12 +47189,35 @@ mod detail_tests {
             status: "approved".into(),
             prepared_by: Some("user-1".into()),
         };
-        let (port, seen) = get_port(vec![reply("\"Account\",\"Amount\"\r\n\"Cash\",\"100\"\r\n")]);
+        let csv = "\"Account\",\"Amount\"\r\n\"Cash\",\"100\"\r\n";
+        let list = serde_json::json!({
+            "data": {
+                "editions": [{
+                    "id": "edition-1", "holding_id": "holding-1", "company_id": "co-1",
+                    "edition": 1, "start_date": "2026-01-01", "end_date": "2026-01-31",
+                    "currency": "THB", "version": 2, "status": "approved",
+                    "prepared_by": "user-1",
+                    "export_sha256": "5997c4f14bb4dea4df5b8bb3e99a2db7e2159f18ea0d39b72588862b9224e38f"
+                }]
+            },
+            "context": {}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&list), reply(csv)]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
         let exported = run(port.export_group_edition(&edition)).expect("exported");
         assert_eq!(exported.filename, "group-2026-01-01-2026-01-31-1.csv");
         assert!(exported.content.contains("Cash"));
-        assert!(seen.lock().expect("lock")[0]
-            .ends_with("/finance/group-editions/edition-1/export"));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].ends_with("/finance/group-editions"), "{}", calls[0]);
+        assert!(
+            calls[1].ends_with("/finance/group-editions/edition-1/export"),
+            "{}",
+            calls[1]
+        );
         let draft = GroupEdition {
             status: "draft".into(),
             ..edition.clone()
@@ -50566,6 +50713,142 @@ mod reports_write_tests {
             Err(FinanceError::Forbidden(_))
         ));
         assert_eq!(gets.lock().expect("lock").len(), 1);
+    }
+
+    fn group_edition_copy(status: &str) -> GroupEdition {
+        GroupEdition {
+            id: "ged-1".to_owned(),
+            holding_id: "hold-1".to_owned(),
+            company_id: "co-1".to_owned(),
+            edition: 3,
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            currency: "THB".to_owned(),
+            version: 2,
+            status: status.to_owned(),
+            prepared_by: Some("user-1".to_owned()),
+        }
+    }
+
+    fn group_edition_row() -> Value {
+        serde_json::json!({
+            "id": "ged-1", "holding_id": "hold-1", "company_id": "co-1",
+            "edition": 3, "start_date": "2026-01-01", "end_date": "2026-12-31",
+            "currency": "THB", "version": 2, "status": "approved",
+            "prepared_by": "user-1",
+            "export_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        })
+    }
+
+    fn group_export_port(
+        rows: Vec<Value>,
+        export: &str,
+    ) -> (
+        HttpFinancePort<QueueFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let list = serde_json::json!({"data": {"editions": rows}, "context": {}}).to_string();
+        let (port, gets, _posts) = queued(vec![
+            queued_reply(200, &list),
+            queued_reply(200, export),
+        ]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        (port, gets)
+    }
+
+    #[test]
+    fn group_export_verifies_retained_digest_before_returning_bytes() {
+        let (port, gets) = group_export_port(vec![group_edition_row()], "abc");
+        let exported = port
+            .group_edition_export(&group_edition_copy("approved"))
+            .expect("exported");
+        assert_eq!(exported.filename, "group-2026-01-01-2026-12-31-3.csv");
+        assert_eq!(exported.content, "abc");
+        let gets = gets.lock().expect("lock");
+        assert_eq!(gets.len(), 2);
+        assert!(gets[0].ends_with("/finance/group-editions"), "{}", gets[0]);
+        assert!(
+            gets[1].ends_with("/finance/group-editions/ged-1/export"),
+            "{}",
+            gets[1]
+        );
+    }
+
+    #[test]
+    fn group_export_stays_local_for_unapproved_or_unscoped_copies() {
+        let (port, gets, _posts) = queued(vec![queued_reply(
+            200,
+            &serde_json::json!({"data": {"editions": [group_edition_row()]}, "context": {}})
+                .to_string(),
+        )]);
+        assert!(matches!(
+            port.group_edition_export(&group_edition_copy("draft")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(gets.lock().expect("lock").is_empty());
+        let mut spaced = group_edition_copy("approved");
+        spaced.id = " ged-1 ".to_owned();
+        assert!(matches!(
+            port.group_edition_export(&spaced),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(gets.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn group_export_rejects_stale_retained_unbound_digest_and_bad_bytes() {
+        let mut stale = group_edition_row();
+        stale["version"] = serde_json::json!(3);
+        let (port, gets) = group_export_port(vec![stale], "abc");
+        assert!(matches!(
+            port.group_edition_export(&group_edition_copy("approved")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let (port, gets) = group_export_port(vec![], "abc");
+        assert!(matches!(
+            port.group_edition_export(&group_edition_copy("approved")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let mut upper = group_edition_row();
+        upper["export_sha256"] =
+            serde_json::json!("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD");
+        let (port, gets) = group_export_port(vec![upper], "abc");
+        assert!(matches!(
+            port.group_edition_export(&group_edition_copy("approved")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let mut foreign = group_edition_row();
+        foreign["company_id"] = serde_json::json!("co-2");
+        let (port, gets) = group_export_port(vec![foreign], "abc");
+        assert!(matches!(
+            port.group_edition_export(&group_edition_copy("approved")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let (port, gets) = group_export_port(vec![group_edition_row()], "abd");
+        assert!(matches!(
+            port.group_edition_export(&group_edition_copy("approved")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 2);
+        let (port, gets) = group_export_port(vec![group_edition_row()], "");
+        assert!(matches!(
+            port.group_edition_export(&group_edition_copy("approved")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 2);
+        let oversize = "a".repeat(10 * 1024 * 1024 + 1);
+        let (port, gets) = group_export_port(vec![group_edition_row()], &oversize);
+        assert!(matches!(
+            port.group_edition_export(&group_edition_copy("approved")),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 2);
     }
 
     #[test]
