@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
@@ -56,7 +57,7 @@ if (existsSync(provenancePath)) {
   if (provenance.publicReleaseReady && !provenance.inventoryComplete)
     errors.push("Public-release readiness requires a complete provenance inventory");
 }
-const withoutCode = (text: string) => text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, "");
+const withoutCode = (text: string) => text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g, "");
 const anchorCache = new Map<string, Set<string>>();
 function anchors(path: string, source?: string) {
   if (anchorCache.has(path)) return anchorCache.get(path)!;
@@ -72,6 +73,38 @@ function anchors(path: string, source?: string) {
   anchorCache.set(path, ids);
   return ids;
 }
+const sections = ["purpose", "business owner", "feature map", "public interfaces", "dependencies", "business invariants", "transaction boundaries", "relevant tests", "how to extend"];
+let tracked: string[] = [];
+try {
+  tracked = execFileSync("git", ["ls-files", "-z", "--", "modules"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
+} catch {
+  errors.push("Owner guides: unable to list tracked module files");
+}
+const trackedFiles = new Set(tracked);
+const owners = [...new Set(tracked.flatMap(path => { const parts = path.split("/"); return parts.length > 2 ? [parts[1]] : []; }))].sort();
+for (const owner of owners) {
+  const name = `modules/${owner}/README.md`;
+  const path = resolve(root, name);
+  if (!existsSync(path)) { errors.push(`MISSING owner guide: ${name}`); continue; }
+  if (!trackedFiles.has(name)) { errors.push(`UNTRACKED owner guide: ${name}`); continue; }
+  let text: string;
+  try { text = withoutCode(read(path)); } catch { errors.push(`UNREADABLE owner guide: ${name}`); continue; }
+  if (!documents.includes(path)) documents.push(path);
+  const headings = [...text.matchAll(/^##\s+(.+?)\s*$/gm)]
+    .map(match => ({ match, name: match[1].replace(/\s+#+\s*$/, "").trim().toLowerCase().replace(/\s+/g, " ") }));
+  for (const section of sections) {
+    const found = headings.filter(heading => heading.name === section);
+    if (!found.length) errors.push(`Owner guide ${name}: missing section ${section}`);
+    else if (found.length > 1) errors.push(`Owner guide ${name}: duplicate section ${section}`);
+    else {
+      const match = found[0].match;
+      const next = headings.find(heading => (heading.match.index ?? 0) > (match.index ?? 0));
+      if (!text.slice((match.index ?? 0) + match[0].length, next?.match.index ?? text.length).trim())
+        errors.push(`Owner guide ${name}: empty section ${section}`);
+    }
+  }
+}
+documents.sort();
 
 let checked = 0;
 let historicalSources = 0;
