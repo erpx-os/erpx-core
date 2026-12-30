@@ -1,8 +1,12 @@
 # Muse Code handoff for ERPX Foundation 1.5
 
+## Superseded resume instructions — PAR-13 (Master Goal 5.0)
+
+The former resume instructions in this file — the v4.4, v4.3, v4.2 and v4.1 takeover sections, the Ember native resume, the STOP checkpoint and every earlier restart, checkpoint or takeover procedure below — are superseded as active instructions. They are retained below only as dated evidence; do not follow them to resume, restart or hand off work. The sole resume procedure is [Resume the local WIP](../../../../GOAL.md#resume-the-local-wip) in Master Goal 5.0, and this file is the handoff and evidence log that procedure links to: a newer verified entry here may supersede older evidence, never that procedure. This PAR-13 supersession changes resume authority only. The dated evidence below is preserved unchanged, and the live deferred register under "Deferred register (v4.4)" below is preserved intact and remains live; no DEF entry is closed, waived or replaced by this note.
+
 ## Current entry point
 
-Use the [combined goal and local WIP](../../../../GOAL.md) for this checkout. The [four-service policy](../../../../GOAL.md#four-service-policy) keeps PostgreSQL, MinIO, Nginx and Cloudflare Tunnel in Docker. All other work runs natively on macOS. Preserve the shared Nginx and tunnel network. All dated sections below are retained as history and are superseded on coordination by the v4.4 direct-migration takeover immediately below (the historical v4.3 section follows it, then v4.2 and v4.1, all retained as history).
+Use the [combined goal and local WIP](../../../../GOAL.md) for this checkout. The [four-service policy](../../../../GOAL.md#four-service-policy) keeps PostgreSQL, MinIO, Nginx and Cloudflare Tunnel in Docker. All other work runs natively on macOS. Preserve the shared Nginx and tunnel network. All dated sections below are retained as history and are superseded as active resume instructions by [Resume the local WIP](../../../../GOAL.md#resume-the-local-wip) (see the PAR-13 note above); the v4.4 section immediately below is likewise retained as history, with its deferred register kept intact and live.
 
 ## Active takeover — ERPX Master Goal v4.4 Direct Rust and Dioxus Migration — 2026-12-27 — owner-approved
 

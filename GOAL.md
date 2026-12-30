@@ -1,177 +1,716 @@
-# ERPX Master Goal v4.4 Direct Rust and Dioxus Migration — Codex Orchestrator × 64 direct Muse workers
+# ERPX Master Goal 5.0 — AI-First Architecture & Complete Rust/Dioxus Migration
 
+<a id="erpx-master-goal-50-parallel-architecture-and-complete-rust-dioxus-migration"></a>
 <a id="erpx-master-goal-v41-codex-orchestrator-64-muse-ember-workers"></a>
 <a id="erpx-master-goal-v34-for-the-muse-ember-11-lead-and-native-subagents"></a>
 <a id="owner-command-for-muse-ember-11"></a>
 
-## Owner command — ERPX Master Goal v4.4 Direct Rust and Dioxus Migration: Codex lead, direct Muse workers only
+## Owner command — ERPX Master Goal 5.0: one active lead, direct Muse workers only
 
-Complete the entire ERPX Foundation roadmap on `codex/erpx-dioxus-foundation`, migrate every business application from Next.js to Rust and Dioxus, and close all remaining GitHub milestones: **Foundation 141/141, ARCH 34/34, GRAPH 24/24 and BUILD 21/21 (combined 220/220)**, excluding the 29 roadmap summary issues from task completion. The Codex lead coordinates exclusively and confirms acceptance. All engineering and operations — implementation, integration, documentation, independent review, verification, serialized Git commits/pushes, authorized GitHub writes and final CI — are performed only by direct local `muse exec --model muse-ember-1.1` workers; there are no Astra workers, nested workers, additional supervisors, competing leads or new worktrees, and workers never spawn further workers. Target and cap 64 meaningful active workers excluding only the Codex lead (meaningful means an eligible independent assignment with exclusive ownership and verifiable acceptance evidence, never artificial occupancy), fully adaptive allocation with immediate event-driven refill, dirty-path target 0–20, and worker commits and pushes authorized through a serialized queue. Read the [live task list](#count-and-dispatch-the-full-141) and refresh Project #1 and milestone status before starting and throughout; recorded counts below are dated snapshots, never a quota. Migration implementation receives first priority (Rust backend, then connected Dioxus UI, then architecture, then TypeScript/Next.js retirement; Foundation migration first within it); remaining capacity advances ARCH, GRAPH and BUILD support work. Continue through implementation, integration, independent review, verified Next.js retirement and final checks until the whole objective is complete, without stopping after a batch, commit, milestone or report. Report to the owner in Thai every 15 minutes and at significant milestones (see [monitoring](#nextjs-exit-and-progress-reporting)). ERPX Master Goal v4.4 Direct Rust and Dioxus Migration supersedes Master Goal v4.3 migration-first and every conflicting active v4.3 or Astra instruction, preserving every v4.1 acceptance, security, data-integrity, enterprise-identity, independent-review, serialized Git/GitHub, four-service, local-default and final-CI gate: about 85–90% of meaningful capacity goes to vertical-workflow implementation (Rust domain, commands, persistence, authenticated service, connected Dioxus, focused compile/tests/callers, safe cutover), focused compile units/caller wiring/safe migration and security/data-integrity checks run now, and exhaustive browser-workflow, platform-parity, regression, readiness and CI proof is deferred in the explicit deferred register (stable ID, owner, checks, reason, stage, risk and next action, plus scope/dimension and prerequisite) to stable architecture at late P08, with no false Done and no scaffold credit (see [direct migration v4.4](#direct-migration-v44--vertical-rust-and-dioxus-workflows)). Legacy Next.js/TypeScript is a read-only specification: edit it only for essential integration wiring, safe retirement/deletion, development availability, security, data or financial integrity, migration interoperability, or a concrete named blocker, recording the rationale and retirement path in the receipt; no TypeScript refactors, header/cleanup churn or legacy-only tests. Use English for engineering artifacts.
+Master Goal 5.0 is the sole active goal on `codex/erpx-dioxus-foundation`. It supersedes Master Goal v4.4, v4.3, v4.2 and v4.1 and every conflicting active instruction from those versions, including migration-first sequencing before the Architecture Gate, Astra workers, competing leads and Codex-only wording that forbids the owner-directed lead handoff in section 5.4. Legacy anchors for those versions are retained below only so inbound links keep resolving; they confer no active authority.
 
-The Codex lead exclusively performs management and coordination: inspecting Project #1, milestones and delivery status; prioritizing eligible work and dependencies; dispatching and reallocating direct workers; receiving results and evidence; monitoring availability, resources and dirty paths; allocating exclusive file and resource ownership; routing work to independent reviewers; returning failures for correction; authorizing serialized integration and Git operations; confirming acceptance against reported evidence; and reporting progress to the owner. The Codex lead must never personally perform source implementation, bug fixes or refactoring, test implementation or execution, compilation or builds, documentation editing, database migrations, UI implementation or browser verification, Git commits, pushes or conflict resolution, engineering investigation assigned to workers, or direct modification of delivery artifacts. All executable work is performed only by direct local `muse exec --model muse-ember-1.1` workers, including coordination-document updates, integration, independent verification, serialized Git operations, authorized GitHub writes and final CI; prohibit Astra workers, nested workers, additional supervisors, competing leads and new worktrees, and workers never spawn further workers. Each worker owns one bounded outcome (stable task ID, acceptance checklist, existing WIP/evidence references, allowed write scope, resource restrictions, required focused verification, affected callers, completion evidence) through completion: inspect the actual implementation, reuse valid prior work, close the remaining gaps, integrate into the assigned paths, run focused checks, fix failures, and return a concise receipt (task ID, changed files, proven acceptance items, exact checks and results, tested revision and input hashes, remaining blockers). One worker may receive an exclusive serialized write grant for shared paths. This owner-approved v4.1 takeover supersedes the Muse sole-lead, native-subagent, lead-only-Git/GitHub and 8–16/24-concurrency rules on this branch, plus earlier coordinator instructions and historical handoff dispatch rules; dated snapshots and migration-branch history below are preserved as history for their branches only. ERPX Master Goal v4.4 supersedes Master Goal v4.3 wherever they conflict (see direct migration v4.4 below); no v4.1 acceptance or safety rule is relaxed, and v4.2 throughput-recovery mechanics that do not set priority (consolidated focused builds, independent safe lanes, continuously fed serialized Git lane) remain in force inside v4.4. The owner stops the previous Muse lead session before Codex dispatch under v4.1; dispatched workers then inspect existing sessions, claims and unfinished work, verify local and remote revisions, reconcile outstanding dirty paths without overwriting unrelated changes, establish the serialized Git queue and private resource tracking, refresh Project #1 and milestone criteria, and populate the ready queue toward 64 eligible workers. Reconcile surviving work before dispatch; do not resume any inherited fleet and do not disturb a live lead session. The 141 Foundation draft IDs on [GitHub Project #1](https://github.com/orgs/erpx-os/projects/1) are the sole Foundation denominator; the separate 34 ARCH issues under GitHub milestone #12 are architecture tracking issues outside the 141 and must not be merged into the count. The numbered pick, dispatch, integration and verify lists in this file and AGENTS.md are evidence checkpoints for sequencing and proof; they add no accepted scope beyond the board card and its acceptance criteria. Outcome-based lanes may touch shared files and folders when the outcome requires it; Codex serializes grants per file while dispatched workers edit, shared semantics are refactored in place rather than duplicated, every affected caller is tested on conflict, and domain ownership stays with the owning bounded context.
+Work proceeds in two large plans in strict order. **Plan 1 — Parallel Architecture** restructures Frontend, Backend, Platform and Build so every product and Backend passes the Architecture Gate. **Plan 2 — Complete Migration** then moves the Next.js and TypeScript business runtime to Rust/Dioxus with the AI Builder, until every workflow works in production use and Next.js is removed. When Plan 1 passes the full gate, the Lead starts Plan 2 immediately without waiting for a new order.
 
-Use the [Foundation plan](docs/production-plan.md#foundation) for scope and [GitHub Project #1](https://github.com/orgs/erpx-os/projects/1) for current work and progress. This file combines the goal and restart record. It supersedes the previous review-only cohort, local queue, Dev Container and external worker instructions on this Mac. Keep contributor settings unchanged.
-
-### Restart baseline on 2026-12-20, Bangkok time
-
-Project #1 returned 170 items. The 29 linked roadmap summaries are excluded. The 141 task cards contained **44 Done (31.21%), 51 Verification, 20 Blocked, 14 In Progress, 6 In Review and 6 Backlog**. The last five groups total **97**. These counts describe the observation, never a quota. Recompute on resume and after each accepted change. Never reopen a valid Done task to match the snapshot.
-
-**v4.1 live targets at owner approval (v4.4 changes no denominator or exit gate; refresh before dispatch and throughout):** Foundation **81/141 Done, 60 remaining**; ARCH **2/34, 32 remaining**; GRAPH **10/24, 14 remaining**; BUILD **2/21, 19 remaining**; combined **95/220, 125 remaining**. Maintain each denominator independently and exclude the 29 roadmap summaries.
-
-| Task group | Total | Done | Remaining |
-| --- | ---: | ---: | ---: |
-| M00 | 6 | 5 | 1 |
-| P00 | 4 | 4 | 0 |
-| P01 | 6 | 6 | 0 |
-| P02 | 8 | 8 | 0 |
-| P03 | 5 | 2 | 3 |
-| P04 | 4 | 1 | 3 |
-| P05 products, 18 families | 90 | 18 | 72 |
-| P05 Next.js retirement | 5 | 0 | 5 |
-| P06 | 5 | 0 | 5 |
-| P07 | 4 | 0 | 4 |
-| P08 | 4 | 0 | 4 |
-| **All tasks** | **141** | **44** | **97** |
-
-All 18 product families still had steps 02–05 open. The other 25 open tasks were `M00-CHECK`, `P03-DEV`, `P03-QUALITY`, `P03-RENDER`, `P04-LOCAL`, `P04-READY`, `P04-SHELL` and every Next.js retirement, P06, P07 and P08 task. Preserve closed prerequisites. Revisit a closed scope only for a proven regression or invalid evidence.
+The end state is Rust + Axum Backend; Dioxus for Web/WASM and macOS Native through Blitz; DDD, Hexagonal Architecture and CQRS; one independent service and one database per product; AI-built screens and notification rules only through approved capabilities; Muse Ember 1.1 direct workers up to 64; GitHub Project #1 as the sole live task tracker; and no Next.js or TypeScript business runtime remaining at migration exit. Repository and GitHub content is English. Owner progress reports are Thai.
 
 <a id="throughput-recovery-v42--10-closest-closures-parallel-safe-verification-consolidated-builds"></a>
 <a id="direct-migration-v44--vertical-rust-and-dioxus-workflows"></a>
 <a id="migration-first-v43--rust-backend-then-dioxus-ui-then-architecture-and-typescript-retirement"></a>
 
-ERPX Master Goal v4.4 Direct Rust and Dioxus Migration supersedes Master Goal v4.3 migration-first and every conflicting active v4.3 or Astra instruction on the Foundation branch (v4.3/v4.2/v4.1 passages retained below are historical evidence calibrated for their branches and dates). Every denominator (Foundation 141, ARCH 34, GRAPH 24, BUILD 21, with the 29 roadmap summaries excluded), Tier 1/Tier 2 evidence rule, independent-review requirement, security, enterprise-identity and data-integrity gates, P08 final-CI deferral, four-service policy and local-default workflow remain exactly as v4.1 states them. Nothing here authorizes weakening, waiving, skipping or redefining any acceptance criterion.
+The four anchors above are legacy inbound links retained for compatibility and now resolve to this Master Goal 5.0. Every acceptance, security, data-integrity, enterprise-identity, independent-review, serialized Git/GitHub, four-service, local-default and final-CI safeguard that remains valid under sections 2–8 is preserved; conflicting sequencing and staffing rules from v4.1–v4.4 are not.
 
-- **64 meaningful direct Muse workers.** Codex keeps targeting 64 active direct local `muse exec --model muse-ember-1.1` workers excluding only the Codex lead (maximum 64); no Astra workers count toward the limit. Meaningful means an eligible independent assignment with exclusive ownership, a bounded outcome and verifiable acceptance evidence; never manufacture artificial tasks to reach the number. Operate below 64 only under the unchanged v4.1 conditions above, after exhausting review, mapping, test preparation, caller analysis, verification, integration and blocker investigation.
-- **About 85–90% vertical-workflow implementation.** Allocate about 85–90% of meaningful capacity to implementation in dependency order: Rust backend migration and caller wiring first, then connected Dioxus UI migration, then architecture completion, then TypeScript/Next.js retirement. A vertical workflow counts only when its Rust domain rules, commands and queries, persistence, authenticated service endpoint, connected Dioxus UI, focused compile/tests and affected-caller checks, and safe cutover (legacy removal or an explicit retained-legacy retirement condition) are integrated and independently reviewed; scaffolds, unconnected pages, routes or clients earn no delivery credit. The remainder covers blocking review and integration, shared unlocks, and safe migration checks. Within migration, any stage may dominate when it is the dominant blocker or unlock.
-- **Focused checks now.** Run focused compile units, focused tests for changed crates, caller-wiring and affected-caller checks, and safe migration, security and data-integrity checks during implementation. Queue related lanes into one consolidated focused build/test run per integration batch on the shared Cargo target (one Cargo writer, no duplicate unchanged rebuilds). Independent disposable-database lanes run in parallel on separate leases where they touch no shared mutable state; serialize only genuinely exclusive resources.
-- **Deferred register (explicit).** Defer exhaustive browser-workflow verification, platform parity, broad regression/E2E/TypeScript-parity suites, comprehensive database sweeps, readiness/release proof and final CI to stable architecture at late P08, unless cutover safety, security or data integrity requires earlier proof. Codex maintains the explicit deferred register (stable ID, owner, checks, reason, stage, risk and next action, plus scope/dimension and prerequisite): one entry per deferred item. A deferred, waived, Tier 1-only or unverified item is never Done and never counts as passed.
-- **No false Done, no scaffold credit.** Done only on a board read-back after the applicable Tier 2 gates pass on a verified SHA. Proven existing evidence may close a card; a gap that blocks migration, security, integrity or cutover safety is repaired now, and any other gap enters the deferred register instead of consuming migration capacity. Foundation scaffolds, disconnected Dioxus screens, unmounted routes and unconnected clients earn no delivery credit.
-- **Owner v4.6 visual evidence gate (interactive UI).** Before delivery of any interactive UI change, attach a reviewed, sanitized screenshot or GIF from an actual functional click-through of the changed interaction (synthetic fixtures only) via Git/GitHub, with lead approval before publishing; provide that visual evidence before closing the GitHub issue, and link the commit and focused checks to the issue. Never use mock or fabricated images, and never publish secrets, PII or raw logs. Create no parallel register; evidence lives on the issue and commit. This focused gate does not replace the deferred exhaustive browser-workflow proof at late P08.
-- **Verification cards.** Audit on a fresh live Project #1 read remains bookkeeping (live count governs any discrepancy; the 29 roadmap summaries stay excluded and are never tasks). Each card gets one disposition: close on proven evidence, repair the named migration-blocking gap, or enter the deferred register with its late-P08 check. Closure proximity no longer sets priority.
-- **Git lane.** Keep the single serialized Git lane (implementation worker → independent reviewer → Codex authorization → one queued direct `muse exec` Git-lock holder committing only approved paths with `[skip ci]` → push → remote-SHA verification → direct `muse exec` GitHub board worker → Codex confirmation) continuously fed with reviewed batches. Throughput comes from readiness and batching, never from parallel Git writers, broad staging or unreviewed changes. Track Integration-to-remote-SHA age in every 15-minute report.
-- **Reporting (Thai, every 15 minutes, separate from board).** Codex reports in Thai every 15 minutes separately on delivery, Rust backend, Dioxus UI, TypeScript/Next.js retirement, staffing and output (each with evidence state and no scaffold credit); board Done is reported only from Project #1 read-backs in its own board dimension and never drives allocation ahead of migration progress.
-- **Migration stall (30 / 60, vertical workflows).** The clock starts at the last integrated, independently reviewed vertical workflow and resets only on the next such unit — not on board Done, commits or worker exits. At **30 minutes** diagnose the bottleneck (Integration/review backlog, build contention, lease wait, Git-lane age, evidence gap or external prerequisite) with an owner and next check per bottleneck. At **60 minutes** confine new starts to the closest 3 vertical workflows (smallest remaining gap to connected Dioxus, focused checks and safe cutover) and drain Integration/Git. The diagnostic never weakens gates and never reduces meaningful concurrency below 64 solely because board Done is unchanged.
-Historical v4.3 reporting and stagnation diagnostics (superseded by v4.4 above, retained as evidence only):
-- **Reporting (Thai, every 15 minutes, separate from board).** Report all migration dimensions separately: Rust backend, Dioxus UI, architecture, TypeScript retirement, implementation, verification, release readiness, migration and Next.js retirement, plus deferred-register entries, Integration/Git-lane age, review age and blockers. Report board Done and Done/hour only from Project #1 read-backs in their own board dimension; they never drive allocation and are never a quota.
-- **Stagnation diagnostic (15 / 30 / 60, migration progress).** The clock starts at the last integrated, independently reviewed migration unit and resets only on the next such unit — not on board Done, commits or worker exits. At **15 minutes** diagnose the bottleneck (Integration/review backlog, build contention, lease wait, Git-lane age, evidence gap or external prerequisite) with an owner and next check per bottleneck. At **30 minutes** reallocate to migration blockers, shared unlocks and Integration drain, restricting saturated writers/resources first. At **60 minutes** change migration strategy: re-sequence backend/UI/architecture/TypeScript retirement, consolidate pending builds, drain Integration and the Git lane. The diagnostic never weakens gates and never reduces meaningful concurrency below 64 solely because board Done is unchanged.
+## 1. Main goal
 
-## Resume the local WIP
-
-Historical record — the 2026-12-20 01:10 ICT inspection found one Muse session in this checkout and active native checks. **Under owner-approved v4.1 (see the owner command above) Codex is exclusively the orchestrator and dispatched Muse Ember 1.1 workers execute; the previous Muse lead session was stopped by the owner for this takeover.** Never interrupt running workers, steal a lease or start a competing lead. Codex adopts existing direct-worker processes and claims in place through dispatched reconciliation workers, without inheriting a fleet, and confirms the previous lead has stopped dispatch before expanding to 64.
-
-At inspection, local HEAD and the remote branch both pointed to `1e5b5ef48c`. The initial 20 modified tracked paths grew to 22 as the POS test work continued. One additional integration test was untracked. The index was empty at inspection. This is a moving checkout. Compare against the [previous checkpoint](docs/status/foundation/delivery/muse-handoff.md) at `ee566ae13c` and any later commits. The old POS compile fix and panel (`449fff1ea1`), Customer routing (`fb5c635cf9`) and Inbox wiring (`e397374395`) already landed. Do not reapply earlier patches. Newer milestones include the P08 matrix (`36228d915a`), identity version bindings (`60001a8d80`) and embedded migration inventory (`1e5b5ef48c`). Code landing alone does not certify a card.
-
-Run these read-only checks in the existing checkout, then run the [live task query](#count-and-dispatch-the-full-141). A fresh clone will lack uncommitted work and local receipts. Preserve this owner-requested v4.1 GOAL.md revision if it is still unstaged. Codex authorizes a dispatched Muse worker to review and checkpoint it separately from product changes with `[skip ci]` through the serialized Git queue.
-
-```sh
-d=.scratch/dev/codex-resume/native
-muse sessions --json
-git status --short --branch --untracked-files=all
-git rev-parse HEAD
-git log -12 --oneline
-git diff --cached --name-only
-git diff --stat
-git diff --check
-git ls-remote origin refs/heads/codex/erpx-dioxus-foundation
-docker --context colima-erpx-foundation ps -a --format '{{.Names}} {{.Status}}'
-```
-
-Inspect owners of running commands, the shared Cargo target, `$d/cargo.lease`, ports, browser sessions and database fixtures. Inspect untracked files separately. Compare the latest diff and receipts with their tested base before editing. Never reset, clean, stash, blindly replay patches, stage the whole tree or publish scratch files. Keep credentials, local database details and raw logs private. For each path below preserve newer edits and retire instructions superseded by verified commits. If a report conflicts with a newer test log, reconcile the exact source, command, time and verdict.
-
-### Dispatch first
-
-Reserve the matching open IDs on GitHub. Resume existing work before allocating a replacement. Start these repairs and unrelated eligible product work concurrently. Receipt names below are relative to `$d`. Use them to locate evidence and verify acceptance separately.
-
-| Scope at inspection | Local changes and receipts | Next action |
+| Plan | Goal | Exit criterion |
 | --- | --- | --- |
-| P06-EXIT, P06-LINK | `modules/identity-access/server/Cargo.toml`, three modified `tests/integration/identity_access/rust-field-sharing*.test.rs` files and **untracked** `tests/integration/identity_access/rust-field-sharing-exit-postgres.test.rs`. See `exitlive33`. | Keep the new test with its manifest registration. The newer `pg-exit3.log` passed all three cases after two failures in `pg-exit2.log`. Check the tested diff before reusing its detach, migration, field exception and exactly-once drain evidence. Recheck surviving data and access fences. |
-| P06-REVOKE, P06-RETRY, P05-POS and P05-PMS | Modified PostgreSQL tests under `tests/integration/{pos,pms,collaboration}/` plus `tests/unit/pos/{native-pos-work-reads-transport,rust-pos-commands}.test.rs`. See `revokelive33`, `exitlive33/logs`, `posfix34` and `fampos34`. | The filtered revocation check passed. The combined cross-server log showed three failures in four cases, including an unexpected `AwaitingOutcome`. The PMS room-charge test failed. Check `pg-cross3.log`, the latest PMS run and POS transport and refund results before fixing the first remaining divergence. Preserve caller and signed target, revocation after restore, replay protection and one financial effect. Recover unknown outcomes through status and Inbox without blind resubmission. |
-| P07-REVIEW and P07-MENU | Four `supplementary_menu*` source files under `modules/agent/server/src/{adapters,application,public}/` and `tests/integration/agent/rust-supplementary-menu-postgres.test.rs`. See `p07review33`. | Reconcile the failed `publish_initial_pending_and_sent_for_review_persist_nothing` test with required denial audit persistence. Keep denied writes out of business state. Verify actual grant issuance, scoped history reads, mounted UI and menu, record and field denial. |
-| Product SQL and shared fixtures | Changes under `modules/{inventory,learning,organization,quality}/server/src/adapters/` including Learning plan sources, `tests/unit/quality/read-tail-r41-dedupe.test.ts`, `tests/integration/talent/rust-talent-lifecycle-postgres.test.rs` and `tests/support/rust-postgres.rs`. See `workforcecasts34` and `versionscope34`. | Match each diff to a specific consumer. Verify bigint version bindings, generated SQL and pins with focused checks. Separate formatting churn from behavioral changes. Coordinate shared fixture edits centrally. |
-| P03-DEV, P04-LOCAL, P04-READY, P04-SHELL | Four intended containers were running. Both native and public development health returned HTTP 503 with local attachment readiness degraded. Port 3197 had a live listener despite a stale PID file. See `p04ready33`, `embedmig2` and the native gateway diagnostics. | Recheck health, identify the live binary and inspect its current diagnostics before changing anything. Trace dependency readiness, preserve fail-closed checks and avoid duplicate services. Revalidate the embedded migration fix, Web and Blitz flows, clean Mac install, relaunch, schema refusal with zero acknowledged writes and a real second LAN device. Keep outstanding evidence explicit. |
-| All remaining product and release lanes | Reconcile `fam*34` receipts, especially `famcustomer34`, `famsales34`, `famfinance34` and `famsupport34`, with the [P08 matrix](docs/status/foundation/delivery/p08-matrix.md) and [release notes](docs/status/foundation/delivery/p08-notes.md). | Reuse matching green results. Address actual gaps across all 18 families and the five Next.js exit tasks. Finish M00-CHECK and the remaining P03–P08 gates alongside these repairs. Keep release approval separate. |
+| **Plan 1 — Parallel Architecture** | Restructure Frontend, Backend, Platform and Build for parallel agent work | Every product and Backend passes the Architecture Gate |
+| **Plan 2 — Complete Migration** | Migrate the Next.js and TypeScript business runtime to Rust/Dioxus with the AI Builder system | Every workflow works in real use and Next.js is removed |
 
-Use the existing disposable PostgreSQL fixture procedure and leases for `field_sharing_exit_postgres`, `pos_pair_cross_server_postgres` and `pms_pair_room_charge_postgres`. Confirm the target and count executed tests, including filtered and skipped cases. For the menu failure, start with `cargo test --locked -p erpx-agent-server --lib -- publish_initial_pending_and_sent_for_review_persist_nothing` when the shared target is free. Rerun only findings still relevant to the current revision. Do not use real business databases.
+<a id="approved-direction"></a>
+
+Approved direction, preserved unless a section below states the Plan 1/Plan 2 timing:
+
+- One Cargo workspace and lockfile for server, shared crates and Dioxus, using the pinned toolchain and the shared root Cargo target. Pin each external dependency once in workspace dependencies and consume it through a shared adapter in `platform/`. Record license, maintenance, security advisories, platform support (Web/WASM, macOS Blitz) and measured footprint before adoption. Reuse before writing: owning public exports, shared `platform/` crates, other in-repo owners, maintained upstream libraries, then new code only for a proven gap. Never vendor, fork or copy upstream code without Lead authorization.
+- DDD bounded contexts, Hexagonal Architecture (Ports and Adapters) and CQRS with commands and queries separated; queries never change business state. Dependencies point inward. Each business rule stays with its owning bounded context.
+- One independent service and database per product, with the actual database-ownership separation delivered in Plan 2 (section 3.3). Develop and verify under the mandatory local-default workflow first. Cross-product actions never wait on a remote service inside a database transaction; Plan 1 file separation preserves existing transaction boundaries.
+- Total Dioxus cutover with no retained Next.js business runtime at exit. Targets are responsive Web/WASM and macOS Native (Blitz) only; keep platform-specific behavior behind adapters and one Dioxus business UI for standalone and Shell.
+- Legacy Next.js/TypeScript is a read-only specification during migration: edit it only for essential integration wiring, safe retirement/deletion, development availability, security, data or financial integrity, migration interoperability, or a concrete named blocker, recording rationale and retirement path in the receipt. No TypeScript refactors, header/cleanup churn or legacy-only tests.
+- English for all repository content: documentation, plans, commits, code, tests and diagnostics. Preserve localized product strings, Unicode fixtures, legal identifiers and immutable evidence. Add no code comments; express intent through names, types, small functions and executable tests, with rationale in `docs/` and ADRs.
+- Keep contributor settings unchanged. Preserve the four-service policy, reserved ports, staging prohibition and secret-handling safeguards in the next section and in [AGENTS.md](AGENTS.md).
 
 <a id="dev-container-first"></a>
 <a id="native-macos-development-and-linux-containers"></a>
-
 ## Four-service policy
 
-On this Mac the owner explicitly keeps **PostgreSQL, MinIO, Nginx and Cloudflare Tunnel** in Docker. These are the only four permitted ERPX container services. Keep the current instances. No infrastructure migration is pending merely because Nginx is containerized.
+On the operator Mac, only **PostgreSQL, MinIO, Nginx and Cloudflare Tunnel (cloudflared)** run in Docker, in the existing `colima-erpx-foundation` context. Keep the current instances and preserve the Compose networking in [compose.yaml](ops/cloudflare/erpx-local/compose.yaml) and Nginx routing in [nginx.conf](ops/cloudflare/erpx-local/nginx.conf): the tunnel shares the Nginx network namespace (`network_mode: service:proxy`, `depends_on: proxy`) and both containers and their routing are preserved as one routing dependency. Do not remove, replace, move, duplicate or prune them, expose a new host listener, bypass the proxy, or change remote Cloudflare configuration, DNS or tokens. Reuse healthy services; do not restart the stack merely to inventory it.
 
-Run everything else directly on macOS. This includes Codex coordination, dispatched direct workers, Git, GitHub CLI, Rust, Cargo, dx, Blitz, Web, APIs, background jobs, the ERPX application gateway on 3100, scanners, migration and fixture drivers, browser automation, test suites and release builds. Run host clients against the existing services. Use the shared default Cargo target in this checkout. Never start a Dev Container, containerized application, build worker, test runner, duplicate database or per-lane Compose stack on this Mac. Keep other contributors' configurations intact.
+Run every other ERPX workload directly on macOS: lead coordination, dispatched workers, Git, GitHub CLI, Rust, Cargo, dx, Blitz, Web, APIs, jobs, the development gateway on port 3100, scanners, migration and fixture drivers, browser automation, tests and release builds. No Dev Containers or per-lane Compose stacks on this Mac; contributor-container documentation remains separate for other contributors. Check the existing development gateway and public development health before starting services, preserve retired Console and unknown-host 404 behavior, and never start ERPX or any ERPX helper on reserved ports 3000, 3001 or 8080, which belong to other projects. Private production port 3101 is loopback only and is never used for development.
 
-| Allowed service | Existing resource in `colima-erpx-foundation` | Evidence to check when relevant |
+Do not touch staging unless the owner explicitly instructs it: no staging visits, health checks, deployments, builds in staging directories, migrations, or configuration or route changes. Keep `.env` and `.env.local` ignored and out of Git, never commit credentials or raw agent logs, and never print secrets from logs. Development browser credentials live only in ignored `.scratch/dev/credentials/console-dev.json` with mode `0600`; never print, commit or copy them to another environment. Repeat no completed data transfer; if a proven schema dependency remains, use only the minimum required development databases from `erpx_dev_*` under the [operations safeguards](docs/status/foundation/contracts/operations.md#erpx-development-infrastructure-migration), preserving originals and verifying backup and rollback.
+
+<a id="start-or-resume"></a>
+<a id="checkpoint-and-recovery"></a>
+
+## Resume the local WIP
+
+This is the single resume procedure for Master Goal 5.0. No other resume, restart or checkpoint procedure in active documentation overrides it.
+
+1. Read [AGENTS.md](AGENTS.md), this file, the [Foundation plan](docs/production-plan.md#foundation) and, where a lane requires it, the [Foundation index](docs/status/foundation/README.md), [architecture](docs/status/foundation/architecture.md), [branch rules](docs/status/foundation/delivery/branches.md) and the latest evidence in the [handoff](docs/status/foundation/delivery/muse-handoff.md). A newer verified handoff may supersede older evidence, never this goal.
+2. Refresh live status before dispatch and throughout: run `python3 scripts/community/board.py` from the repository root, or `python3 scripts/community/board.py <TASK_ID>` for one card (section 6). Keep Foundation 141, ARCH 34, GRAPH 24, BUILD 21 and PAR denominators independent and exclude the 29 roadmap summary issues. This file carries no board snapshot; the live read governs every count.
+3. Inspect the existing checkout read-only, then reconcile each lane against current behavior before editing:
+
+   ```sh
+   git status --short --branch --untracked-files=all
+   git rev-parse HEAD
+   git log -12 --oneline
+   git diff --cached --name-only
+   git diff --stat
+   git diff --check
+   git ls-remote origin refs/heads/codex/erpx-dioxus-foundation
+   docker --context colima-erpx-foundation ps -a --format '{{.Names}} {{.Status}}'
+   ```
+
+   Inspect the owners of running workers and commands, the shared root Cargo target, coordination and lease state under `.scratch/dev/coordination/` and `.scratch/dev/leases/`, ports, browser sessions and database fixtures. Inspect untracked files separately. Compare the latest diff and receipts with their tested base. Preserve existing WIP and other contributors' changes: never reset, clean, stash, blindly replay patches, stage the whole tree, overwrite unrelated edits or publish scratch files. Keep credentials, local database details and raw logs private.
+4. Resume existing work before allocating a replacement: reuse valid prior work, close only the remaining gaps, and retire instructions superseded by verified commits. Confirm there is exactly one active Lead, that the previous Lead has stopped dispatching before any handoff (section 5.4), and that no lane holds overlapping write paths or resource leases. Dispatch under Plan 1 first (section 2); start no Plan 2 front until the Architecture Gate passes in full, after which the Lead starts Plan 2 immediately.
+5. Classify blockers and assign technical repairs immediately: fix stale fixtures, missing dependencies, schema issues, permission failures and integration gaps, then retry the original task. When an external device or decision is unavailable, finish independent prerequisites and keep other lanes working; request an owner decision only when genuinely required. Use disposable PostgreSQL fixtures on separate leases for database lanes and confirm the executed test count, including filtered and skipped cases. Never use real business databases for tests.
+6. Before stopping or handing off, record the tested SHA, stable task IDs, changed paths, exact checks and outcomes, retained legacy callers, remaining risks, active grants and leases, blockers, and the next executable command with its expected result; append a short resume entry with those facts to the [handoff](docs/status/foundation/delivery/muse-handoff.md). Record CI as deferred until the final gate, then link results to the tested SHA. Keep credentials and raw logs out of Git. An owner stop overrides continuous execution: stop dispatch, preserve work and checkpoint promptly.
+
+## 2. Plan 1 — Architecture for Parallel AI Agents
+
+### 2.1 Project structure
+
+Use one Cargo workspace. Keep business-owner boundaries per [ADR-052](docs/adr/ADR-052-rust-backend-and-domain-aligned-frontend.md), [ADR-058](docs/adr/ADR-058-module-first-workspaces.md) and [ADR-059](docs/adr/ADR-059-dioxus-foundation.md), and separate the inside of each owner by workflow. The target tree recorded in this file is:
+
+```text
+erpx/
+├── AGENTS.md
+├── GOAL.md
+├── CONTEXT.md
+├── CONTEXT-MAP.md
+├── Cargo.toml
+├── Cargo.lock
+├── rust-toolchain.toml
+│
+├── .cargo/
+│   └── config.toml
+│
+├── apps/
+│   └── launcher/
+│       └── src/
+│           ├── main.rs
+│           ├── bootstrap/
+│           └── products/
+│               ├── finance/
+│               ├── sales/
+│               └── people/
+│
+├── modules/
+│   └── <owner>/
+│       ├── contracts/
+│       │   └── src/<workflow>/
+│       ├── server/
+│       │   └── src/
+│       │       ├── domain/
+│       │       │   └── <workflow>/
+│       │       ├── application/
+│       │       │   ├── commands/<workflow>/
+│       │       │   ├── queries/<workflow>/
+│       │       │   └── ports/<workflow>/
+│       │       ├── adapters/
+│       │       │   ├── http/<workflow>/
+│       │       │   ├── postgres/<workflow>/
+│       │       │   └── jobs/<workflow>/
+│       │       └── public/<workflow>/
+│       └── ui/
+│           └── src/<workflow>/
+│               ├── components/
+│               ├── state/
+│               ├── actions/
+│               └── views/
+│
+├── products/
+│   └── <product>/
+│       └── ui/
+│           └── src/
+│               ├── routes/
+│               ├── pages/<workflow>/
+│               ├── ports/<workflow>/
+│               └── navigation/
+│
+├── platform/
+│   ├── contracts/
+│   ├── client/
+│   ├── ui/
+│   │   └── src/
+│   │       ├── primitives/
+│   │       ├── components/
+│   │       ├── forms/
+│   │       ├── layouts/
+│   │       └── workspace/
+│   ├── composition/
+│   │   └── src/
+│   │       ├── products/<product>/
+│   │       ├── owners/<owner>/
+│   │       └── services/
+│   ├── runtime/
+│   ├── shared/
+│   ├── catalog/
+│   ├── edge/
+│   ├── workplace/
+│   └── front/
+│
+├── migrations/
+│   └── postgres/
+├── contracts/
+│   └── next/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   ├── support/
+│   └── catalogue/
+├── fixtures/
+├── scripts/
+├── docs/
+│   ├── TOC.md
+│   ├── production-plan.md
+│   └── adr/
+├── target/
+└── .scratch/dev/
+```
+
+This tree is the Rust/Dioxus target. Keep still-called Legacy in place during migration.
+
+- Create a module-level `contracts/` only when a contract must genuinely be shared.
+- Use Rust modules inside the existing crate first; split out a new crate only on dependency or build-time evidence. Avoid creating one crate per file or per agent.
+- For the 11 products using `ui-dioxus/`, separate workflows inside the current location first, then unify the name to `ui/` only when the Legacy holder of that location is safely removed.
+
+### 2.2 Backend architecture
+
+```text
+                     Authenticated Request
+                              │
+                              ▼
+                       Axum HTTP Adapter
+                              │
+                              ▼
+                    Owner Public Interface
+                              │
+                  ┌───────────┴───────────┐
+                  ▼                       ▼
+               Command                  Query
+                  │                       │
+                  ▼                       ▼
+             Domain Rules           Read Projection
+                  │                       │
+                  └───────────┬───────────┘
+                              ▼
+                       Application Ports
+                              │
+                              ▼
+                     PostgreSQL Adapter
+                              │
+                              ▼
+                    Product-owned Database
+```
+
+Each workflow has its own edit boundary. Finance example:
+
+```text
+modules/finance/server/src/
+├── domain/
+│   ├── invoices/
+│   ├── payments/
+│   ├── journals/
+│   ├── receivables/
+│   └── bank_reconciliation/
+├── application/
+│   ├── commands/
+│   │   ├── invoices/
+│   │   ├── payments/
+│   │   └── journals/
+│   ├── queries/
+│   │   ├── invoices/
+│   │   └── receivables/
+│   └── ports/
+├── adapters/
+│   ├── http/
+│   ├── postgres/
+│   └── jobs/
+└── public/
+    ├── invoices/
+    ├── payments/
+    └── journals/
+```
+
+Rules:
+
+- Domain does not depend on Axum, SQL, Dioxus or the network.
+- Commands own state change, authorization checks and idempotency. Queries read without changing business state.
+- Other modules call only through the public interface and approved contracts.
+- Composition assembles dependencies and routes; it holds no business implementation.
+- Cross-product work uses published contracts, outbox and reconciliation as appropriate.
+- Never wait on a remote service inside a database transaction.
+- Generated SQL must be fixed at the generator source so output is partitioned by workflow, with statement and positional-binding equivalence verified.
+
+Plan 1 file separation preserves existing behavior and transaction boundaries. Actual database-ownership separation is Plan 2 work.
+
+### 2.3 Frontend architecture
+
+Finance example:
+
+```text
+products/finance/ui/src/
+├── lib.rs
+├── routes/
+│   ├── invoices.rs
+│   ├── payments.rs
+│   └── journals.rs
+├── pages/
+│   ├── invoices/
+│   │   ├── list.rs
+│   │   ├── detail.rs
+│   │   ├── editor.rs
+│   │   └── filters.rs
+│   ├── payments/
+│   └── journals/
+├── ports/
+│   ├── invoices/
+│   ├── payments/
+│   └── journals/
+└── navigation/
+```
+
+- Split `screens.rs` by workflow.
+- Split `port.rs` into capability-specific traits and adapters.
+- Keep a compatibility facade for existing callers until migration completes.
+- Move reusable business components to `modules/<owner>/ui/`.
+- Split `foundation.rs` by UI component group.
+- Split the Launcher by product, with each product assembling its own routes.
+- Use one business UI set for Standalone and Shell.
+- Use `FormDrawer` for long forms opened from the current page, per the standing UI rule in [AGENTS.md](AGENTS.md): fixed header, scrolling body, full viewport width on small screens; dedicated full-page forms stay inline and small confirmations, search and pickers may remain dialogs.
+
+### 2.4 Reduce file collisions
+
+Give each workflow separate file ownership from the start:
+
+| Worker | Writable scope |
+| --- | --- |
+| Finance Invoice Backend | `domain/invoices/` and related application/adapters |
+| Finance Payment Backend | `domain/payments/` and related application/adapters |
+| Finance Invoice UI | `pages/invoices/` and `ports/invoices/` |
+| Finance Journal UI | `pages/journals/` and `ports/journals/` |
+| Composition Worker | Assigned route and dependency assembly |
+| Shared UI Worker | Approved shared components |
+| Contract Worker | Approved contracts and affected callers |
+| Integration Worker | Assembly of reviewed work under Lead authorization |
+
+Serialized write authority is required for:
+
+- Root Cargo manifests and the lockfile
+- Shared contracts and dependency versions
+- Composition and routing entrypoints that are still shared
+- Module registration and shared exports
+- Migration sequence
+- Git and GitHub mutations
+
+Pre-split registration by owner and workflow so editing an already-registered workflow never requires touching root registration again. Extend the existing Rust architecture checks to verify dependency direction, workflow boundaries, files combining multiple responsibilities and the reintroduction of collision points. Use line count only as a signal together with responsibility count and editor count; never split files by a number alone.
+
+### 2.5 Workspace and build cache
+
+Use one workspace and one root target for the whole project:
+
+```text
+erpx/
+├── target/
+│   ├── debug/
+│   ├── release/
+│   ├── wasm32-unknown-unknown/
+│   ├── dx/
+│   ├── sccache/
+│   └── tmp/
+└── .scratch/dev/
+    ├── coordination/
+    ├── workers/
+    ├── leases/
+    ├── receipts/
+    └── logs/
+```
+
+Set the environment through the project's central build tooling:
+
+```bash
+CARGO_TARGET_DIR="$WORKSPACE_ROOT/target"
+SCCACHE_DIR="$WORKSPACE_ROOT/target/sccache"
+```
+
+- Resolve absolute paths from the real workspace. Force Cargo, Dioxus and sccache output inside the root `target/`.
+- Use the machine's normal installed dependency cache and toolchain.
+- Never create per-worker targets or new worktrees. Use one Cargo writer per shared target and batch related focused compile and test work into a single queued run per integration batch.
+- Enable parallel compilation inside Cargo according to measured CPU and memory. Serialize Dioxus renderer builds that write the same output.
+- Verify the live sccache server writes to the configured location and prevent accidental use of an external cache server.
+- Measure cold build, warm build, cache hit rate, queue wait and disk size before and after the change.
+
+Workers may write code, investigate and prepare tests in parallel while compile work queues centrally.
+
+### 2.6 Architecture Gate
+
+**Every item must pass before Plan 2 starts.**
+
+- [ ] Every workspace member audited, including modules, products, platform and launcher
+- [ ] Every Backend owner has separated its independent workflows
+- [ ] Every product UI has separated screens and ports by workflow
+- [ ] Shared Platform and Composition hold no multi-workflow business implementation gathered into central files
+- [ ] Registration and shared contracts have clear owners
+- [ ] Every workflow has a verifiable file boundary and dependency boundary
+- [ ] Concurrent edits to multiple workflows are tested inside one product and across products
+- [ ] No overlapping file writes and no build target created outside the project
+- [ ] Focused compile, tests, affected callers and architecture checks pass
+- [ ] Independent review passes for every changed part
+- [ ] Integration and GitHub evidence is traceable to a verified SHA
+
+Genuinely generated output or shared infrastructure must name its reason and owner. An exception never covers a business-workflow collision point.
+
+<a id="delivery-sequence-and-required-evidence"></a>
+
+## 3. Plan 2 — Complete Next.js to Rust/Dioxus Migration
+
+Plan 2 starts immediately after the Architecture Gate passes across the whole system.
+
+### 3.1 Migration sequence
+
+| Wave | Work |
+| --- | --- |
+| M01 | Audit every Legacy surface: routes, handlers, jobs, permissions and callers |
+| M02 | Shared runtime, authentication, authorization, Accounts, Shell and product discovery |
+| M03 | Workflow Engine, AI Builder, Inbox, Files and shared capabilities that are dependencies |
+| M04 | Migrate each product's workflows in parallel along the dependency graph |
+| M05 | Separate product services, database ownership and cross-product orchestration |
+| M06 | Data migration, reconciliation, cutover and rollback |
+| M07 | Remove Next.js, React and the TypeScript business runtime |
+| M08 | Full verification, Web/macOS parity and final CI |
+
+Waves set the main dependencies. Within Plan 2, products whose prerequisites are met proceed in parallel.
+
+### 3.2 Delivery unit: the vertical workflow
+
+Use the vertical workflow as the delivery unit:
+
+```text
+Legacy Business Behavior
+          │
+          ▼
+Rust Domain + Commands + Queries
+          │
+          ▼
+Persistence + Transactions
+          │
+          ▼
+Authenticated Axum Endpoint
+          │
+          ▼
+Typed Client + Caller Wiring
+          │
+          ▼
+Connected Dioxus UI
+          │
+          ▼
+Focused Verification
+          │
+          ▼
+Independent Review
+          │
+          ▼
+Cutover + Legacy Retirement
+```
+
+A workflow counts only when domain rules, commands/queries, persistence, an authenticated service endpoint, connected Dioxus UI, focused verification, independent review and safe cutover (legacy removal or an explicit retained-legacy retirement condition) are integrated. Scaffolds, unconnected pages, routes or clients earn no credit.
+
+Existing workflow issues are used first; split subtasks only for what is still missing. Examples already on GitHub:
+
+- [Finance Journals #199](https://github.com/erpx-os/erpx-core/issues/199)
+- [Finance Payables #200](https://github.com/erpx-os/erpx-core/issues/200)
+- [Finance Payments #202](https://github.com/erpx-os/erpx-core/issues/202)
+- [Finance Receivables & Aging #203](https://github.com/erpx-os/erpx-core/issues/203)
+- [Projects Attachments #184](https://github.com/erpx-os/erpx-core/issues/184)
+- [Maintenance Downtime #178](https://github.com/erpx-os/erpx-core/issues/178)
+- [PMS Guest Accounts #309](https://github.com/erpx-os/erpx-core/issues/309)
+
+### 3.3 Database separation
+
+```text
+Finance Service ───── Finance DB
+Sales Service ─────── Sales DB
+Inventory Service ─── Inventory-owned Store
+People Service ────── People DB
+PMS Service ───────── PMS DB
+POS Service ───────── POS DB
+```
+
+The diagram shows logical ownership. The approved product boundary decides which module belongs to which product database.
+
+- Separate ownership before moving real data, and keep a single authoritative writer in each phase.
+- Use versioned contracts and a transactional outbox for cross-product work.
+- Verify row counts, money totals, stock balances, relationships and permissions.
+- Rehearse recovery, duplicate events, timeouts and uncertain outcomes.
+- Preserve the correctness of transactions that currently span owners in one database transaction until a replacement mechanism is proven.
+- After cutover, never write directly across product databases.
+
+### 3.4 Next.js removal
+
+<a id="nextjs-exit-and-progress-reporting"></a>
+
+Removal proceeds under [P05-EXIT-NEXT #88](https://github.com/erpx-os/erpx-core/issues/88):
+
+1. `P05-EXIT-NEXT-MAP` — verify the mapping of every Legacy surface to its replacement or approved retirement.
+2. `P05-EXIT-NEXT-RUNTIME` — remove replaced routes and runtimes.
+3. `P05-EXIT-NEXT-DEPS` — remove business dependencies with no remaining caller.
+4. `P05-EXIT-NEXT-BUILD` — remove build and deployment requirements.
+5. `P05-EXIT-NEXT-VERIFY` — verify clean installation and real use.
+
+Remove each Legacy part as soon as it passes its criterion. Anything retained must name its remaining callers, reason, removal condition and owning issue. TypeScript tooling may remain where still needed; no TypeScript business runtime may remain at project exit. Retirement signoff is required before deleting each corresponding Legacy capability, and permissions, links, data integrity and standalone/Shell operation are verified before deletion.
+
+## 4. AI-First Application Builder
+
+The system has two levels with separate permissions:
+
+| Level | User | Capability |
 | --- | --- | --- |
-| PostgreSQL | `erpx-macdev-postgres-1` | Host loopback 49152 maps to container 5432. Check readiness and a disposable transaction against the intended test database. |
-| MinIO | `erpx-macdev-minio-1` | Host loopback 29000 is the API and 29001 is the console. Check liveness and a scoped temporary object round trip. |
-| Nginx | `erpx-local-proxy` | Preserve exact host allowlisting, generic denials, WebSocket upgrades, streaming and forwarding to the native ERPX gateway via `host.docker.internal:3100`. |
-| Cloudflare Tunnel | `erpx-local-tunnel` | Keep a single cloudflared connector, its protected secret mount, readiness check and shared proxy network namespace. Verify public development health separately. |
+| Development AI | Codex and Muse workers | Develop and improve source code under assigned work |
+| Product AI | ERPX users | Build extra pages, dashboards and notification rules within granted permissions |
 
-Preserve [Compose networking](ops/cloudflare/erpx-local/compose.yaml) and [Nginx routing](ops/cloudflare/erpx-local/nginx.conf). The connector depends on `network_mode: service:proxy` and `depends_on: proxy`. Do not remove, replace, move or duplicate Nginx. Do not expose a new host listener or bypass the proxy. Treat the pair as one routing dependency. Use an explicit ERPX Docker context without switching the global default. Reuse healthy services. Do not restart the stack merely to inventory it. If an extra ERPX workload is discovered, identify its owner, preserve WIP and migrate its workload to the host only after a verified replacement and rollback plan. Leave unrelated projects untouched.
+### 4.1 Architecture
 
-Check the existing development gateway and public development health. Preserve retired Console and unknown-host 404 behavior, private API isolation and all other routes. Do not modify remote Cloudflare configuration, DNS or tokens. Do not expose databases, object storage or private services through the tunnel. No global prune, volume deletion, VM resize or extra infrastructure. Keep ports 3000, 3001 and 8080 reserved.
+```text
+User Prompt
+     │
+     ▼
+AI Gateway
+├── ERPX AI
+├── BYOK
+└── Local AI
+     │
+     ▼
+Authorized Capability Catalogue
+     │
+     ▼
+Versioned Workspace Draft
+     │
+     ├── Component Validation
+     ├── Data Binding Validation
+     ├── Permission Validation
+     └── Action Validation
+     │
+     ▼
+Preview + Impact Assessment
+     │
+     ▼
+Human Approval
+     │
+     ▼
+Published Immutable Revision
+     │
+     ├── Dioxus Workspace Renderer
+     └── Workflow Graph Engine
+                │
+                ├── ERPX Inbox
+                └── Approved Email Delivery
+```
 
-Do not repeat completed data transfers. If a proven schema dependency remains, use only the minimum required development databases from `erpx_dev_*`. Preserve originals, verify backup and rollback, and serialize migration writes. Follow the [operations safeguards](docs/status/foundation/contracts/operations.md#erpx-development-infrastructure-migration) subject to this four-service policy. Continue independent work during resource waits.
+Build on the existing system:
 
-## Adaptive parallelism
+| Location | Role |
+| --- | --- |
+| `modules/agent/server/` | Workspace definitions, AI drafts, validation and governance |
+| `modules/ai-platform/server/` | Assigned AI infrastructure capabilities |
+| `modules/workflow/server/` | Graph execution, conditions, approvals and recovery |
+| `modules/collaboration/server/` | Inbox and notification ownership |
+| `platform/contracts/` | Versioned workspace contracts |
+| `platform/ui/` | Approved components and the Dioxus renderer |
+| `platform/composition/` | Assembly of providers, bindings and published actions |
 
-Only the Codex lead orchestrates and dispatches. Every engineering task, including integration checks, documentation, independent review, verification, serialized Git operations, authorized GitHub writes and final CI, is performed only by direct local `muse exec --model muse-ember-1.1` workers in this checkout (no Astra workers). Maintain **64 active workers whenever meaningful, authorized work exists** (target and maximum 64, excluding only the Codex lead), with fully adaptive allocation: every workstream (product implementation, Next.js migration, Rust backend, Dioxus frontend, runtime and Shell, architecture, workflow engine, workspace builder, integration, independent review, testing and verification, Git and GitHub operations, documentation and evidence) is dynamic, and any workstream may receive most workers when it is the dominant closure opportunity. Remove fixed allocation percentages, preferred lower ranges and artificial batch boundaries; dispatch up to 64 eligible workers immediately after takeover and resource validation, with no mandatory waiting between expansion steps. On each completion receive evidence, release eligible resources, route returned work, select the highest-priority assignment and dispatch a replacement immediately. Count active workers across all roles, excluding only the Codex lead, queued assignments and completed workers. Preserve contributor settings. Never use nested workers, an inherited fleet, worktrees, extra supervisors or competing leads. Operate below 64 only when no additional meaningful independent assignment exists, remaining tasks depend on unavailable prerequisites, ownership prevents safe concurrent work and no alternative work remains, the runtime or provider refuses additional workers, measured resource pressure makes concurrency unsafe, or the owner explicitly pauses; before reducing, exhaust review, migration mapping, test preparation, caller analysis, verification, integration and blocker investigation, and never create artificial tasks merely to occupy workers.
+Extend the existing `WorkspaceDocument`, `PageDocument`, component registry, workspace revisions and graph action catalogue. Never build a duplicate Builder.
 
-Maintain three private scheduling queues — **Ready** (eligible independent assignments), **Active** (granted work with exclusive ownership) and **Integration** (returned work awaiting review, correction, commit or acceptance) — with at least 32 meaningful ready assignments whenever feasible. Schedule direct migration-first in this priority: (1) Rust backend migration and caller wiring, (2) connected Dioxus UI migration, (3) architecture completion, (4) TypeScript/Next.js replacement and retirement, (5) integration and review blocking those migrations, (6) shared dependencies unlocking multiple migrations, (7) returned work eligible for immediate Done on proven evidence only, (8) existing Verification cards (proven evidence may close; remaining exhaustive proof enters the deferred register), (9) ARCH dependencies supporting Foundation migration, (10) independent GRAPH and BUILD work, (11) final readiness and remaining milestone acceptance. Split large cards into independently deliverable assignments while preserving original GitHub acceptance criteria; subtasks never increase the official Done count.
+### 4.2 Example use
 
-### Dispatch and resource budgets
+A user asks the AI to create a page showing invoices overdue by more than 7 days and to notify the finance manager through Inbox and email every morning. The system then:
 
-- Give every unfinished stable task a logical lane. The live ceiling is 64, bounded only by eligible independent grants, measured resource capacity, runtime/provider capacity and the below-64 conditions above. Manage dirty paths (`git status --porcelain -uall`) against a 0–20 target at up to 64 workers: at 21–40 increase review, integration and commit throughput; at 41–60 redirect available workers toward existing changes; at 61–99 freeze new feature writers and prioritize integration; at 100 or more run emergency cleanup focused on existing WIP. Restrict new writers before reducing total concurrency; workers without write grants continue read-only investigation, independent review, verification and test preparation. Require one writer per file, one owner per mutable resource, small coherent independently reviewable changes, immediate review on completion, no abandoned modifications, no overwriting unrelated changes, and zero outstanding owned changes at final acceptance. Reassess on each completion and refill immediately. One worker owns one bounded outcome at a time. Queue operations that require a busy path, build target, fixture, browser session or other exclusive resource. Do not delay unrelated implementation because two proposals may conflict.
-- Allocate workers dynamically by the v4.4 direct-migration priority above (about 85–90% vertical-workflow implementation; no other fixed percentages); any migration workstream may dominate when it is the dominant migration blocker or unlock. Each writer assesses the actual gap, implements it, connects the application and adapters, checks impacted consumers, integrates within its scope and fixes failures through acceptance. Deliver actual integrated code; a recommendation or unmounted patch is unfinished work. For shared paths owned by Codex authorization, either prepare exact proposed edits in ignored scratch copies or work under an exclusive shared-code integration grant naming those paths, executed by the dispatched worker.
-- Give each live file one writer at a time. Outcome-based lanes may touch shared files and folders when the outcome requires it; Codex serializes grants per file, and a named exclusive shared-code integration grant may serialize a set of shared paths to one dispatched worker. Refactor shared semantics in place rather than duplicating them, test every affected caller on conflict, and keep domain ownership with the owning bounded context. For overlapping edits that cannot yet be serialized, prepare independent changes in ignored scratch copies against a known base. Use `diff -u` on copies. Do not use `git apply` from a scratch subdirectory to test patches. It can resolve to the shared repository. Never restore a stale snapshot over another writer's changes.
-- Dispatched integration workers integrate continuously, resolve textual and semantic conflicts and verify every affected caller on the combined revision, under Codex authorization. Compare each side to the base. Preserve valid behavior from both and return regressions to the responsible lane. Use dependency analysis and targeted tests for shared contracts, security, tenant boundaries, data integrity, retries and recovery. Do not weaken assertions to obtain a pass.
-- Serialize Git writes through the worker Git queue below (one mutating worker at a time, authorized by Codex), and serialize GitHub mutations, shared contracts, root manifests, the lockfile, composition and gateway integration under Codex authorization executed by dispatched workers. Use one Cargo writer per shared target, one mutation lease per database fixture and one migration at a time. Queue related lanes into one consolidated focused build/test run per integration batch on that writer instead of repeated contending or duplicate unchanged rebuilds; independent browser sessions and disposable database fixtures run in parallel on separate leases and serialize only on a genuinely shared mutable resource. Do not provision extra targets to avoid contention. Use bounded compilation, lower build jobs and disable incremental compilation under storage pressure.
-- On every completion collect evidence, release confirmed inactive resources and immediately refill the available slot. Integrate and independently review returned work while other lanes continue. Do not wait for the slowest lane or start fixed waves.
+1. Checks which Finance data the user may access.
+2. Selects a query Finance has published for use.
+3. Builds an extra page from Table, Filter and Summary components.
+4. Builds the overdue condition from approved data.
+5. Builds a schedule rule the system supports.
+6. Selects approved Inbox and Email actions.
+7. Shows a preview with synthetic data.
+8. Assesses impact and routes it to an authorized approver.
+9. Publishes the revision and activates it within the approved scope.
+10. Records audit evidence and supports rollback.
 
-### Feedback and benchmarks
+### 4.3 Safety scope
 
-Measure comparable integrated and independently checked outcomes per hour, cycle time, rework, review age, build waits, memory pressure, swap, disk, I/O, CPU and database headroom. Evaluate conditions every 15 minutes alongside the Thai owner report. Keep targeting 64 whenever meaningful independent work exists; redistribute continuously rather than stepping by fixed increments. Restrict new writers first when resources saturate (waiting on shared resources, growing integration backlog, dirty paths rising without integrated migration progress, unintegrated review results, memory/swap pressure, duplicated investigation, or declining outcomes per hour), and reduce total concurrency only under the below-64 conditions above. Apply the v4.4 migration-stall diagnostic: at 30 minutes without an integrated, reviewed vertical workflow diagnose the bottleneck with an owner and next check, and at 60 minutes confine new starts to the closest 3 vertical workflows and drain Integration/Git while maintaining independent productive workers elsewhere. Board Done/hour is reported from board read-backs only as a separate board dimension, never as an allocation driver or quota and never by weakening gates; do not automatically reduce worker count solely because GitHub Done is unchanged. These triggers never weaken acceptance criteria. Restrict only the saturated resource where possible, and do not kill productive workers to rebalance. Shift to acceptance near P08.
+| Capability | Product AI |
+| --- | --- |
+| Create extra pages | Yes |
+| Arrange layout | Yes |
+| Create dashboards | Yes |
+| Use approved queries | Yes |
+| Set notification conditions | Yes |
+| Send Inbox and email through approved actions | Yes |
+| Edit Core UI | No |
+| Create or edit SQL schema | No |
+| Execute arbitrary SQL | No |
+| Execute arbitrary Rust/JavaScript | No |
+| Grant permissions to itself | No |
+| Call external APIs freely | No |
+| Read cross-Holding data without permission | No |
+| Publish bypassing approval | No |
 
-Evaluate on completion and at meaningful resource changes. Keep private resource leases in ignored scratch storage. No synthetic busywork or separate progress registry. Report active implementation, review and testing counts, queued lanes, completed and blocked IDs, verified SHA, throughput, constraints and next work at milestones. Do not stop after a report.
+Product AI creates versioned declarative configuration stored through approved persistence. A user's page or rule needs no migration and no Core source change.
 
-## Approved direction
+Additional requirements:
 
-- One Rust workspace and lockfile for server, shared crates and Dioxus. Use the pinned toolchain and shared default Cargo target on macOS. Pin each external dependency once in workspace dependencies and consume it through shared adapters. Check license, maintenance, security, platform support and measured footprint before adoption.
-- Use domain-driven bounded contexts, hexagonal architecture, ports and adapters, and separate command and query paths. Refactor reusable Rust during delivery. Share stable behavior and infrastructure while keeping business rules with the owning product.
-- Reuse before writing: owning public exports, shared `platform/` crates, then maintained upstream libraries and frameworks inside or outside this repo. Write new code only for a proven gap and behind ports/adapters. Consolidate duplicate helpers into the shared adapter in the same task.
-- Replace Next.js totally across Core and every product with Dioxus 0.8.0-alpha.4: total Dioxus cutover, no retained Next.js business runtime at exit. Preserve user outcomes, permissions, links and data. Deliver web and macOS first with Blitz as primary renderer and Dioxus Web as fallback. Keep other platforms behind adapters. Retire a legacy route only after proving its replacement.
-- Run each product as an independent service with its own database. Develop and verify under the mandatory local-default workflow first (local service and local database are the default path; remote or shared environments are opt-in exceptions, never the default). Cross-product actions must not wait on a remote call inside a transaction: finish local transaction work, then publish or reconcile across products asynchronously with idempotent, recoverable handling.
-- Use the Horizon + Pulse visual direction, responsive Tiles + Inbox, purposeful motion, reduced motion, keyboard support and accessible contrast. Share one product interface across standalone, embedded and detached windows. Keep company, branch and role independent per window. Let users choose among role-allowed start pages.
-- Support independently installed products without rebuilding Core, N and N−1 API compatibility, standalone servers, centralized management and continued local operation under unexpired grants. Follow the [contracts](docs/status/foundation/README.md) for delegation, field policies, reconnection, conflict review and permanent separation.
-- Keep Community in this monorepo and Enterprise separate. Community includes consolidated reporting, branch deep links, LAN sharing and same-company transactions across servers. Cross-company automation is Enterprise even on a shared database. License automation creators and administrators. The organization owns automations.
-- AI may create extra menus, forms and extension data only. Protect product Core. Use schema and synthetic data during generation, impact-based approval, and menu, record and field authorization. Support BYOK, local inference and metered ERPX AI at cost plus service fee.
-- English for engineering artifacts, prompts, code, commits and reports. Preserve intended localization and immutable evidence. Do not add code comments. Explain decisions in docs and tests.
+- Send only authorized schema and synthetic examples to the model.
+- Recheck permission on the server at preview, publish, execute and rollback.
+- Recheck each recipient's permission before sending a message.
+- Limit email recipients by the approved directory and policy.
+- Use a delivery key per rule, event, recipient and channel to prevent duplicate sending; on an ambiguous provider outcome, reconcile before any resend.
+- Test email only through a sandbox or fake provider during development.
 
-## Start or resume
+Continue the existing GitHub work directly:
 
-1. Start with the [local recovery checks](#resume-the-local-wip) and [AGENTS.md](AGENTS.md). Check the [Foundation index](docs/status/foundation/README.md), [architecture](docs/status/foundation/architecture.md), [branch rules](docs/status/foundation/delivery/branches.md) and [verification evidence](docs/status/foundation/delivery/verification.md) as each lane requires. A newer verified handoff may supersede the snapshot above.
-2. Reconcile each lane against current behavior. Preserve M00 and P00–P02 history while completing outstanding criteria. Do not redo the merge or reopen the old backend migration ledger. Resolve the migration exceptions on this Foundation branch.
-3. Classify blockers and immediately assign technical repairs. Fix stale fixtures, missing dependencies, schema issues, permission failures and integration gaps, then retry the original task. When an external device or decision is unavailable, finish independent prerequisites and keep other lanes working. Only request an owner decision when genuinely required.
+- [BUILD-17 — Safe AI Drafts #164](https://github.com/erpx-os/erpx-core/issues/164)
+- [BUILD-18 — Revision Impact #165](https://github.com/erpx-os/erpx-core/issues/165)
+- [BUILD-19 — Publish and Rollback #166](https://github.com/erpx-os/erpx-core/issues/166)
+- [BUILD-21 — End-to-End Workflow #168](https://github.com/erpx-os/erpx-core/issues/168)
 
-## Parallel work and final CI policy
+Add issues for the AI-generated overdue-invoice dashboard, scheduled notifications, authorized recipients and delivery reconciliation, linked to the existing BUILD and GRAPH work. Plan 1 prepares the boundaries and interfaces; real AI Builder delivery is Plan 2 work.
 
-This v4.1 owner directive supersedes earlier remote claim, milestone push, lead-only-Git and recurring CI instructions for the Foundation branch. Use a single checkout, Codex exclusively as orchestrator, and direct workers (target 64) for all execution. Leave contributor settings at their configured defaults for Codex coordination and every worker.
+<a id="adaptive-parallelism"></a>
+<a id="adaptive-native-parallelism"></a>
+<a id="execution-loop"></a>
 
-- **During implementation (migration-first, adaptive allocation)** verify ownership on GitHub and keep transient resource leases local. Run focused compile units, focused tests for changed crates, caller-wiring/affected-caller checks and safe migration, security and data-integrity checks now. Defer exhaustive browser-workflow verification, platform parity, broad workspace/regression/E2E/TypeScript-parity sweeps, comprehensive database checks, readiness/release proof, local CI pipelines, affected CI runners and GitHub Actions to stable architecture at late P08, unless cutover safety, security or data integrity requires earlier proof. Preserve required security and data-integrity evidence at every step and record every deferred item in the explicit deferred register (stable ID, owner, checks, reason, stage, risk and next action, plus scope/dimension and prerequisite). Never mark unverified scope passed; deferred scope is never Done.
-- **At every reviewed milestone** an authorized dispatched worker commits the reviewed implementation and sanitized evidence with `[skip ci]` in the commit message through the serialized Git queue. The worker verifies the outgoing diff and ensures the tip contains the marker, pushes promptly with `git push origin HEAD:refs/heads/codex/erpx-dioxus-foundation` while holding the single Git lock, compares `git rev-parse HEAD` with `git ls-remote origin refs/heads/codex/erpx-dioxus-foundation`, and returns the verified SHA for the next handoff and Codex confirmation. On rejection, preserve local work, inspect divergence and reconcile safely through a dispatched worker. Never force-push, stage broadly, reset destructively or commit unreviewed shared changes. Only the one queued worker mutates Git at a time; other workers never push outside the queue. Keep that single Git lane continuously fed with reviewed, approved-path batches and never let it become the silent bottleneck: Codex tracks Integration-to-remote-SHA age in the 15-minute Thai report and reallocates integration/review capacity ahead of new writers when it grows. Throughput comes from batching and readiness, never from parallel Git writers. If workflow triggers change, recheck skip support before sending intermediate commits.
-- **Phase dependencies** allow independent implementation, repair, integration and review in parallel across P01–P08. Respect the actual dependency graph. Preserve P04-READY as a certification gate. Do not withhold unrelated product work or claim certification from provisional results.
-- **Final CI entry** requires all planned implementation through P08, including product migration and Next.js retirement, to be integrated locally. Only final validation, fixes and sign-off may remain. Confirm all writers have returned and identify the exact candidate SHA, with final execution performed by dispatched workers under Codex coordination. A percentage, completed phase or worker result cannot trigger CI.
-- **Final CI** run the full local CI equivalent once on that candidate, including workspace, architecture, catalogue, documentation, structure, application and platform checks. Fix failures locally through dispatched workers and revalidate affected checks. Reserve a fresh final candidate commit without any skip marker, using the readiness report if implementation is already pushed. Verify ancestry and local checks against that candidate, then push it through the serialized Git queue and confirm the open Foundation PR runs CI for that head. A skipped or missing check is pending. Never dispatch production acceptance to obtain a CI result. Avoid duplicate workflow dispatches. Repeat only for necessary candidate fixes. Reconcile divergence safely and never force-push. Record remote results separately from local evidence.
+## 5. Lead and Muse Worker Architecture
 
-## GitHub Community synchronization (permanent, every round)
+### 5.1 Control model
 
-Use [ERPX Community Roadmap](https://github.com/orgs/erpx-os/projects/1) as the sole live source for task status, ownership, priorities and progress. This supersedes older queue and handoff instructions. The 141 Foundation task cards use Stable Task ID and are the only cards in the Foundation denominator on [ERPX Community Roadmap (Project #1)](https://github.com/orgs/erpx-os/projects/1); the separate 34 ARCH issues under GitHub milestone #12 sit outside the 141 and must not be merged into the count. The 29 linked issues are roadmap summaries. Do not count summaries as tasks. The repository stores implementation, contracts and evidence. Treat queue.json, community.csv, mapping snapshots and generated progress as historical only. Never sync their state back to GitHub.
+```text
+                 Project Owner
+                       │
+                       ▼
+                One Active Lead
+              ┌────────┴────────┐
+              │                 │
+          Codex Lead       Muse Ember 1.1
+           (Default)       (Owner Handoff)
+              └────────┬────────┘
+                       │
+              Private Work Scheduler
+                       │
+       ┌───────────────┼────────────────┐
+       ▼               ▼                ▼
+    Backend           Dioxus          Platform
+    Workers           Workers          Workers
+       │               │                │
+       └───────────────┼────────────────┘
+                       ▼
+              Independent Review
+                       ▼
+               Integration Queue
+                       ▼
+             Cargo Verification Queue
+                       ▼
+                Git / GitHub Queue
+```
+
+- Codex is the default Lead. Muse Ember 1.1 may take the Lead only on owner handoff. There is exactly one active Lead at a time.
+- The Lead allocates work, checks evidence and authorizes integration. The Lead performs no assigned implementation, test, build, documentation, migration, UI, Git or GitHub execution personally; whichever party holds the Lead coordinates only.
+- All executable work uses direct local Muse workers. Workers never spawn nested workers. No competing Leads, additional supervisors or new worktrees.
+- Workers receive assigned scope privately and never read or change the board; only the Lead reads Project #1 and milestones, and only an authorized serialized worker changes project fields after remote-SHA verification, with the Lead confirming the read-back.
+
+Standard worker command:
+
+```bash
+muse exec \
+  --model muse-ember-1.1 \
+  --reasoning-effort max \
+  --workspace "$WORKSPACE_ROOT" \
+  --worktree off \
+  --prompt-file "$TASK_PROMPT" \
+  --json
+```
+
+Execution loop: read the live board, dispatch by exclusive grant, collect the short receipt, route returned work to an independent reviewer, run focused verification, obtain Lead authorization, then commit and push through the serialized Git queue (section 8). Never weaken tests, remove coverage, replace runtime proof with mocks or hide warnings to clear a gate. Repeat until the exit conditions in section 8.4 are satisfied; a completed worker, a passing local suite or a progress report never establishes completion.
+
+### 5.2 Worker allocation
+
+Maximum **64 active workers**, excluding the Lead. Example allocation when enough independent work exists:
+
+| Group | Plan 1 | Plan 2 |
+| --- | ---: | ---: |
+| Rust Backend | 23 | 28 |
+| Dioxus UI | 20 | 20 |
+| Platform / Composition | 8 | 3 |
+| AI Builder / Workflow | 4 | 5 |
+| Independent Review | 4 | 4 |
+| Integration | 2 | 1 |
+| Verification | 2 | 2 |
+| Git / GitHub | 1 | 1 |
+| **Total** | **64** | **64** |
+
+Adjust the split by dependency, file ownership, memory, CPU, disk and provider capacity, keeping the main delivery work at about 85–90% whenever ready work exists. Refill a vacated slot immediately when suitable work exists. Maintain a Ready Queue of at least 32 assignments whenever feasible, plus Active and Integration queues. Never manufacture artificial work to reach the number. Operate below 64 only when no meaningful assignment exists, prerequisites are unavailable, ownership prevents safe concurrent work, the runtime or provider refuses workers, measured resource pressure makes concurrency unsafe, or the owner pauses; before reducing, exhaust review, mapping, test preparation, caller analysis, verification, integration and blocker investigation. Restrict new writers before reducing review and investigation capacity.
+
+Manage dirty paths (`git status --porcelain -uall`) against a 0–20 target: at 21–40 increase review, integration and commit throughput; at 41–60 redirect workers toward existing changes; at 61–99 freeze new feature writers and prioritize integration; at 100 or more run emergency cleanup on existing WIP. PAR-13 is that emergency cleanup for conflicting active goals.
+
+Preserved stall diagnostic: the clock starts at the last integrated, independently reviewed Plan 1 workflow (or Plan 2 vertical workflow after the gate) and resets only on the next such unit. At 30 minutes without one, diagnose the bottleneck (Integration/review backlog, build contention, lease wait, Git-lane age, evidence gap or external prerequisite) with an owner and next check per bottleneck. At 60 minutes, confine new starts to the closest 3 units and drain Integration/Git. The diagnostic never weakens gates and never reduces meaningful concurrency below 64 solely because board Done is unchanged.
+
+### 5.3 Collision prevention
+
+Build the coordination tooling in `scripts/local/` and keep transient state in `.scratch/dev/coordination/`. Each assignment records:
+
+```text
+Task ID
+GitHub Issue
+Product
+Business Owner
+Workflow
+Base SHA
+Allowed Write Paths
+Read-only Dependencies
+Required Contracts
+Resource Leases
+Acceptance Criteria
+Verification Commands
+Independent Reviewer
+```
+
+Check write-path overlap before dispatch at both file and directory level, including shared resources such as Cargo, PostgreSQL fixtures and browser sessions. One writer per file, one owner per mutable resource; use one Cargo writer per shared target and one migration at a time. A single worker may hold an exclusive serialized grant for named shared paths. Refactor shared semantics in place rather than duplicating them, and test every affected caller on conflict.
+
+Each worker returns a short receipt naming changed paths, tested SHA, checks run, risks, retained callers and blockers. Actual integrated code, not advice or patches alone, is the deliverable. Private worker data stays on this machine; GitHub holds only progress and reviewed evidence. Keep private leases in ignored scratch storage; keep no separate progress registry.
+
+### 5.4 Lead handoff
+
+When Codex and Muse hand the Lead role over:
+
+1. The outgoing Lead stops issuing new work.
+2. Inventory active workers and ownership.
+3. Drain writing work or hand over each scope explicitly.
+4. Verify Git SHA, WIP, resource leases and the latest GitHub state.
+5. Release the Lead role.
+6. The incoming Lead accepts the role and verifies state before dispatching.
+
+[AGENTS.md](AGENTS.md) now permits this owner-directed handoff: there is exactly one Active Lead at a time, Codex is the default Active Lead, and Muse Ember 1.1 takes the lead only on owner handoff.
+
+<a id="github-community-synchronization-permanent-every-round"></a>
+## 6. GitHub Project, Issues and Milestones
+
+Use the [ERPX Community Roadmap — Project #1](https://github.com/orgs/erpx-os/projects/1) as the sole live source for task status, ownership, priorities and progress. It supersedes older queue and handoff instructions. The repository stores implementation, contracts and evidence. Treat `queue.json`, `community.csv`, mapping snapshots and generated progress as historical only; never sync their state back to GitHub.
+
+This file contains no board snapshot. Refresh Project #1 and milestone status before starting, before every dispatch round and after each accepted change; the live read governs every count. Keep each denominator independent: Foundation 141 stable-ID cards, ARCH 34 issues (GitHub milestone #12, outside the 141), GRAPH 24 and BUILD 21, plus the separate PAR denominator in section 6.1. Exclude the 29 linked roadmap summary issues from task counts. Never infer membership from a title, item type, view filter or issue state, and never reopen a valid Done task to match a stale count.
+
+Only the Lead reads Project #1 and milestones. The Lead reserves each scope privately before dispatch; private locks and temporary worker IDs stay out of public fields. One serialized GitHub worker changes project fields, through the serialized queue after remote-SHA verification, and the Lead confirms the recorded result by read-back. Update a card directly on GitHub or with `python3 scripts/community/board.py <TASK_ID> --expect "In Progress" --set-status "In Review"`, then re-read; on conflict, refresh before retrying. Keep implementation, verification and release readiness separate; a waiver is not acceptance. Never delete issues or milestones automatically, close a summary or milestone until all its mapped tasks and required gates pass, or publish secrets, private hosts, customer data, PII, raw logs or transcripts. If a read is incomplete, stale or ambiguous, preserve the last verified facts, resolve the mismatch and retry; do not fabricate cards or change a denominator.
 
 ### Count and dispatch the full 141
 
-The goal includes all 141 stable IDs. Use this read-only query from the repository root to enumerate the exact outstanding lanes in a fresh session. The fixed membership below identifies scope only. GitHub supplies every status. Match stable IDs even after a draft converts to an issue. Never infer membership from a title, item type, view filter or issue state.
+The Foundation denominator is the fixed set of 141 stable IDs below; GitHub supplies every status. This read-only query enumerates the exact outstanding lanes in a fresh session and adds no scope beyond the board card and its acceptance criteria:
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
@@ -221,84 +760,158 @@ for key, status in sorted(states.items()):
 PY
 ```
 
-If the read is incomplete, stale or ambiguous, preserve the last verified facts, resolve the mismatch and retry. Do not fabricate cards, change the denominator, take over an active claim or report new completion from an incomplete read. Continue already authorized independent work. Keep unrelated cards outside this goal.
+Disposition by live status: **In Progress** — reconcile current owners, latest commits and dirty work, then continue or hand off a confirmed inactive grant. **In Review and Verification** — match evidence to the integrated revision, check missing criteria independently and return concrete failures for repair without rerunning unchanged proof by default. **Blocked** — assign a specific unblock action, dependency and next check; release the physical slot for other work while an external dependency is pending. **Backlog** — begin every safe independent step now. **Done** — retain existing evidence; reopen the same ID only for a proven regression or invalid evidence, lowering the reported count.
 
-- **In Progress** — reconcile current owners, latest commits and dirty work. Continue an active lane or hand off a confirmed inactive grant.
-- **In Review and Verification** — match the evidence to the integrated revision, independently check missing criteria and return concrete failures for immediate repair. Do not rerun unchanged proof by default.
-- **Blocked** — assign a specific unblock action, dependency and next check. Implement missing prerequisites immediately. Release the physical slot for other work while an external dependency is pending. Retry when it changes.
-- **Backlog** — begin every safe independent step now. Map consumers before removal, preserve release gates and queue only dependent operations.
-- **Done** — retain existing evidence. If a real regression invalidates acceptance, reopen the same ID with evidence, lower the reported count and reschedule it.
+### 6.1 Plan 1 milestone: Parallel Architecture & Agent Readiness
 
-Codex reserves each scope privately before dispatch (a dispatched Muse GitHub worker records the reservation through the serialized queue). Keep one claim per stable ID across any sequential implementation, review and test grants. Inspect one ID with `python3 scripts/community/board.py P06-RETRY`. Use current and valid status names with `--expect` and `--set-status`, then re-read. On conflict, refresh before retrying. Use one serialized board writer and reuse a fresh read when assigning unrelated lanes. Do not let rate limits stall already claimed work. Synchronize existing linked GitHub issues and milestones at reviewed checkpoints using gh. Verify each write. Close a summary or milestone only when all its mapped tasks and required gates pass. Preserve unrelated fields and avoid duplicate issues. Publish sanitized evidence, exact commit links, outstanding criteria and the next action. Keep private worker identifiers and resource locks out of public cards. Do not publish raw test logs or credentials.
+| Stable ID | Work |
+| --- | --- |
+| PAR-01 | Establish ownership and dependency inventory |
+| PAR-02 | Introduce single-lead handoff and worker coordination |
+| PAR-03 | Enforce workspace-local build caches |
+| PAR-04 | Establish serialized Cargo verification |
+| PAR-05 | Decompose backend workflows |
+| PAR-06 | Decompose product Dioxus screens |
+| PAR-07 | Split client ports and adapters |
+| PAR-08 | Decompose shared UI and design system |
+| PAR-09 | Decompose composition and launcher routing |
+| PAR-10 | Partition generated SQL and registries |
+| PAR-11 | Enforce architecture and ownership checks |
+| PAR-12 | Establish AI extension boundaries |
+| PAR-13 | Remove superseded goals, plans and caches |
+| PAR-14 | Validate concurrent agent execution |
+| PAR-15 | Certify architecture across all workspace members |
 
-## Execution loop
+Split child issues by owner and product only where real work exists, using IDs such as `PAR-05-FINANCE` and `PAR-06-PEOPLE`. Check existing issues before creating any, prevent duplicates, and use GitHub parent/dependency relationships. Keep the PAR denominator separate from Foundation, ARCH, GRAPH and BUILD.
 
-1. Read GitHub Project #1 every round. Review returned work, retry previously blocked items when their prerequisites change and select the highest-impact eligible tasks. Prefer fixes that unblock other tasks. Continue directly into the next phase when its entry criteria pass. Never ask for routine confirmation between tasks.
-2. Codex alone owns scheduling decisions, acceptance confirmation, authorization of Git writes, shared contracts, composition, gateway, root Cargo files, CI, GitHub including Project #1 and milestones, resource locks and final integration; dispatched workers execute all of it, including serialized Git commits and pushes and authorized GitHub updates. Associate each claim privately with its worker and disjoint canonical resources, including databases and build outputs. Verify the claim on the board before dispatch. Use one checkout. Follow the [adaptive policy](#adaptive-parallelism) and serialize incompatible Cargo, database and UI operations.
-3. Dispatch each grant only by direct local `muse exec --model muse-ember-1.1 "TASK"` with the Muse template below (no Astra dispatch). Track each worker process/session and collect its short receipt before closing its grant. Workers may inspect dependencies but cannot expand their grant, edit coordination files unless that edit is their explicit grant, spawn nested agents or further workers, or write Git or GitHub outside the serialized queue; a queued Git worker commits and pushes only approved paths after independent review and Codex authorization, and a queued GitHub worker updates the board only after remote-SHA verification. This numbered loop and the numbered lists in AGENTS.md are evidence checkpoints for sequencing, integration and proof; they add no accepted scope beyond the board card and its acceptance criteria.
-4. Inspect the diff and reproduce the result. Test affected consumers, failure paths, permissions and compatibility. Have an independent reviewer check lead-authored implementation. Return failures to the responsible lane with the smallest reproduction. Never weaken tests, remove coverage, replace runtime proof with mocks or hide warnings to clear a gate.
-5. Stop the writer before moving a task to review or blocked. Record evidence and clear inactive assignments. Never self-approve a waiver. A queued worker validates the diff, commits only reviewed paths in coherent milestones with `[skip ci]`, pushes while holding the Git lock, and verifies the remote SHA; a Muse GitHub worker then records sanitized evidence, and Codex confirms moving an ID to Done only after its applicable acceptance criteria pass. Read back its status and refresh the full count.
-6. Repeat until the exit conditions are satisfied. Budgets, context limits, a completed worker, a passing local suite or a progress report do not establish completion. Before interruption, persist the checkpoint below so the next invocation can resume without guessing.
+### 6.2 Plan 2 milestones
 
-Muse worker assignment template
+Plan 2 uses the existing milestones: P04 Shell readiness; P05 Product delivery; P07 AI extensions and licensing; ARCH — Independent products, shared Rust and workflow cutover; Generic Graph Workflow Engine; AI Application & Workspace Builder; and P08 Release readiness. Create an issue only for a workflow or acceptance criterion that still has no owner.
+
+### 6.3 Progress reporting
+
+The Lead reports to the owner in Thai every 15 minutes, separately on: Architecture readiness; Rust Backend implementation; Dioxus UI implementation; AI Builder and Workflow Engine; Verification; Release readiness; Migration; TypeScript/Next.js retirement; Active Workers, Ready Queue, Integration Queue and dirty paths; and GitHub Board Done with the verified SHA. Board Done comes only from Project #1 read-backs in its own dimension and never drives allocation. Never present commit counts, worker counts or created files as workflow success, and surface the oldest blocker with its next unblock action. A report is never a stopping point.
+
+## 7. Cleanup — restart from correct data
+
+### 7.1 Governing documents
+
+| File | Role after cleanup |
+| --- | --- |
+| `GOAL.md` | Master Goal 5.0, architecture, agent execution and exit criteria |
+| `AGENTS.md` | Working rules and permissions |
+| `docs/production-plan.md` | Delivery sequence and acceptance gates |
+| `CONTEXT.md` | Business vocabulary |
+| `CONTEXT-MAP.md` | Relationships and ownership |
+| `docs/adr/` | Architecture decisions |
+| GitHub Project #1 | Live status and work sequencing |
+
+Repository and GitHub documents use English; owner reports use Thai.
+
+### 7.2 Retire superseded plans
+
+- This rewrite replaces GOAL v4.4 with Master Goal 5.0 as the single versioned goal. Never keep multiple active GOAL versions.
+- Remove instructions that conflict with Master Goal 5.0 from active documentation.
+- Fold still-valid handoff content into the single resume procedure above.
+- After checking references and Git status, remove `plans/central-core-rust-wave.md` and other expired plans from the active path.
+- Move any still-valid condition from `p04-ready-plan.md` into the governing plan and its issue before retiring that document.
+- Retire the spent community conversion plan from active instructions.
+- Preserve immutable evidence, checksum-protected files, ADR history and migration-branch data that must stay separate.
+- Verify and repair every link before deleting any document.
+
+These removals are sequenced PAR-13 follow-up work under exclusive grants and Lead authorization; rewriting this file does not itself delete another path.
+
+### 7.3 One-time build-cache reset
+
+As decided, clear the existing ERPX build cache once and rebuild from zero, in this order:
+
+1. Inspect processes, working directories, Git WIP and resource leases.
+2. Stop only ERPX build workers using the cache.
+3. Separate still-needed binaries, credential evidence and unintegrated work.
+4. Produce a dry-run deletion list with sizes and canonical paths.
+5. Clear the old root build target (approximately 215 GB at decision time) and any old cache with proven ERPX ownership.
+6. Clear stale isolated build caches inside the project.
+7. Clear only the cache portion of `.scratch/dev/`.
+8. Configure the new root target and sccache (section 2.5).
+9. Verify cold build and warm build.
+10. Verify development services are working again to specification.
+
+**Never delete every directory named `target` by blanket search:** the project contains real Next.js business routes named `target`. Never delete databases, credentials, `.env` files, pending work, the machine's dependency cache, or another project's cache.
+
+## 8. Verification and Definition of Done
+
+### 8.1 Every integration batch
+
+- Focused `cargo check` and `cargo test` for changed crates with `--locked`, consolidated into one queued run on the shared root target with one Cargo writer and no duplicate unchanged rebuilds; independent disposable-database lanes run in parallel on separate leases where safe.
+- Affected-caller checks for every changed contract or shared path.
+- Architecture, catalogue, documentation and `bun run structure:check` checks.
+- Contract compatibility and authorization checks.
+- Database migration safety and transaction integrity, including duplicate commands, retries and uncertain outcomes.
+- Browser interaction for any UI actually changed, through the user's existing authenticated session when available; never bypass authentication, and report explicitly if login prevents verification.
+- Independent review and a verified remote SHA before acceptance.
+
+Run these focused checks now. Security and data-integrity gates are never deferred and never waived.
+
+<a id="parallel-work-and-final-ci-policy"></a>
+### 8.2 Parallel work and final CI policy
+
+- **Deferred register (explicit).** Defer exhaustive browser-workflow verification, platform parity, broad regression/E2E/TypeScript-parity suites, comprehensive database sweeps, readiness/release proof and final CI to stable architecture at late P08, unless cutover safety, security or data integrity requires earlier proof. Record every deferred item with a stable ID, owner, checks, reason, stage, risk and next action, plus scope/dimension and prerequisite. A deferred, waived or unverified item is never Done and never counts as passed.
+- **During implementation.** An authorized dispatched worker commits reviewed, approved paths only, with `[skip ci]` in the commit message, through the serialized Git queue; pushes `codex/erpx-dioxus-foundation` while holding the single Git lock; and compares `git rev-parse HEAD` with `git ls-remote origin refs/heads/codex/erpx-dioxus-foundation`. Keep the Git lane continuously fed and track Integration-to-remote-SHA age in the 15-minute report. Never force-push, stage broadly, reset destructively or commit unreviewed shared changes; on rejection, preserve local work and reconcile safely through a dispatched worker.
+- **Final CI entry.** Requires all planned implementation through P08, including product migration and Next.js retirement, integrated locally, with only final validation, fixes and sign-off remaining, all writers returned and an exact candidate SHA identified. No percentage, phase or worker result triggers CI.
+- **Final CI.** Run the full local CI equivalent once on that candidate, including workspace, architecture, catalogue, documentation, structure, application and platform checks; fix failures locally and revalidate affected checks. Push one fresh clean candidate without any skip marker through the serialized queue, confirm the open Foundation PR runs CI for that head, and avoid duplicate dispatches. A skipped or missing check is pending. Record remote results separately from local evidence; never dispatch production acceptance to obtain a CI result.
+
+Evidence tiers preserved: Tier 1 requires committed implementation, independent review, focused green checks and security evidence recorded on the board card. Tier 2 requires every applicable acceptance gate, including live product data, Shell parity and deferred P08 checks; only then may a card be marked Done, confirmed by Lead read-back on a verified SHA. Do not require unrelated tasks to wait for P08.
+
+### 8.3 AI Builder verification
+
+- A notification page is built successfully from a prompt.
+- Preview sends no real data to the model.
+- SQL, executable payloads and Core modification are rejected.
+- Cross-Holding data and unpermitted fields are rejected.
+- A changed binding or action requires fresh approval.
+- Permission withdrawal after Publish takes effect.
+- Inbox and email never send duplicates.
+- A provider timeout causes no resend without reconciling the original outcome.
+- Rollback restores the prior revision without wrongly reversing business effects that already occurred.
+
+Integration flow for every change:
 
 ```text
-You are a direct muse-ember-1.1 worker dispatched by the Codex lead via muse exec. Do not delegate, spawn nested agents or launch further workers.
-Task <stable ID> at <SHA>, role <writer / independent reviewer / verifier>.
-Use this native macOS checkout and the shared default Cargo target.
-Only PostgreSQL, MinIO, Nginx and cloudflared may run in Docker. Reuse them.
-Inspect existing WIP <paths> before edits. Write only <paths or none>.
-Exclusive resources <leases>. Depend on <interfaces and constraints>.
-Evaluate <user outcome>, inspect gaps, implement, wire and fix within your grant.
-Shared files and folders may be in scope for the outcome; the lead serializes edits per file (or names an exclusive shared-code integration grant for those files). Refactor shared semantics in place rather than duplicating them, test every affected caller on conflict, and keep domain ownership. Prepare precise integration edits in isolated scratch copies only for overlapping edits that are not yet serialized.
-Run <focused checks>, including affected consumers. Repair regressions.
-For review-only grants, independently reproduce and report issues without writes.
-No Git writes, CI, shared metadata, infrastructure changes or remote operations, except through the serialized Git/GitHub queue when this grant explicitly queues you for them after independent review and Codex authorization.
-Return paths, exact outcomes, evidence, retained callers, risks and next action.
+Implementation
+      ↓
+Independent Review
+      ↓
+Focused Verification
+      ↓
+Lead Authorization
+      ↓
+Serialized Git Commit [skip ci]
+      ↓
+Push + Remote SHA Verification
+      ↓
+GitHub Update + Read-back
 ```
 
-## Delivery sequence and required evidence
+Interactive UI issues require a reviewed, sanitized GIF from an actual functional click-through using synthetic fixtures, attached to the GitHub issue at closure with owner approval before publishing, linked to the commit and focused checks. Never use mock or fabricated images, and create no parallel evidence register.
 
-Migration implementation comes first under the v4.4 direct-migration priority: Rust backend migration and caller wiring, then Dioxus UI migration, then architecture completion, then TypeScript/Next.js retirement, with blocking review/integration and shared unlocks ahead of new fronts; resolve outstanding M00-CHECK requirements and migration-blocking evidence gaps alongside, reconcile inconsistent board and issue states, and close cards only on proven evidence (Verification-card gaps that are not migration-, security-, integrity- or cutover-blocking enter the explicit deferred register for stable architecture at late P08 rather than consuming migration capacity). Shared readiness next prioritizes P03-DEV, P03-RENDER, P04-SHELL, P04-LOCAL and P04-READY while independent product migration continues. Across all 18 product families, initial priority is release-review preparation for Sales, Legal and Customer; focused verification for Apps, Finance, Assets, Learn, Support, Manufacturing and CRM; standalone and Shell for POS, PMS, People, IT and Service; and remaining integration for Supply, Projects and Recruit — continuously reordered by actual remaining effort, dependencies and closure opportunities, splitting large cards without changing official Done counts.
+### 8.4 Master Goal 5.0 exit conditions
 
-| Scope | Outcomes required before closure |
-| --- | --- |
-| P01–P02 | Close any remaining workspace, shared-contract, native toolchain, design system and N/N−1 compatibility gaps. Keep already accepted evidence intact. |
-| Migration and CI | Diagnose known failures with focused local tests. Defer pipeline reruns to the final candidate. Verify Talent through the Files dispatcher, exclude generic fallback, preserve the denied audit after revocation and prove no bytes escape. Exercise the actual control-read HTTP path with success and fail-closed cases. Confirm retained callers before retiring TypeScript. Reconcile both exceptions and integration.final against the original criteria. Record the 2026-12-23 review separately from acceptance. Never predate a result. |
-| P03 | Prove Account and Holding through the Rust gateway on isolated development ports with authentication, denial, replay, logout, streaming, WebSockets and rollback. Test signed independent installation, trust freshness, revocation and Shell launch. Verify actual Blitz rendering and automatic Web fallback. Use native macOS measurements. Preserve outstanding Linux, WSL2 and contributor-container evidence as separate requirements for the appropriate environments. Never certify them from a Mac host run. Complete quality and roadmap checks. |
-| P04 | Bootstrap the first administrator. Verify branch and organization login, offline expiry, role-specific Tiles and Inbox, deep links and isolated window contexts. Exercise macOS Local, Server and free LAN modes. Require reviewed P04-READY evidence before certifying dependent products. |
-| P05 | Run all registered product families in parallel where independent. Validate scope, standalone use, Shell integration, correctness and release review in dependency order. Run independent work concurrently. Trace real user journeys to legacy intent, test allowed and denied roles and verify data round trips. A scaffold or screenshot alone cannot close a product. |
-| P06 | Prove pairing, delegated field policies, offline reconciliation, rollback, idempotent cross-server recovery and Inbox escalation. Test revocation against stale queues and restored backups. Rehearse both permanent separation modes with approved replacement grants, work rules and field exceptions. |
-| P07 | Verify additive menus with schema and synthetic data for all three AI providers. Test impact-based approval, menu, record and field enforcement, protected Core, simulated billing and Enterprise boundaries. Keep private implementation outside Community. |
-| P08 | Produce the per-product readiness matrix, install and N/N−1 upgrade results, restore and data comparisons, release notes, known issues and support instructions. Prepare a separate approval decision for each product. P08-RELEASE records readiness and approval status. Never infer release authorization. |
+<a id="exit-conditions"></a>
 
-Prioritize the earliest unresolved dependency. While a platform or external permission is unavailable, advance independent tests, documentation, design validation and other eligible runtime work. Preserve unmet gates. For Web and macOS UX changes, run focused targeted flow checks now (affected screens, roles and states at relevant sizes) and record device, renderer, dimensions and results; exhaustive browser-workflow and platform-parity matrices (every size, keyboard/screen-reader/offline pass) are deferred-register items for stable architecture at late P08 unless cutover safety requires earlier proof.
+- [ ] Architecture Gate passes for every product and Backend (section 2.6)
+- [ ] Parallel work is supported with no unresolved shared-file collision
+- [ ] Build cache lives in the workspace per section 2.5
+- [ ] Foundation 141/141
+- [ ] ARCH 34/34
+- [ ] GRAPH 24/24
+- [ ] BUILD 21/21
+- [ ] PAR and workflow issues pass acceptance on evidence
+- [ ] AI Builder creates pages and notification rules in real use
+- [ ] Inbox and Email pass authorization and duplicate-send checks
+- [ ] Product services and database ownership are verified
+- [ ] Next.js and TypeScript business runtime reach zero
+- [ ] Web and macOS Native are verified
+- [ ] The final clean candidate passes CI without `[skip ci]`
+- [ ] Active documentation carries no conflicting superseded instruction
 
-## Next.js exit and progress reporting
-
-Track the five P05-EXIT-NEXT tasks on Project #1 — P05-EXIT-NEXT-MAP (map every legacy capability to its verified replacement or approved retirement), P05-EXIT-NEXT-RUNTIME (remove Next.js and React business runtimes), P05-EXIT-NEXT-DEPS (remove obsolete TypeScript business runtime dependencies), P05-EXIT-NEXT-BUILD (replace development, build, CI and deployment requirements) and P05-EXIT-NEXT-VERIFY (verify clean Web and macOS installations) — with retirement signoff required before deleting each corresponding legacy capability. v4.1 migration baseline: 2,782 registered route and UI cases, 168 background candidates, 2,950 total trace cases, 1,022 cases with test IDs, 1,362 routes missing verified owners, 71 manifests declaring Next.js, and 0 verified and signed-off trace cases; dispatched workers repair trace-generation reproducibility and preserve durable verification evidence. Report implementation, verification, release readiness, migration and Next.js retirement separately. Break down the evidence by product, Web and macOS. Map every legacy route, handler, job and runtime dependency to a tested replacement or a documented retirement. Verify permissions, links, data integrity, standalone and Shell operation before deletion. Remove active Next.js and React runtimes, legacy TypeScript business runtime dependencies, Next.js build and deployment requirements and stale setup instructions. Preserve immutable evidence. Verify clean Web and macOS builds and installation at the final gate.
-
-Keep two distinct results. Tier 1 requires committed implementation, independent review, focused green checks and security evidence. Record integration evidence on the corresponding board card. Revalidate changed scope. Tier 2 requires every applicable acceptance gate, including live product data, Shell parity and deferred P08 checks. Only then mark Done. Apply late release gates to the IDs that require them. Do not require unrelated tasks to wait for P08. Items deferred under v4.4 stay in the explicit deferred register (stable ID, owner, checks, reason, stage, risk and next action, plus scope/dimension and prerequisite) (not passed, not Done) until their stable-architecture late-P08 check passes. Never count integrated review a second time or silently convert a waiver.
-
-Use **Done / 141** for every Foundation goal progress update, reporting ARCH, GRAPH and BUILD denominators separately (combined 220). Compute the percentage as `100 × unique Done / 141` after a complete Project read. Show two decimals in text. If the tool accepts only whole numbers, round down. Always show remaining as `141 − Done`. Worker counts, subtasks, commits, passing tests, review activity, waived criteria, weighted estimates and parent issues add no credit. Completion measures accepted tasks, not effort or an ETA. Keep release readiness and owner authorization explicit even at 141/141. Codex reports in Thai every 15 minutes and at significant milestones in this control format: Codex reports in Thai every 15 minutes separately on delivery, Rust backend, Dioxus UI, TypeScript/Next.js retirement, staffing and output (each with evidence state and no scaffold credit); board Done is reported only from Project #1 read-backs in its own board dimension and never drives allocation ahead of migration progress. plus combined active workers A/64 split into vertical implementation, review, verification and integration, ready queue, dirty paths, deferred-register entries, minutes without an integrated vertical workflow and the 30/60 stall stage (diagnose / closest-3), Integration/Git-lane age, remote SHA confirmed, blockers with IDs and actions; then, as a separate board dimension read back from Project #1 only, Foundation D/141 (P%), remaining, ARCH, GRAPH, BUILD and Done/hour (reported only, never an allocation driver or quota, never by weakening gates). No deferred, waived, Tier 1-only or unverified scope counts as Done, and no scaffold earns credit.
-
-At each milestone report `delivery | Rust backend | Dioxus UI | TypeScript retirement | staffing | output (separate dimensions, no scaffold credit) | Foundation D/141 (P%, board read-back only) | remaining R | ARCH/GRAPH/BUILD | statuses | migration implementation I / review R / verification V / integration G | active A/64 | ready queue Q | dirty D | deferred register | no-vertical-workflow Zm/30-60 stall stage | blocked B | verified SHA | CI | next actions`. Count distinct tasks separately from worker slots. Surface the oldest blocker and the next unblock action. Do not treat a milestone report as a stopping point; never stop merely because a batch, commit, milestone or report completed.
-
-## Checkpoint and recovery
-
-Record the checkout environment, stable IDs, affected resources, tested SHA and sanitized service evidence. At each reviewed milestone update the relevant evidence and append a short resume entry to the [handoff](docs/status/foundation/delivery/muse-handoff.md). Include date, tested SHA, task IDs, exact changes, checks and outcomes, retained legacy paths, remaining risks, active grants, blocked prerequisites and the next executable command with expected result. Record CI as deferred until the final gate, then link results to the tested SHA. Keep credentials and raw logs out of Git.
-
-```sh
-python3 scripts/community/board.py
-git diff --check
-```
-
-Read and update GitHub Project #1 directly. Never touch personal project #3.
-
-## Exit conditions
-
-- **Final acceptance (all verification and final execution by direct workers under Codex coordination)** requires: Foundation 141/141 Done, ARCH 34/34 Done, GRAPH 24/24 Done and BUILD 21/21 Done on a fresh read; all applicable milestones closed; all 18 products migrated to Dioxus; zero active Next.js business runtime and zero Next.js build requirements; verified installation, upgrade, rollback and restoration; zero outstanding owned dirty paths; verified local and remote SHA; full final CI passed on the candidate without `[skip ci]`; and release readiness recorded separately from release authorization. Preserve the late-P08 CI policy and continuous security and data-integrity verification. Report results per product and separate development readiness from approval; staging, production deployment, publication and merging into `development` remain excluded without separate authorization.
-- **Goal blocked** applies only when no safe independent work can advance. An individual blocked card does not stop other lanes. Diagnose failures, try materially different permitted approaches and avoid endless identical retries. For pending CI or active workers, wait and recheck while useful. If external action is necessary, specify the affected IDs, missing resource or decision, last result, minimum unblock action and resume command. Leave incomplete items open.
-- **Owner stop** overrides continuous execution. Stop dispatch, preserve work and checkpoint promptly. A later invocation resumes from Git and current evidence.
-
-Never merge into development, force-push, publish packages, run full production acceptance, touch staging, deploy, change production or Cloudflare routes, or alter unrelated services under this goal. Respect reserved ports and environment rules. Escalate decisions that change user rights, public scope, pricing or irreversible data behavior. Continue unaffected work.
+Final acceptance also requires all applicable milestones closed, verified installation, upgrade, rollback and restoration, zero outstanding owned dirty paths, and a verified local and remote SHA, with release readiness recorded separately from release authorization. The goal is blocked only when no safe independent work can advance; one blocked card never stops other lanes. Under this goal, never merge into `development`, force-push, publish packages, run full production acceptance, touch staging, deploy, change production or Cloudflare routes, or alter unrelated services without separate owner authorization. Escalate decisions that change user rights, public scope, pricing or irreversible data behavior, and continue unaffected work.

@@ -1,6 +1,10 @@
 # Foundation Handoff
 
-For the current Foundation branch follow the [combined goal and WIP](../../../../GOAL.md) and [latest handoff](muse-handoff.md). Use the [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) as the sole live tracker. The P00 and P01 procedures below describe the original migration. Do not replay their container, local claim or board synchronization instructions.
+## Superseded resume instructions — PAR-13 (Master Goal 5.0)
+
+The former resume instructions in this file — the P00-WIP and P01-QUEUE procedures and every earlier restart, checkpoint or takeover instruction below — are superseded as active instructions. They are retained below only as dated evidence of the original migration; do not follow them to resume, restart or hand off work. The sole resume procedure is [Resume the local WIP](../../../../GOAL.md#resume-the-local-wip) in Master Goal 5.0, and the [latest handoff](muse-handoff.md) is the evidence log that procedure links to: a newer verified entry there may supersede older evidence, never that procedure. This PAR-13 supersession changes resume authority only. The dated evidence below is preserved unchanged, and the live deferred (DEF) register in the [latest handoff](muse-handoff.md) is preserved intact and remains live; no DEF entry is closed, waived or replaced by this note.
+
+For the current Foundation branch follow [Resume the local WIP](../../../../GOAL.md#resume-the-local-wip) in the [combined goal and WIP](../../../../GOAL.md) and the [latest handoff](muse-handoff.md). Use the [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) as the sole live tracker. The P00 and P01 procedures below describe the original migration. Do not replay their container, local claim or board synchronization instructions.
 
 ## P00-WIP
 
