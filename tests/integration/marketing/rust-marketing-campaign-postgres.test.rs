@@ -1963,6 +1963,28 @@ mod lead_candidate_commands {
             .unwrap_err();
             assert_eq!(independent.code, "MARKETING_INDEPENDENT_REVIEW_REQUIRED");
 
+            let own_reject = review_once(
+                &pool,
+                owner.clone(),
+                "domain-reject",
+                "reject",
+                1,
+                "asset-reject-own",
+            )
+            .await
+            .map_err(business)
+            .unwrap_err();
+            assert_eq!(own_reject.code, "MARKETING_INDEPENDENT_REVIEW_REQUIRED");
+            assert_eq!(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT status FROM marketing_assets WHERE id='domain-reject'",
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+                "draft"
+            );
+
             let rejected = review_once(
                 &pool,
                 reviewer.clone(),
@@ -1975,6 +1997,36 @@ mod lead_candidate_commands {
             .unwrap();
             assert_eq!(rejected.status, "rejected");
             assert_eq!(rejected.version, 2);
+
+            let rejected_replay = review_once(
+                &pool,
+                reviewer.clone(),
+                "domain-reject",
+                "reject",
+                1,
+                "asset-reject",
+            )
+            .await
+            .unwrap();
+            assert_eq!(rejected_replay, rejected);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM marketing_asset_events WHERE asset_id='domain-reject'",
+                )
+                .fetch_one(pool.raw())
+                .await
+                .unwrap(),
+                1
+            );
+            let reject_evidence: (i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='asset-reject'),\
+                 (SELECT count(*) FROM audit_events WHERE command_id='asset-reject'),\
+                 (SELECT count(*) FROM outbox_events WHERE command_id='asset-reject')",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(reject_evidence, (1, 1, 1));
 
             let retired = review_once(
                 &pool,
