@@ -19,12 +19,12 @@ use sqlx::{PgConnection, Row};
 /// The retained form-provenance guard, rendered from owner-local tables only.
 /// It is the SQL equivalent of the TypeScript `marketingCandidateReadFilter`
 /// when package enforcement is active. No cross-owner table is involved.
-const PROVENANCE_GUARD: &str = "EXISTS(SELECT 1 FROM (\
- SELECT candidate.* FROM marketing_lead_candidates candidate\
- JOIN marketing_assets form ON form.id=candidate.form_id AND form.company_id=candidate.company_id AND form.kind='form' AND form.version>=candidate.form_version\
- JOIN marketing_asset_events captured ON captured.asset_id=form.id AND captured.version=candidate.form_version AND captured.action='activate' AND captured.status='active'\
- JOIN marketing_engagement_events submission ON submission.candidate_id=candidate.id AND submission.version=1 AND submission.event_type='form_submit'\
- WHERE length(trim(candidate.consent_evidence))>=3) native_candidate\
+const PROVENANCE_GUARD: &str = "EXISTS(SELECT 1 FROM ( \
+ SELECT candidate.* FROM marketing_lead_candidates candidate \
+ JOIN marketing_assets form ON form.id=candidate.form_id AND form.company_id=candidate.company_id AND form.kind='form' AND form.version>=candidate.form_version \
+ JOIN marketing_asset_events captured ON captured.asset_id=form.id AND captured.version=candidate.form_version AND captured.action='activate' AND captured.status='active' \
+ JOIN marketing_engagement_events submission ON submission.candidate_id=candidate.id AND submission.version=1 AND submission.event_type='form_submit' \
+ WHERE length(trim(candidate.consent_evidence))>=3) native_candidate \
  WHERE native_candidate.id=c.id AND native_candidate.company_id=c.company_id)";
 
 const CANDIDATE_PROJECTION: &str =
@@ -80,8 +80,8 @@ pub fn campaign_summary_sql(_enforced: bool) -> String {
          COUNT(*)::bigint captured,COUNT(*) FILTER (WHERE c.status='pending')::bigint pending,\
          COUNT(*) FILTER (WHERE c.status='handed_off')::bigint handed_off,\
          COUNT(*) FILTER (WHERE c.status='rejected')::bigint rejected,\
-         $1::text company_id\
-         FROM marketing_lead_candidates c WHERE c.company_id=$1 AND {guard}{SCOPE_TAIL}\
+         $1::text company_id \
+         FROM marketing_lead_candidates c WHERE c.company_id=$1 AND {guard}{SCOPE_TAIL} \
          GROUP BY 1,2 ORDER BY COUNT(*) DESC,campaign,source"
     )
 }

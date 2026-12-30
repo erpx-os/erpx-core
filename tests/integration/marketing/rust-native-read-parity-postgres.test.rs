@@ -489,3 +489,103 @@ async fn assets_forms_and_campaign_facts_match_native_rows_on_one_transaction() 
     })
     .await;
 }
+
+const LANE40_DDL: &str = "\
+CREATE TABLE marketing_assets(id text primary key,company_id text not null,name text,kind text,version bigint,status text);\
+CREATE TABLE marketing_asset_events(asset_id text,version bigint,action text,status text);\
+CREATE TABLE marketing_engagement_events(candidate_id text,version bigint,event_type text);\
+CREATE TABLE marketing_lead_candidates(id text primary key,company_id text,branch_id text,department_id text,form_id text,form_version bigint,consent_evidence text,status text,attribution_json text,updated_at text);\
+INSERT INTO marketing_assets VALUES ('form-1','company','Form One','form',3,'active');\
+INSERT INTO marketing_asset_events VALUES ('form-1',2,'activate','active');\
+INSERT INTO marketing_lead_candidates VALUES ('candidate-1','company',NULL,NULL,'form-1',2,'consent-ok','pending','{\"campaign\":\"Spring\",\"source\":\"Web\"}','2026-01-02'),('candidate-2','company',NULL,NULL,'form-1',2,'x','pending','{\"campaign\":\"Spring\",\"source\":\"Web\"}','2026-01-03');\
+INSERT INTO marketing_engagement_events VALUES ('candidate-1',1,'form_submit'),('candidate-2',1,'form_submit');";
+
+fn lane40_request(
+    kind: &'static str,
+) -> erpx_marketing_server::public::native_lane_40::Lane40Request {
+    erpx_marketing_server::public::native_lane_40::Lane40Request {
+        kind,
+        company_id: "company".to_owned(),
+        branch_id: None,
+        department_id: None,
+        record_id: None,
+        asset_id: None,
+        version: None,
+        enforced: true,
+        limit: Some(25),
+    }
+}
+
+#[test]
+fn lane40_production_sql_keeps_keyword_boundaries() {
+    use erpx_marketing_server::public::native_lane_40::postgres::{
+        campaign_summary_sql, candidate_list_sql,
+    };
+    let rendered = [
+        candidate_list_sql(true, Some(25)),
+        candidate_list_sql(false, None),
+        campaign_summary_sql(true),
+        campaign_summary_sql(false),
+    ];
+    for sql in &rendered {
+        for fused in [
+            "candidateJOIN",
+            "form_versionJOIN",
+            "native_candidateWHERE",
+            "company_idFROM",
+            "form_submit'WHERE",
+            ")GROUP",
+        ] {
+            assert!(!sql.contains(fused), "fused token {fused}");
+        }
+        for separated in [
+            "candidate JOIN marketing_assets",
+            "candidate.form_version JOIN marketing_asset_events",
+            "'form_submit' WHERE",
+            "native_candidate WHERE",
+        ] {
+            assert!(sql.contains(separated), "missing {separated}");
+        }
+    }
+    assert!(campaign_summary_sql(true).contains("company_id FROM marketing_lead_candidates"));
+    assert!(campaign_summary_sql(true).contains(") GROUP BY 1,2"));
+}
+
+#[tokio::test]
+async fn lane40_reader_executes_candidate_list_and_campaign_summary_on_postgres() {
+    use erpx_marketing_server::public::native_lane_40::postgres::PgLane40Reader;
+    use erpx_marketing_server::public::native_lane_40::{
+        Lane40Reader, RD_CAMPAIGN_SUMMARY, RD_CANDIDATE_LIST,
+    };
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping lane-40 reader parity: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(1, |pool| async move {
+        sqlx::raw_sql(AssertSqlSafe(LANE40_DDL.to_owned()))
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let reader = PgLane40Reader::new(pool.clone());
+        let listed = reader
+            .read(lane40_request(RD_CANDIDATE_LIST))
+            .await
+            .expect("candidate-list read");
+        assert_eq!(listed.rows.len(), 1);
+        assert_eq!(listed.rows[0]["id"].as_str(), Some("candidate-1"));
+        assert_eq!(listed.rows[0]["form_name"].as_str(), Some("Form One"));
+        let summary = reader
+            .read(lane40_request(RD_CAMPAIGN_SUMMARY))
+            .await
+            .expect("campaign-summary read");
+        assert_eq!(summary.rows.len(), 1);
+        let row = &summary.rows[0];
+        assert_eq!(row["campaign"].as_str(), Some("Spring"));
+        assert_eq!(row["source"].as_str(), Some("Web"));
+        assert_eq!(row["captured"].as_i64(), Some(1));
+        assert_eq!(row["pending"].as_i64(), Some(1));
+        assert_eq!(row["handed_off"].as_i64(), Some(0));
+        assert_eq!(row["rejected"].as_i64(), Some(0));
+    })
+    .await;
+}
