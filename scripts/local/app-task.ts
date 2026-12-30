@@ -8,6 +8,18 @@ export function pinnedNode() {
   if (!existsSync(node) || Bun.spawnSync([node, "--version"]).stdout.toString().trim() !== "v26.11.1") throw new Error("NODE_26_11_1_REQUIRED");
   return node;
 }
+export function scannerEnv(environment: NodeJS.ProcessEnv = process.env) {
+  const provider = environment.ERPX_CLAMAV_PROVIDER;
+  if (provider && provider !== "clamd" && provider !== "clamscan") return {};
+  if (!provider && environment.ERPX_CLAMSCAN_BIN && environment.ERPX_CLAMD_SOCKET) return {};
+  const resolved = provider ?? (environment.ERPX_CLAMD_SOCKET ? "clamd" : "clamscan");
+  return {
+    ERPX_CLAMAV_PROVIDER: resolved,
+    ...(resolved === "clamscan" ? { ERPX_CLAMSCAN_BIN: environment.ERPX_CLAMSCAN_BIN ?? "/opt/homebrew/bin/clamscan" } : { ERPX_CLAMD_SOCKET: environment.ERPX_CLAMD_SOCKET ?? resolve(root, ".scratch/dev/clamav/clamd.sock") }),
+    ERPX_CLAMAV_DATABASE_DIR: environment.ERPX_CLAMAV_DATABASE_DIR ?? resolve(root, ".scratch/dev/clamav/db"),
+    ERPX_CLAMAV_VERSION: environment.ERPX_CLAMAV_VERSION ?? "1.5.5",
+  };
+}
 export function appTaskArguments(id: string, mode: "dev" | "build", port?: number, bundler = "webpack") {
   const directory = appDefinition(id).directory;
   if (!["webpack", "turbopack"].includes(bundler)) throw new Error("UNKNOWN_APP_BUNDLER");

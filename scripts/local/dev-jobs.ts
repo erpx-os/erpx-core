@@ -1,7 +1,7 @@
 import { accessSync, constants } from "node:fs";
 import { copyFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { pinnedNode } from "./app-task";
+import { pinnedNode, scannerEnv } from "./app-task";
 
 // Use the production Node HTTPS implementation, including verified DNS pinning.
 const node = pinnedNode();
@@ -37,6 +37,7 @@ const child = Bun.spawn([node, resolve(outdir, "jobs.mjs")], {
   stdout: "inherit", stderr: "inherit", stdin: "ignore",
   env: {
     ...process.env,
+    ...scannerEnv(),
     ERPX_PROCESS_ROLE: "jobs",
     ERPX_DATABASE_MANIFEST: manifest,
     ERPX_NATIVE_SERVER_BIN: native,

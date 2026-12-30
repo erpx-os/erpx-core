@@ -37,6 +37,7 @@ import {workspaceCopyInput,copyWorkspaceSnapshot} from './workspace-copy-input';
 import {developmentHostOrigin,workspaceBrowserApps,workspaceBrowserBundler} from '../testing/development-host-profile';
 import {expandNativeApiPaths,loadNativeApiPaths} from './native-api-paths';
 import {linkBrowserWorkspaceModules} from '../testing/browser-workspace-modules';
+import {scannerEnv} from './app-task';
 import {clonedFixtureMetadata,isolatedAiCredentialEnvironment,isClonedFixtureDocument,isCaseExecutionEvidence,moduleBrowserReleaseVerificationCompanyIds} from '../testing/browser-fixture-metadata';
 import {browserChildEnvironment} from '../testing/runner-environment';
 import {ephemeralFilesActor,validatedOfflineFilesConfig} from './offline-files-config';
@@ -138,9 +139,9 @@ const safeEnv=(secret:string)=>({
  ...(localAttachmentMode||port===3104||profile==='engineering'?{
   ERPX_ATTACHMENTS_V2:'true',
   ERPX_ATTACHMENT_UPLOAD_FREEZE:'false',
-  ERPX_CLAMD_SOCKET:process.env.ERPX_CLAMD_SOCKET??join(root,'.scratch/dev/clamav/clamd.sock'),
+  ...scannerEnv(process.env),
   ERPX_CLAMAV_DATABASE_DIR:process.env.ERPX_CLAMAV_DATABASE_DIR??join(root,'.scratch/dev/clamav/db'),
-  ERPX_CLAMAV_VERSION:process.env.ERPX_CLAMAV_VERSION??'1.5.4',
+  ERPX_CLAMAV_VERSION:process.env.ERPX_CLAMAV_VERSION??'1.5.5',
   ERPX_HEIF_CONVERT:process.env.ERPX_HEIF_CONVERT??'/opt/homebrew/opt/libheif/bin/heif-convert',
   ERPX_HEIF_ENC:process.env.ERPX_HEIF_ENC??'/opt/homebrew/opt/libheif/bin/heif-enc',
   ERPX_PDFTOPPM_BIN:process.env.ERPX_PDFTOPPM_BIN??'/opt/homebrew/bin/pdftoppm',
@@ -787,7 +788,7 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  state.ready=true;await writePrivate(statePath,state);
  console.log(JSON.stringify({run,origin,statePath,credentialsPath:join(directory,'credentials.json'),guidePath:join(directory,'demo-guide.json'),...(!omitHospitalityFixture?{hospitalityGuidePath:join(directory,'hospitality-guide.json')}:{}),ready:true}));
 }else if(mode==='start'){
- const state=JSON.parse(await readFile(statePath,'utf8')) as State;if(state.run!==run||state.prefix!==`erpx_browser_${run}`)throw new Error('BROWSER_STATE_MISMATCH');if((state.port??3102)!==port||state.origin!==origin)throw new Error('BROWSER_SIMULATION_PORT_MISMATCH');if(state.diagnostic||!state.ready||!existsSync(join(app,'package.json')))throw new Error('BROWSER_PREPARATION_INCOMPLETE');await freePort();const {secret}=JSON.parse(await readFile(join(directory,'runtime.json'),'utf8'));const environment={...safeEnv(secret),ERPX_REPOSITORY_ROOT:app};
+ const state=JSON.parse(await readFile(statePath,'utf8')) as State;if(state.run!==run||state.prefix!==`erpx_browser_${run}`)throw new Error('BROWSER_STATE_MISMATCH');if((state.port??3102)!==port||state.origin!==origin)throw new Error('BROWSER_SIMULATION_PORT_MISMATCH');if(state.diagnostic||!state.ready||!existsSync(join(app,'package.json')))throw new Error('BROWSER_PREPARATION_INCOMPLETE');await freePort();const {secret}=JSON.parse(await readFile(join(directory,'runtime.json'),'utf8'));const environment:NodeJS.ProcessEnv={...safeEnv(secret),ERPX_REPOSITORY_ROOT:app};
  if(Boolean(state.productHosts)!==productHosts)throw Error('PRODUCT_HOST_MODE_CHANGED');
  if(Boolean(state.executiveWorkHosts)!==executiveWorkHosts)throw Error('EXECUTIVE_WORK_HOST_MODE_CHANGED');
  if(Boolean(state.formsHosts)!==formsHosts)throw Error('FORMS_HOST_MODE_CHANGED');
@@ -806,7 +807,7 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  if(formsHosts&&Object.keys(environment).some(name=>/^(?:ERPX_(?:COMMERCIAL|MFA|CONSOLE_RETIRED|PRODUCT_(?:ROUTING|SSO|ENVIRONMENT))|ERPX_[A-Z_]+_PACKAGE_ENFORCEMENT)$/.test(name)))throw Error('FORMS_HOST_INSTALLED_MODES_MUST_REMAIN_UNSET');
  assertCohortManifest(JSON.parse(await readFile(manifestPath,'utf8')));
  if(localAttachmentMode){
-  const required=[environment.ERPX_CLAMD_SOCKET,environment.ERPX_CLAMAV_DATABASE_DIR,environment.ERPX_HEIF_CONVERT,environment.ERPX_PDFTOPPM_BIN];
+  const required=[...(environment.ERPX_CLAMAV_PROVIDER==="clamd"?[environment.ERPX_CLAMD_SOCKET]:[environment.ERPX_CLAMSCAN_BIN]),environment.ERPX_CLAMAV_DATABASE_DIR,environment.ERPX_HEIF_CONVERT,environment.ERPX_PDFTOPPM_BIN];
   if(required.some(value=>typeof value!=='string'||!existsSync(value)))throw new Error('LOCAL_ATTACHMENT_RUNTIME_FILES_MISSING');
   const {attachmentRuntimeReadiness}=await import("@erpx/files-server/public/attachments/readiness");
   const readiness=await attachmentRuntimeReadiness(environment);

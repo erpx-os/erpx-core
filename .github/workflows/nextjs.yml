@@ -21,6 +21,7 @@ env:
   ERPX_TEST_PG_BIN: /usr/lib/postgresql/18/bin
   ERPX_CLAMD_SOCKET: /tmp/erpx-clamav/clamd.sock
   ERPX_CLAMAV_DATABASE_DIR: /var/lib/clamav
+  ERPX_CLAMSCAN_BIN: /usr/bin/clamscan
   ERPX_HEIF_ENC: /usr/bin/heif-enc
   ERPX_HEIF_CONVERT: /usr/bin/heif-convert
   ERPX_PDFTOPPM_BIN: /usr/bin/pdftoppm

@@ -8,7 +8,7 @@ import {holdingRoutingEnabled,activeHoldingHosts,accountDevelopmentOrigin} from 
 import { prepareNextDevelopment } from "./prepare-next-development";
 import { expandNativeApiPaths, loadNativeApiPaths } from "./native-api-paths";
 import { nativeApiBase } from "./native-api-proxy";
-import { pinnedNode } from "./app-task";
+import { pinnedNode, scannerEnv } from "./app-task";
 
 const root = resolve(import.meta.dirname, "../..");
 if (Bun.version !== "1.4.3") throw new Error("Development requires Bun 1.4.3.");
@@ -87,7 +87,7 @@ try {
   if (!bundled.success) throw new Error(bundled.logs.map(log => log.message).join("\n"));
   const node = pinnedNode();
   const child = Bun.spawn([node, resolve(directory, "gateway.mjs")], { cwd: root, stdin: "inherit", stdout: "inherit", stderr: "inherit",
-    env: { ...process.env, ERPX_REPOSITORY_ROOT: root, ERPX_NODE_BIN: node,
+    env: { ...process.env, ...scannerEnv(), ERPX_REPOSITORY_ROOT: root, ERPX_NODE_BIN: node,
       ERPX_DEV_PREWARM: [...new Set(selected)].join(","), PATH: dirname(process.execPath) + ":" + process.env.PATH } });
   writeFileSync(resolve(directory, "gateway.pid"), String(child.pid) + "\n", { mode: 0o600 });
   // The one-off parser/bundler graph is no longer needed. Keep only the small
