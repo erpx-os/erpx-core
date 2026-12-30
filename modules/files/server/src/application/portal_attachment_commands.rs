@@ -341,7 +341,7 @@ pub trait PortalAttachmentAuthority: Send + Sync {
         v2_enabled_effective: bool,
     ) -> PgWorkFuture<
         'a,
-        crate::adapters::attachment_create_set_use_cases::AttachmentIntakeReadiness,
+        crate::domain::attachment_create_set::AttachmentIntakeReadiness,
         BusinessError,
     >;
 }

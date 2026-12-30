@@ -15,11 +15,12 @@ pub use crate::adapters::attachment_create_set_postgres::{
 };
 pub use crate::adapters::attachment_features::create_set_environment;
 pub use crate::adapters::attachment_create_set_use_cases::{
-    AttachmentCreateSetEnvironment, AttachmentIntakeReadiness, AttachmentSetCreatePorts,
+    AttachmentCreateSetEnvironment, AttachmentSetCreatePorts,
     CreateSetCall, DraftSetFacts, InsertSetFacts, create_attachment_set,
 };
 pub use crate::domain::attachment_create_set::{
-    AttachmentLinkRow, AttachmentSetRow, CreateAttachmentSetInput, stable_id,
+    AttachmentIntakeReadiness, AttachmentLinkRow, AttachmentSetRow, CreateAttachmentSetInput,
+    stable_id,
 };
 pub use crate::domain::attachment_policy::{
     ATTACHMENT_POLICY_REGISTRY, AttachmentPolicy, AttachmentRetentionSnapshot, attachment_policy,

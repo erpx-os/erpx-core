@@ -35,16 +35,7 @@ pub struct AttachmentCreateSetEnvironment {
     pub uploads_frozen: bool,
 }
 
-/// Scanner/preview intake readiness for the effective environment.
-/// Composition computes this from the retained probes (ClamAV ping and
-/// signature age, preview tool executables); the use case only applies the
-/// TS `requireScannerReady` verdict.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttachmentIntakeReadiness {
-    pub enabled: bool,
-    pub ready: bool,
-    pub preview_ready: bool,
-}
+pub use crate::domain::attachment_create_set::AttachmentIntakeReadiness;
 
 /// Exact reusable-draft lookup facts (`readAttachmentSets11`).
 #[derive(Clone, Debug, Eq, PartialEq)]

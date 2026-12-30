@@ -1565,15 +1565,15 @@ mod tests {
         )
     }
 
-    #[test]
-    fn shared_store_runs_on_own_pool() {
+    #[tokio::test]
+    async fn shared_store_runs_on_own_pool() {
         let pool = lazy_pool();
         let store = PgProfileMediaRowStore::new(pool.clone());
         assert!(same_pool(&store.unit_pool(), &pool));
     }
 
-    #[test]
-    fn independent_store_runs_on_owner_pool_never_files_pool() {
+    #[tokio::test]
+    async fn independent_store_runs_on_owner_pool_never_files_pool() {
         let files = lazy_pool();
         let owner = lazy_pool();
         let store = PgProfileMediaRowStore::new_independent(files.clone(), owner.clone());

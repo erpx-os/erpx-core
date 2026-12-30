@@ -794,7 +794,8 @@ mod tests {
                  target_type text NOT NULL,target_id text NOT NULL,component_kind text NOT NULL,\
                  component_ref text,purpose_key text NOT NULL,state text NOT NULL,\
                  expected_target_version bigint NOT NULL,policy_version bigint NOT NULL,\
-                 required_count bigint NOT NULL); \
+                 required_count bigint NOT NULL,bound_at bigint,bound_command_id text,\
+                 updated_at bigint NOT NULL); \
                  CREATE TABLE attachment_links(id text primary key,set_id text NOT NULL,\
                  attachment_id text,state text NOT NULL,created_at bigint NOT NULL,\
                  bound_at bigint,binding_type text,binding_id text); \
@@ -807,7 +808,7 @@ mod tests {
                  LANGUAGE sql AS $$SELECT true$$; \
                  INSERT INTO procurement_rfqs VALUES('rfq-1','company-1','branch-1',NULL,3); \
                  INSERT INTO attachment_sets VALUES('set-1','company-1','procurement_rfq',\
-                 'rfq-1','action','supplier-offer','supplier_quotation','draft',3,1,1); \
+                 'rfq-1','action','supplier-offer','supplier_quotation','draft',3,1,1,NULL,NULL,1); \
                  INSERT INTO attachments VALUES('att-1','company-1','available','aa',\
                  'application/pdf',12); \
                  INSERT INTO attachment_links(id,set_id,attachment_id,state,created_at) \
@@ -896,7 +897,8 @@ mod tests {
                  target_type text NOT NULL,target_id text NOT NULL,component_kind text NOT NULL,\
                  component_ref text,purpose_key text NOT NULL,state text NOT NULL,\
                  expected_target_version bigint NOT NULL,policy_version bigint NOT NULL,\
-                 required_count bigint NOT NULL); \
+                 required_count bigint NOT NULL,bound_at bigint,bound_command_id text,\
+                 updated_at bigint NOT NULL); \
                  CREATE TABLE attachment_links(id text primary key,set_id text NOT NULL,\
                  attachment_id text,state text NOT NULL,created_at bigint NOT NULL,\
                  bound_at bigint,binding_type text,binding_id text); \
@@ -908,7 +910,7 @@ mod tests {
                  CREATE FUNCTION erpx_files_assert_legacy_writer(text,text) RETURNS boolean \
                  LANGUAGE sql AS $$SELECT true$$; \
                  INSERT INTO attachment_sets VALUES('set-1','company-1','procurement_rfq',\
-                 'rfq-1','action','supplier-offer','supplier_quotation','draft',3,1,1); \
+                 'rfq-1','action','supplier-offer','supplier_quotation','draft',3,1,1,NULL,NULL,1); \
                  INSERT INTO attachments VALUES('att-1','company-1','available','aa',\
                  'application/pdf',12); \
                  INSERT INTO attachment_links(id,set_id,attachment_id,state,created_at) \

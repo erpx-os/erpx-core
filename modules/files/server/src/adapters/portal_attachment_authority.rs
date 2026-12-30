@@ -2595,8 +2595,8 @@ mod tests {
         .await;
     }
 
-    #[test]
-    fn pooled_facts_select_shared_only_for_the_same_pool() {
+    #[tokio::test]
+    async fn pooled_facts_select_shared_only_for_the_same_pool() {
         use erpx_platform_runtime_server::public::postgres::{
             DatabaseConfig, PoolLimits, connect_pool_lazy,
         };

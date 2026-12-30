@@ -18,6 +18,17 @@ pub struct CreateAttachmentSetInput {
     pub expected_target_version: i64,
 }
 
+/// Scanner/preview intake readiness for the effective environment.
+/// Composition computes this from the retained probes (ClamAV ping and
+/// signature age, preview tool executables); the use case only applies the
+/// TS `requireScannerReady` verdict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AttachmentIntakeReadiness {
+    pub enabled: bool,
+    pub ready: bool,
+    pub preview_ready: bool,
+}
+
 /// The `attachment_sets` row columns the create flow compares and returns.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttachmentSetRow {
