@@ -496,6 +496,7 @@ async fn workspace_detail_and_preventive_reads_are_company_scope_bound_and_prese
         fixture::with_database(2, move |holding| async move {
             let (authorizer, clock) = setup(&control, &holding).await;
             seed(&holding).await;
+            sqlx::raw_sql("INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,created_by,created_at,updated_at)VALUES('free-asset','company','branch','FREE','Free asset','synthetic','THB','fixture',0,0)").execute(holding.raw()).await.unwrap();
             let now = clock.now();
             authorizer
                 .execute_with_sources(
@@ -518,6 +519,8 @@ async fn workspace_detail_and_preventive_reads_are_company_scope_bound_and_prese
                             assert_eq!(work.can_review, 1);
                             assert!(workspace.can_create);
                             assert_eq!(workspace.assets.len(), 1);
+                            assert_eq!(workspace.assets[0].id, "free-asset");
+                            assert!(workspace.assets.iter().all(|asset| asset.id != "asset"));
                             assert_eq!(workspace.people.len(), 1);
                             assert!(workspace.nodes.iter().any(|node| node.id == "branch"));
 
@@ -714,28 +717,46 @@ async fn maintenance_asset_purchase_locks_require_same_unit_and_report_contentio
     }).await;
 }
 
+macro_rules! frozen_eligible {
+    () => {
+        "EXISTS(SELECT 1 FROM assignments assignment JOIN hr_people person ON person.user_id=assignment.user_id AND person.company_id=assignment.company_id JOIN hr_engagements engagement ON engagement.person_id=person.id AND engagement.company_id=person.company_id WHERE assignment.company_id=r.company_id AND assignment.user_id=r.owner_id AND iam_assignment_active(assignment.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(assignment.user_id,assignment.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(assignment.role,assignment.company_id,'records.write') AND (assignment.scope_kind='holding' OR assignment.scope_kind='branch' AND assignment.scope_node_id=r.branch_id OR assignment.scope_kind='department' AND assignment.scope_node_id=r.department_id) AND person.status='active' AND person.merged_into_id IS NULL AND engagement.status='active' AND engagement.start_date<=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD') AND (engagement.end_date IS NULL OR engagement.end_date>=to_char(current_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD')))"
+    };
+}
+macro_rules! frozen_owner_source {
+    ($table:literal, $record:literal) => {
+        concat!(
+            "SELECT jsonb_build_object('record',",
+            $record,
+            ",'asset',to_jsonb(a),'ownerEligible',",
+            frozen_eligible!(),
+            ")::text image FROM ",
+            $table,
+            " r JOIN operational_assets a ON a.id=r.asset_id AND a.company_id=r.company_id AND a.branch_id=r.branch_id AND a.department_id IS NOT DISTINCT FROM r.department_id WHERE r.id=? AND r.company_id=? AND (?::text IS NULL OR r.branch_id=?) AND (?::text IS NULL OR r.department_id=?)"
+        )
+    };
+}
+
 #[tokio::test]
-async fn maintenance_asset_purchase_record_matches_actual_ts_owner_image() {
+async fn maintenance_asset_purchase_record_matches_frozen_retired_owner_image() {
     use erpx_maintenance_server::public::{asset_purchase_locks::*,asset_purchase_record::*};
     use erpx_platform_shared_server::public::CompanyId;
     fixture::with_database(2,|control|async move {fixture::with_database(2,move|holding|async move {
         let (_authorizer,_clock)=setup(&control,&holding).await;seed(&holding).await;
         // This isolated fixture keeps the existing role and permissions, but
-        // the TS predicate uses DB wall time rather than the auth fixture clock.
+        // the frozen predicate uses DB wall time rather than the auth fixture clock.
         sqlx::query("UPDATE assignments SET valid_from=floor(extract(epoch FROM clock_timestamp())*1000)::bigint-60000,valid_until=floor(extract(epoch FROM clock_timestamp())*1000)::bigint+3600000 WHERE id='grant'").execute(holding.raw()).await.unwrap();
-        let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const m=await import(process.argv[1]);let n=0;const sql=(kind,file)=>{n=0;return m.maintenancePurchaseSourceQuery(kind,file).replace(/\?/g,()=>'$'+(++n))};process.stdout.write(JSON.stringify([sql('work',false),sql('work',true),sql('plan',false),sql('plan',true)]));"#;
-        let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/adapters/purchase-sources.ts");let output=std::process::Command::new(std::env::var("ERPX_BUN_BIN").unwrap_or_else(|_|"bun".into())).arg("--conditions=react-server").arg("-e").arg(script).arg(path).output().unwrap();assert!(output.status.success(),"actual TS source: {}",String::from_utf8_lossy(&output.stderr));let sqls:Vec<String>=serde_json::from_slice(&output.stdout).unwrap();
+        let sqls:Vec<String>=[frozen_owner_source!("maintenance_work_orders","to_jsonb(r)"),frozen_owner_source!("maintenance_work_orders","to_jsonb(r)-'version'-'updated_at'"),frozen_owner_source!("maintenance_preventive_plans","to_jsonb(r)"),frozen_owner_source!("maintenance_preventive_plans","to_jsonb(r)-'version'-'updated_at'")].into_iter().map(|plan|{let mut n=0;let mut out=String::with_capacity(plan.len());let mut rest=plan;while let Some(pos)=rest.find('?'){out.push_str(&rest[..pos]);n+=1;out.push_str(&format!("${n}"));rest=&rest[pos+1..];}out.push_str(rest);out}).collect();
         let mut tx=holding.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();lock_maintenance_asset_purchase_sources(&mut tx).await.unwrap();let locks=bind_maintenance_asset_purchase_sources(&mut tx).await.unwrap();let company=CompanyId::new("company").unwrap();
         for (kind,id,index) in [(MaintenanceAssetPurchaseKind::Work,"work",0),(MaintenanceAssetPurchaseKind::Plan,"plan",2)] {
             for file in [false,true]{let observed=observe_maintenance_asset_purchase_record(&mut tx,&locks,MaintenanceAssetPurchaseRecordQuery{kind,company:&company,branch:Some("branch"),department:None,id,file}).await.unwrap();assert_eq!(observed.file_mode(),file);assert!(observed.exists());assert_eq!(observed.asset_id(),Some("asset"));assert_eq!(observed.owner_id(),Some("user"));assert_eq!(observed.branch_id(),Some("branch"));assert_eq!(observed.department_id(),None);
                 let legacy=format!("SELECT encode(sha256(convert_to((source.image::jsonb->'record')::text,'UTF8')),'hex') FROM ({}) source",sqls[index+usize::from(file)]);let expected:Option<String>=sqlx::query_scalar(sqlx::AssertSqlSafe(legacy.as_str())).bind(id).bind("company").bind(Some("branch")).bind(Some("branch")).bind(None::<&str>).bind(None::<&str>).fetch_optional(&mut *tx).await.unwrap();assert_eq!(observed.record_digest(),expected.as_deref());observed.require_current(&mut tx).await.unwrap();
-                // The only rewrite to the actual TS full image SQL is replacing
+                // The only rewrite to the frozen full image SQL is replacing
                 // its owner relation with this retained CTE. Keep all joins and
                 // column-to-column predicates inside PostgreSQL.
                 let direct=sqls[index+usize::from(file)].replace("$6","@department").replace("$5","@department").replace("$4","@branch").replace("@department","$4").replace("@branch","$3");
                 let relation=match kind {MaintenanceAssetPurchaseKind::Work=>"maintenance_work_orders",MaintenanceAssetPurchaseKind::Plan=>"maintenance_preventive_plans"};
                 let projected=direct.replace(&format!("FROM {relation} r JOIN"),"FROM maintenance_asset_purchase_source r JOIN");
-                assert_ne!(projected,direct,"actual TS source shape changed");
+                assert_ne!(projected,direct,"frozen source shape changed");
                 let projected=format!("WITH {} {}",observed.cte_sql(),projected);
                 let legacy=observed.bind_source(sqlx::query(sqlx::AssertSqlSafe(direct.as_str()))).fetch_one(&mut *tx).await.unwrap();
                 let joined=observed.bind_source(sqlx::query(sqlx::AssertSqlSafe(projected.as_str()))).fetch_one(&mut *tx).await.unwrap();
@@ -763,29 +784,23 @@ async fn maintenance_asset_purchase_record_matches_actual_ts_owner_image() {
 }
 
 #[tokio::test]
-async fn retirement_work_matches_real_assets_typescript_guard() {
+async fn retirement_work_matches_frozen_no_active_work_guard() {
     use erpx_maintenance_server::public::{asset_purchase_locks::*,asset_purchase_record::*};
     use erpx_platform_runtime_server::public::postgres::{MigrationTrack,load_migrations,migrate_database};
     fixture::with_database(2,|pool|async move {
         let migrations=load_migrations(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres"),MigrationTrack::HoldingWrite).await.unwrap();
         migrate_database(&pool,MigrationTrack::HoldingWrite,&migrations).await.unwrap();
-        // Extract the exact guard from the Assets adapter and the actual
-        // Maintenance-owned projection; neither selector is caller SQL.
-        let script=r#"if(Bun.version!=='1.4.3')throw Error('PINNED_BUN_REQUIRED');const fs=await import('node:fs');const m=await import(process.argv[2]);const s=fs.readFileSync(process.argv[1],'utf8');const match=s.match(/assertion\(write,key,'no-active-work',`([^`]+)`/);if(!match)throw Error('GUARD_MISSING');const sql=match[1].replace('${maintenanceProjectionSources.maintenance_work_orders}',m.finalRootOwnerProjectionSources.maintenance_work_orders).replace('?', '$1');process.stdout.write('SELECT '+sql);"#;
-        let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let output=std::process::Command::new(std::env::var("ERPX_BUN_BIN").expect("pinned Bun required")).current_dir(&root).arg("--conditions=react-server").arg("-e").arg(script)
-            .arg(root.join("modules/assets/server/src/adapters/assets.ts")).arg(root.join("modules/maintenance/server/src/adapters/final-root-owner-projection-sources.ts")).output().unwrap();
-        assert!(output.status.success(),"actual Assets guard oracle unavailable");let sql=String::from_utf8(output.stdout).unwrap();
+        let sql="SELECT NOT EXISTS(SELECT 1 FROM public.maintenance_work_orders WHERE asset_id=$1 AND status NOT IN ('completed','cancelled'))";
         let mut tx=pool.raw().begin().await.unwrap();sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE").execute(&mut *tx).await.unwrap();
         lock_maintenance_asset_purchase_sources(&mut tx).await.unwrap();let locks=bind_maintenance_asset_purchase_sources(&mut tx).await.unwrap();
         let long_id="x".repeat(240);
         sqlx::query("INSERT INTO operational_assets(id,company_id,branch_id,code,name,category,currency,created_by,created_at,updated_at) VALUES($1,'company','branch','RETIRE-LONG','Synthetic','synthetic','THB','user',0,0)").bind(&long_id).execute(&mut *tx).await.unwrap();
         let vacant=observe_asset_retirement_work(&mut tx,&locks,&long_id).await.unwrap();assert!(vacant.is_clear());
-        let actual:bool=sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(&long_id).fetch_one(&mut *tx).await.unwrap();assert_eq!(actual,vacant.is_clear());
-        for (id,company,status) in [("done","company","completed"),("cancelled","company","cancelled"),("foreign-active","foreign","open")] {
+        let actual:bool=sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(&long_id).fetch_one(&mut *tx).await.unwrap();assert_eq!(actual,vacant.is_clear());
+        for (id,company,status,expected) in [("done","company","completed",true),("cancelled","company","cancelled",true),("foreign-active","foreign","open",false)] {
             sqlx::query("INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,completion_evidence,resulting_condition,created_by,created_at,updated_at) VALUES($1,$2,'branch',$3,'Synthetic','normal',$4,'user',CASE WHEN $4='completed' THEN 'synthetic completion' ELSE NULL END,CASE WHEN $4='completed' THEN 'good' ELSE NULL END,'user',0,0)").bind(id).bind(company).bind(&long_id).bind(status).execute(&mut *tx).await.unwrap();
             let observed=observe_asset_retirement_work(&mut tx,&locks,&long_id).await.unwrap();
-            let actual:bool=sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str())).bind(&long_id).fetch_one(&mut *tx).await.unwrap();assert_eq!(observed.is_clear(),actual);
+            let actual:bool=sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(&long_id).fetch_one(&mut *tx).await.unwrap();assert_eq!(observed.is_clear(),actual);assert_eq!(actual,expected);
             if status=="open" {assert!(!actual);assert!(vacant.require_current(&mut tx).await.is_err());} else {assert!(actual);vacant.require_current(&mut tx).await.unwrap();}
         }
         let occupied=observe_asset_retirement_work(&mut tx,&locks,&long_id).await.unwrap();assert!(!occupied.is_clear());occupied.require_current(&mut tx).await.unwrap();
