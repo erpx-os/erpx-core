@@ -118,27 +118,104 @@ fn plan_row_names_revision_price_and_effective_month() {
 #[test]
 fn screen_and_port_use_native_revise_route() {
     let screens = include_str!("../src/screens.rs");
-    let port = include_str!("../src/port.rs");
+    let facade = include_str!("../src/port.rs");
+    let http = include_str!("../src/port/http.rs");
+    let model = include_str!("../src/port/model.rs");
     assert!(screens.contains("Publish dated plan revision"));
     assert!(screens.contains("latest_revision(&workspace.plans, plan_id)"));
     assert!(screens.contains("ReviseView::NoAccount"));
     assert!(screens.contains(
         "No billing account is available for this workspace, so plan revisions cannot be published. Catalog plans are shown read-only."
     ));
-    assert!(port.contains("/api/v1/holdings/{}/billing{}"));
-    assert!(port.contains("/plans/revise"));
-    assert!(port.contains("idempotency-key"));
-    assert!(port.contains("supportSatang"));
+    assert!(facade.contains("pub use http::HttpCatalogPort;"));
+    assert!(facade.contains("pub use traits::{CatalogCommand, CatalogPort, CatalogQuery, Fut};"));
+    assert!(http.contains("/api/v1/holdings/{}/billing{}"));
+    assert!(http.contains("/plans/revise"));
+    assert!(http.contains("idempotency-key"));
+    assert!(model.contains("supportSatang"));
 }
 
 #[test]
 fn port_binds_held_company_scope_on_get_and_commands() {
-    let port = include_str!("../src/port.rs");
-    assert!(port.contains("legal_wire::scoped_headers"));
-    assert!(port.contains("pub fn with_context(mut self, context: Context)"));
-    assert!(port.contains("pub fn with_context_user"));
-    assert!(port.contains("fn request_headers(&self)"));
-    assert!(port.contains("Refresh the billing workspace, then try again."));
-    assert!(port.contains("self.request_headers()?"));
-    assert_eq!(port.matches("self.request_headers()?").count(), 2);
+    let http = include_str!("../src/port/http.rs");
+    assert!(http.contains("legal_wire::scoped_headers"));
+    assert!(http.contains("pub fn with_context(mut self, context: Context)"));
+    assert!(http.contains("pub fn with_context_user"));
+    assert!(http.contains("fn request_headers(&self)"));
+    assert!(http.contains("Refresh the billing workspace, then try again."));
+    assert!(http.contains("self.request_headers()?"));
+    assert_eq!(http.matches("self.request_headers()?").count(), 2);
+}
+
+#[test]
+fn catalog_port_facade_keeps_original_methods_and_object_safety() {
+    use std::sync::Arc;
+
+    use erpx_commercial_product_ui::port::{
+        CatalogCommand, CatalogPort, CatalogQuery, CatalogWorkspace, Fut,
+    };
+
+    let traits = include_str!("../src/port/traits.rs");
+    assert!(traits.contains("pub trait CatalogPort: Send + Sync {"));
+    assert!(traits.contains("fn workspace<'a>(&'a self) -> Fut<'a, CatalogWorkspace>;"));
+    assert!(traits.contains(
+        "fn revise_plan<'a>(&'a self, input: &'a ReviseInput, key: &'a str) -> Fut<'a, ()>;"
+    ));
+    assert!(traits.contains("fn catalog_workspace<'a>(&'a self) -> Fut<'a, CatalogWorkspace>;"));
+    assert!(traits.contains(
+        "fn catalog_revise_plan<'a>(&'a self, input: &'a ReviseInput, key: &'a str) -> Fut<'a, ()>;"
+    ));
+    assert!(traits.contains("self.catalog_workspace()"));
+    assert!(traits.contains("self.catalog_revise_plan(input, key)"));
+
+    struct Direct;
+    impl CatalogPort for Direct {
+        fn workspace<'a>(&'a self) -> Fut<'a, CatalogWorkspace> {
+            Box::pin(async move {
+                Ok(CatalogWorkspace {
+                    plans: Vec::new(),
+                    account_version: None,
+                    can_manage: false,
+                })
+            })
+        }
+        fn revise_plan<'a>(&'a self, _input: &'a ReviseInput, _key: &'a str) -> Fut<'a, ()> {
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    struct Split;
+    impl CatalogQuery for Split {
+        fn catalog_workspace<'a>(&'a self) -> Fut<'a, CatalogWorkspace> {
+            Box::pin(async move {
+                Ok(CatalogWorkspace {
+                    plans: Vec::new(),
+                    account_version: None,
+                    can_manage: false,
+                })
+            })
+        }
+    }
+    impl CatalogCommand for Split {
+        fn catalog_revise_plan<'a>(
+            &'a self,
+            _input: &'a ReviseInput,
+            _key: &'a str,
+        ) -> Fut<'a, ()> {
+            Box::pin(async move { Ok(()) })
+        }
+    }
+
+    let input = intent().input;
+    let direct: Arc<dyn CatalogPort> = Arc::new(Direct);
+    let _direct_workspace = direct.workspace();
+    let _direct_revise = direct.revise_plan(&input, "key");
+
+    let split = Split;
+    let _split_workspace = split.catalog_workspace();
+    let _split_revise = split.catalog_revise_plan(&input, "key");
+    let _facade_workspace = split.workspace();
+    let _facade_revise = split.revise_plan(&input, "key");
+    let split_port: Arc<dyn CatalogPort> = Arc::new(Split);
+    let _split_port_workspace = split_port.workspace();
 }
