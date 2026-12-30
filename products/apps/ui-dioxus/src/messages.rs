@@ -7,9 +7,9 @@ use crate::port::{
     AppsError, AppsPort, ConversationOverview, ConversationPage, MembersPage, MsgChannel,
     MsgMessage, MsgPerson, MsgRoom, MsgRoomKind, MsgTeam,
 };
-use crate::screens::{
-    Row, View, browse_cleared, fail_block, finds, latch_after, list_cleared, menu_stamp,
-    showing_line, view,
+use crate::shared::{
+    Row, View, browse_cleared, error_line, fail_block, finds, latch_after, list_cleared,
+    menu_stamp, showing_line, view,
 };
 
 const CSS: &str = include_str!("apps.css");
@@ -2739,7 +2739,7 @@ pub fn Conversation(
                 if matches!(error, AppsError::Unavailable(_)) {
                     read_line.set(String::new());
                 } else {
-                    read_line.set(crate::screens::error_line(error));
+                    read_line.set(error_line(error));
                     if browse_cleared(Some(error)) {
                         read_intent.set(None);
                         read_key.set(String::new());
@@ -2848,7 +2848,7 @@ pub fn Conversation(
                         }
                     }
                     if let Some(error) = &older_error_now {
-                        p { class: "app-error", role: "alert", "Older messages could not be loaded. {crate::screens::error_line(error)}" }
+                        p { class: "app-error", role: "alert", "Older messages could not be loaded. {error_line(error)}" }
                     }
                     if page.messages.is_empty() {
                         div { class: "app-empty",
@@ -2870,7 +2870,7 @@ pub fn Conversation(
                     {MessageCompose(port.clone(), holding_slug.clone(), room_id.clone(), "record")}
                     match view((*members.read()).as_ref()) {
                         View::Wait => rsx! { p { class: "app-muted", "Loading members\u{2026}" } },
-                        View::Fail(error) => rsx! { p { class: "app-error", role: "alert", "{crate::screens::error_line(error)}" } },
+                        View::Fail(error) => rsx! { p { class: "app-error", role: "alert", "{error_line(error)}" } },
                         View::Ready(Some(members_page)) => members_section(members_page),
                         View::Ready(None) => rsx! { p { class: "app-muted", "Members unavailable." } },
                     }
@@ -3093,7 +3093,7 @@ pub fn TeamScreen(
                         }
                         match view((*members.read()).as_ref()) {
                             View::Wait => rsx! { p { class: "app-muted", "Loading members\u{2026}" } },
-                            View::Fail(error) => rsx! { p { class: "app-error", role: "alert", "{crate::screens::error_line(error)}" } },
+                            View::Fail(error) => rsx! { p { class: "app-error", role: "alert", "{error_line(error)}" } },
                             View::Ready(Some(members_page)) => members_section(members_page),
                             View::Ready(None) => rsx! { p { class: "app-muted", "Members unavailable." } },
                         }

@@ -28,58 +28,26 @@ use crate::port::{
 use crate::support_threads::{SupportThreads, thread_visible};
 use crate::tickets::{TicketCreate, TicketList, TicketPort, TicketRecord, format_day};
 
-const CSS: &str = include_str!("customer.css");
-const SIGN_IN_TEXT: &str =
-    "Sign-in required — your session has expired. Sign in again, then try again.";
+use crate::href::href_segment;
+pub use crate::href::safe_href;
+pub use crate::intent_keys::{entropy_error, mint_key, org_changed};
+pub(crate) use crate::intent_keys::scoped_stamp;
+pub use crate::support_request::{
+    SUPPORT_ACTION, SupportIntent, support_key, support_note_error, supportable,
+};
+pub(crate) use crate::support_request::ACK_STATES;
+pub use crate::view_state::{
+    View, definitive_rejection, error_line, refreshable, retryable, view,
+};
+pub(crate) use crate::view_state::{DocPort, SIGN_IN_TEXT, fail_block};
 
+const CSS: &str = include_str!("customer.css");
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub id: String,
     pub title: String,
     pub sub: String,
     pub amount: String,
-}
-
-pub enum View<'a, T> {
-    Wait,
-    Fail(&'a CustomerError),
-    Ready(&'a T),
-}
-
-pub fn view<'a, T>(value: Option<&'a Result<T, CustomerError>>) -> View<'a, T> {
-    match value {
-        None => View::Wait,
-        Some(Ok(page)) => View::Ready(page),
-        Some(Err(error)) => View::Fail(error),
-    }
-}
-
-pub fn error_line(error: &CustomerError) -> String {
-    match error {
-        CustomerError::Unauthorized => SIGN_IN_TEXT.to_owned(),
-        CustomerError::NotFound => "That record was not found.".to_owned(),
-        CustomerError::Conflict(message) => message.clone(),
-        CustomerError::Unavailable(message) => message.clone(),
-        CustomerError::Invalid(message) => message.clone(),
-    }
-}
-
-pub fn retryable(error: &CustomerError) -> bool {
-    matches!(
-        error,
-        CustomerError::Unauthorized | CustomerError::Unavailable(_)
-    )
-}
-
-pub fn definitive_rejection(error: &CustomerError) -> bool {
-    matches!(
-        error,
-        CustomerError::Conflict(_) | CustomerError::Invalid(_) | CustomerError::NotFound
-    )
-}
-
-pub fn refreshable(error: &CustomerError) -> bool {
-    definitive_rejection(error) || *error == CustomerError::Unauthorized
 }
 
 pub fn access_revoked(error: Option<&CustomerError>) -> bool {
@@ -203,57 +171,6 @@ pub fn filtered_timeline_items<'a>(
         .collect()
 }
 
-fn href_segment(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment.len() <= 128
-        && segment != "."
-        && segment != ".."
-        && segment.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-        })
-}
-
-fn href_with_segment<'a>(href: &'a str, prefix: &str) -> Option<&'a str> {
-    let segment = href.strip_prefix(prefix)?;
-    href_segment(segment).then_some(href)
-}
-
-pub fn safe_href(href: &str) -> Option<&str> {
-    if href.is_empty()
-        || href.len() > 500
-        || href.chars().any(char::is_control)
-        || href.contains([' ', '\\', '%', '?', ':'])
-    {
-        return None;
-    }
-    if let Some((path, fragment)) = href.split_once('#') {
-        return (fragment == "crm-activities"
-            && href_with_segment(path, "/crm/").is_some())
-        .then_some(href);
-    }
-    if href == "/field-service" || href == "/legal" {
-        return Some(href);
-    }
-    for prefix in [
-        "/commerce/orders/",
-        "/customer-followups/",
-        "/support/",
-        "/field-service/",
-        "/finance/invoices/",
-        "/crm/",
-    ] {
-        if href_with_segment(href, prefix).is_some() {
-            return Some(href);
-        }
-    }
-    if let Some(base) = href.strip_suffix("/notes") {
-        if href_with_segment(base, "/commerce/orders/").is_some() {
-            return Some(href);
-        }
-    }
-    None
-}
-
 pub fn order_tracking_href(doc: &Doc) -> Option<String> {
     if doc.order_id.is_empty() {
         return None;
@@ -316,8 +233,6 @@ pub fn fulfillment_line(fulfillment: &Fulfillment) -> String {
 
 pub const ACK_ACTION: &str = "acknowledge_delivery";
 
-pub(crate) const ACK_STATES: [&str; 4] = ["confirmed", "converted", "partially_fulfilled", "fulfilled"];
-
 pub fn acknowledgeable(doc: &Doc) -> bool {
     !doc.id.is_empty()
         && doc.binding_version >= 1
@@ -325,23 +240,8 @@ pub fn acknowledgeable(doc: &Doc) -> bool {
         && !doc.actions.iter().any(|action| action == ACK_ACTION)
 }
 
-pub fn mint_key(tag: &str) -> Option<String> {
-    let nonce = erpx_client::new_intent_nonce()?;
-    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let key = format!("{tag}-{nonce}");
-    (8..=180).contains(&key.len()).then_some(key)
-}
-
 pub fn submit_open<T>(intent: Option<&T>) -> bool {
     intent.is_none()
-}
-
-pub fn entropy_error() -> CustomerError {
-    CustomerError::Unavailable(
-        "Secure request key is unavailable. Reload the page, then try again.".to_owned(),
-    )
 }
 
 pub fn acknowledge_key() -> Option<String> {
@@ -400,14 +300,6 @@ pub fn org_view_for(
             active_id: list.active_id.clone(),
         },
     }
-}
-
-pub fn org_changed(before: &Option<String>, now: &Option<String>) -> bool {
-    before != now
-}
-
-pub(crate) fn scoped_stamp(port: &Arc<dyn CustomerPort>) -> String {
-    format!("{:p}|{}", Arc::as_ptr(port) as *const (), port.scope_stamp())
 }
 
 fn timeline_stale(
@@ -476,26 +368,6 @@ pub fn ack_view_for(
         AckView::Ready
     } else {
         AckView::Hidden
-    }
-}
-
-pub const SUPPORT_ACTION: &str = "request_support";
-
-pub fn supportable(doc: &Doc) -> bool {
-    !doc.id.is_empty()
-        && doc.binding_version >= 1
-        && ACK_STATES.contains(&doc.state.as_str())
-        && !doc.actions.iter().any(|action| action == SUPPORT_ACTION)
-}
-
-pub fn support_note_error(note: &str) -> Option<String> {
-    let note = note.trim();
-    if note.is_empty() {
-        Some("Write a short note describing the help you need.".to_owned())
-    } else if note.chars().count() > 500 || note.chars().any(char::is_control) {
-        Some("Record a note of at most 500 characters.".to_owned())
-    } else {
-        None
     }
 }
 
@@ -584,18 +456,6 @@ pub fn cancel_view_for(
 
 pub fn cancel_key() -> Option<String> {
     mint_key("cancel")
-}
-
-pub fn support_key() -> Option<String> {
-    mint_key("sup")
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SupportIntent {
-    pub doc: Doc,
-    pub note: String,
-    pub sets: Vec<String>,
-    pub key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -787,35 +647,6 @@ fn head(title: &str, slug: &str) -> Element {
         div { class: "cus-head",
             p { class: "cus-eyebrow", "Customer · {slug}" }
             h1 { class: "cus-title", "{title}" }
-        }
-    }
-}
-
-pub(crate) fn fail_block(error: &CustomerError, retry: Callback<()>) -> Element {
-    if *error == CustomerError::Unauthorized {
-        rsx! {
-            div { class: "cus-signin", role: "alert",
-                p { class: "cus-signin-title", "Sign-in required" }
-                p { class: "cus-muted", "{SIGN_IN_TEXT}" }
-                button {
-                    class: "cus-btn cus-btn-ghost",
-                    onclick: move |_| retry.call(()),
-                    "Try again"
-                }
-            }
-        }
-    } else {
-        rsx! {
-            div { class: "cus-load-error",
-                p { class: "cus-error", role: "alert", "{error_line(error)}" }
-                if retryable(error) {
-                    button {
-                        class: "cus-btn cus-btn-ghost",
-                        onclick: move |_| retry.call(()),
-                        "Try again"
-                    }
-                }
-            }
         }
     }
 }
@@ -1623,15 +1454,6 @@ fn CancellationRequest(port: Arc<dyn CustomerPort>, doc: Doc) -> Element {
                 }
             }
         },
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct DocPort(pub(crate) Arc<dyn CustomerPort>);
-
-impl PartialEq for DocPort {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
     }
 }
 

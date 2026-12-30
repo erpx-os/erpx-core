@@ -1,7 +1,7 @@
 use serde_json::Value;
 
 use crate::port::{CustomerError, Doc};
-use crate::screens::mint_key;
+use crate::intent_keys::mint_key;
 
 pub const MAX_PINS: usize = 6;
 

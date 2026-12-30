@@ -8,7 +8,7 @@ use crate::port::{
     AppsPort, ExecutiveData, ExecutiveDowntimeItem, ExecutiveDowntimeQuery, ExecutiveFilters,
     ExecutiveLibrary, ExecutiveReport, ExecutiveSummary, ExecutiveWidget,
 };
-use crate::screens::{Row, View, fail_block, list_cleared, menu_stamp, showing_line, view};
+use crate::shared::{Row, View, fail_block, list_cleared, menu_stamp, showing_line, view};
 
 const CSS: &str = include_str!("apps.css");
 

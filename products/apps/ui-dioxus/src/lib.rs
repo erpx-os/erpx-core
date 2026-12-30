@@ -8,6 +8,7 @@ pub mod messages;
 pub mod plan;
 pub mod port;
 pub mod screens;
+pub(crate) mod shared;
 pub mod staff;
 
 pub use calendar::{

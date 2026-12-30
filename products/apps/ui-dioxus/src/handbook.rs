@@ -7,7 +7,7 @@ use crate::port::{
     AppsError, AppsPort, HandbookAction, HandbookArticle, HandbookCategory, HandbookDetail,
     HandbookPage,
 };
-use crate::screens::{
+use crate::shared::{
     Row, View, browse_cleared, fail_block, latch_after, list_cleared, menu_stamp, showing_line,
     view,
 };

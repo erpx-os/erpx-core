@@ -7,7 +7,7 @@ use crate::port::{
     AppsError, AppsPort, CalAnnouncementStatus, CalAppointmentDraft, CalAppointmentStatus,
     CalEvent, CalPage, CalPreset, CalQuery, CalResponse, CalScope, CalView,
 };
-use crate::screens::{
+use crate::shared::{
     Row, browse_cleared, fail_block, latch_after, list_cleared, menu_stamp, showing_line,
 };
 

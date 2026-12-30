@@ -3,12 +3,11 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::intent_keys::{entropy_error, mint_key};
 use crate::port::{CustomerError, CustomerPort, Doc, stale_org_error};
-use crate::screens::{
-    ACK_STATES, SUPPORT_ACTION, View, entropy_error, error_line, fail_block, mint_key, retryable,
-    view,
-};
+use crate::support_request::{ACK_STATES, SUPPORT_ACTION};
 use crate::tickets::format_day;
+use crate::view_state::{View, error_line, fail_block, retryable, view};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThreadResponse {

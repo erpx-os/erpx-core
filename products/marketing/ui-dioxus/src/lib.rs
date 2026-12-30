@@ -4,6 +4,7 @@ pub mod feature_engagement;
 pub mod feature_lead_candidates;
 pub(crate) mod port;
 pub(crate) mod screens;
+pub(crate) mod shared;
 
 pub use asset_port::{
     ASSET_JSON_LIMIT, ASSET_KINDS, ASSET_PAGE_LIMIT, AssetAction, AssetReadiness, AssetReceipt,
@@ -14,9 +15,11 @@ pub use asset_port::{
 };
 
 pub use feature_engagement::{
-    EngagementAccess, EngagementEntryState, EngagementJourney, EngagementReportEntry,
-    engagement_entry_state, engagement_entry_visible, engagement_journey_record_enabled,
-    engagement_journey_route, engagement_report_href, engagement_shell_route,
+    CostPort, EngagementAccess, EngagementEntryState, EngagementJourney, EngagementReportEntry,
+    campaign_cost_allowed, engagement_can_record, engagement_cleared, engagement_entry_state,
+    engagement_entry_visible, engagement_journey_record_enabled, engagement_journey_route,
+    engagement_record_allowed, engagement_report_href, engagement_rows, engagement_shell_route,
+    port_scope,
 };
 
 pub use feature_lead_candidates::{
@@ -42,7 +45,5 @@ pub use port::{
     TIMELINE_PAGE_LIMIT,
 };
 pub use screens::{
-    AssetPort, CostPort, MarketingAssetsPanel, asset_create_allowed, asset_decision_allowed,
-    campaign_cost_allowed, engagement_can_record, engagement_cleared, engagement_record_allowed,
-    engagement_rows, port_scope,
+    AssetPort, MarketingAssetsPanel, asset_create_allowed, asset_decision_allowed,
 };

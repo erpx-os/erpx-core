@@ -4,9 +4,11 @@ use dioxus::prelude::*;
 use erpx_client::wire::escape;
 use serde_json::Value;
 
+use crate::href::safe_href;
+use crate::intent_keys::org_changed;
 use crate::port::{CustomerError, CustomerPort, stale_org_error};
-use crate::screens::{error_line, fail_block, org_changed, retryable, safe_href};
 use crate::tickets::format_day;
+use crate::view_state::{error_line, fail_block, retryable};
 
 pub const ACTIVITY_LIMIT: i64 = 30;
 pub const ACTIVITY_MONTH: &str = "month";

@@ -7,7 +7,7 @@ use crate::port::{
     AppsError, AppsPort, FeedActionReceipt, Post, PostComment, PostRevision, Story, StoryAudience,
     StoryTheme,
 };
-use crate::screens::{
+use crate::shared::{
     Row, browse_cleared, bump_shared_revision, fail_block, latch_after, list_cleared, menu_stamp,
 };
 

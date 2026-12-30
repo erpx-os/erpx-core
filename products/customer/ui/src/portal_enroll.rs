@@ -6,8 +6,9 @@ use erpx_client::wire::{escape, valid_command_key};
 use serde_json::Value;
 
 use crate::legal_portal::{enroll_host_of, enroll_origin_of};
+use crate::intent_keys::{entropy_error, mint_key};
 use crate::port::{CustomerError, Fut, command_headers, map_status, scoped_headers};
-use crate::screens::{entropy_error, error_line, mint_key, retryable};
+use crate::view_state::{error_line, retryable};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalSignup {

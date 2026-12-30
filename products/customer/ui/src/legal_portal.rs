@@ -6,8 +6,9 @@ use erpx_client::legal_wire;
 use erpx_client::wire::{escape, valid_command_key};
 use serde_json::Value;
 
+use crate::intent_keys::{entropy_error, mint_key};
 use crate::port::{CustomerError, Fut, command_headers, map_status, stale_org_error};
-use crate::screens::{entropy_error, error_line, mint_key, retryable};
+use crate::view_state::{error_line, retryable};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LegalShare {

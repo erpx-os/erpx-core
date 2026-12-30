@@ -3,11 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::intent_keys::{entropy_error, mint_key, org_changed, scoped_stamp};
 use crate::port::{CustomerError, CustomerPort, stale_org_error};
-use crate::screens::{
-    DocPort, View, entropy_error, error_line, fail_block, mint_key, org_changed, retryable,
-    scoped_stamp, view,
-};
+use crate::view_state::{DocPort, View, error_line, fail_block, retryable, view};
 
 pub const DUP_ACTIONS: [&str; 4] = ["distinct", "duplicate", "merge", "reopen"];
 const DUP_STATUSES: [&str; 4] = ["pending", "distinct", "duplicate", "merged"];

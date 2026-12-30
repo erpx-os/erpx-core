@@ -9,7 +9,7 @@ use crate::port::{
     CustomerError, Doc, Fut, SupportEvidenceLink, SupportEvidenceSet, command_headers, data_of,
     map_status, scoped_headers, stale_org_error,
 };
-use crate::screens::{error_line, retryable};
+use crate::view_state::{error_line, retryable};
 
 pub const UPLOAD_MAX_BYTES: i64 = 10 * 1024 * 1024;
 const MAX_SAFE: i64 = 9_007_199_254_740_991;

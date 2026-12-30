@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use crate::port::{
     CampaignReceipt, CreateCampaign, MarketingCampaignCreatePort, build_create_campaign,
 };
-use crate::screens::CSS;
+use crate::shared::CSS;
 
 #[derive(Clone)]
 struct CreatePort(Arc<dyn MarketingCampaignCreatePort>);

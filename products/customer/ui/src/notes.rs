@@ -3,12 +3,10 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use crate::intent_keys::{entropy_error, mint_key, org_changed, scoped_stamp};
 use crate::port::{CustomerError, CustomerPort, stale_org_error};
-use crate::screens::{
-    View, error_line, fail_block, mint_key, org_changed, refreshable, retryable, scoped_stamp,
-    view,
-};
 use crate::tickets::format_day;
+use crate::view_state::{View, error_line, fail_block, refreshable, retryable, view};
 
 pub const NOTE_CHANNELS: [&str; 4] = ["phone", "email", "meeting", "other"];
 pub const NOTE_ACTIONS: [&str; 2] = ["correct", "archive"];
@@ -1371,7 +1369,7 @@ fn notes_body(
                             }
                             None => {
                                 create_local
-                                    .set(Some(crate::screens::entropy_error()))
+                                    .set(Some(entropy_error()))
                             }
                         }
                     }
@@ -1433,7 +1431,7 @@ fn notes_body(
                             }
                             None => {
                                 change_local
-                                    .set(Some(crate::screens::entropy_error()))
+                                    .set(Some(entropy_error()))
                             }
                         }
                     }
@@ -2150,10 +2148,10 @@ mod tests {
             note_change_view_for(&moved, false, Some(&intent), None),
             stale
         );
-        assert!(!crate::screens::retryable(&CustomerError::Conflict(
+        assert!(!retryable(&CustomerError::Conflict(
             "Refresh the contact note before changing it.".to_owned()
         )));
-        assert!(crate::screens::refreshable(&CustomerError::Conflict(
+        assert!(refreshable(&CustomerError::Conflict(
             "Refresh the contact note before changing it.".to_owned()
         )));
         assert_eq!(
@@ -2214,8 +2212,8 @@ mod tests {
                 "Refresh the Customer 360 record before recording a note.".to_owned()
             )
         );
-        assert!(!crate::screens::retryable(&error));
-        assert!(crate::screens::refreshable(&error));
+        assert!(!retryable(&error));
+        assert!(refreshable(&error));
         let calls = rec.calls();
         assert_eq!(calls.len(), 1);
         let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
@@ -2357,7 +2355,7 @@ mod tests {
             NoteChangeView::Failed(server_conflict.clone())
         );
         assert!(!note_change_retryable(&server_conflict));
-        assert!(crate::screens::refreshable(&server_conflict));
+        assert!(refreshable(&server_conflict));
         assert!(note_change_retryable(&CustomerError::Unavailable(
             "down".to_owned()
         )));

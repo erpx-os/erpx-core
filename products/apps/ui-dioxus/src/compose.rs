@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{AppsError, AppsPort, PostAudience};
-use crate::screens::{browse_cleared, fail_block, latch_after, menu_stamp};
+use crate::shared::{browse_cleared, fail_block, latch_after, menu_stamp};
 
 #[derive(Clone, Copy)]
 pub struct DraftCount(pub Signal<usize>);
@@ -861,7 +861,7 @@ pub fn PostDraftCompose(
 #[cfg(test)]
 mod compose_tests {
     use super::*;
-    use crate::screens::{error_line, latch_after};
+    use crate::shared::{error_line, latch_after};
 
     #[test]
     fn draft_trims_and_rejects_blank_and_overlong() {

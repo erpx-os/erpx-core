@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use crate::port::{
     AppsError, AppsPort, DailyPlanView, PlanItem, PlanSaveItem, PlanVariant, PlanWork,
 };
-use crate::screens::{
+use crate::shared::{
     Row, browse_cleared, fail_block, latch_after, list_cleared, menu_stamp,
 };
 

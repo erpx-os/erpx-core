@@ -7,10 +7,12 @@ use erpx_client::wire::{escape, valid_command_key};
 use erpx_client::{Context, Transport};
 use serde_json::Value;
 
+use crate::intent_keys::{entropy_error, mint_key, scoped_stamp};
 use crate::port::{
     CustomerError, command_headers, data_of, map_status, scoped_headers, stale_org_error,
 };
-use crate::screens::{DocPort, SupportIntent, definitive_rejection, error_line, retryable, scoped_stamp, support_key, support_note_error, supportable};
+use crate::support_request::{SupportIntent, support_key, support_note_error, supportable};
+use crate::view_state::{DocPort, definitive_rejection, error_line, retryable};
 
 const CSS: &str = include_str!("customer.css");
 const SIGN_IN_TEXT: &str =
@@ -674,7 +676,7 @@ fn TicketPortal(
                 ack_local.set(Some(CustomerError::NotFound));
                 return;
             };
-            let Some(key) = crate::screens::mint_key("ack") else {
+            let Some(key) = mint_key("ack") else {
                 ack_local.set(Some(CustomerError::Unavailable(
                     "Secure request key is unavailable. Reload the page, then try again."
                         .to_owned(),
@@ -1032,7 +1034,7 @@ fn TicketCreateForm(customer: DocPort) -> Element {
                 return;
             }
             let Some(key) = support_key() else {
-                local.set(Some(crate::screens::entropy_error()));
+                local.set(Some(entropy_error()));
                 return;
             };
             intent.set(Some(CreateIntent {
