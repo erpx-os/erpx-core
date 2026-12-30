@@ -1429,6 +1429,11 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
         Some(Product::Finance)
     } else if path.is_some_and(|path| {
         raw.as_deref()
+            .is_some_and(|raw| finance_receipt_scoped_entry_path(path, raw, host))
+    }) {
+        Some(Product::Finance)
+    } else if path.is_some_and(|path| {
+        raw.as_deref()
             .is_some_and(|raw| finance_receipt_short_root_entry_path(path, raw, host))
     }) {
         Some(Product::Finance)
@@ -1529,14 +1534,6 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
     if section_from_search(search).as_deref() == Some("operations")
         && !matches!(path, Some("" | "/" | "/product-entry"))
         && !path.is_some_and(admin_manage_erpx_operations_entry_path)
-    {
-        return Selection::Invalid("?product=");
-    }
-    if search_has_product(search)
-        && path.is_some_and(|path| {
-            raw.as_deref()
-                .is_some_and(|raw| finance_receipt_scoped_entry_path(path, raw, host))
-        })
     {
         return Selection::Invalid("?product=");
     }
@@ -4726,15 +4723,24 @@ mod tests {
         ] {
             assert_eq!(
                 selection_from_search_path("", Some(path), host),
-                Selection::None,
+                Selection::Product(Product::Finance),
                 "{path}"
             );
             assert_eq!(
                 selection_from_search_path("?recordSection=overview", Some(path), host),
-                Selection::None,
+                Selection::Product(Product::Finance),
                 "{path}"
             );
-            for search in ["?product=finance", "?product=sales", "?product=bogus"] {
+            assert_eq!(
+                selection_from_search_path("?product=finance", Some(path), host),
+                Selection::Product(Product::Finance),
+                "{path}"
+            );
+            for search in [
+                "?product=sales",
+                "?product=bogus",
+                "?product=finance&product=finance",
+            ] {
                 assert_eq!(
                     selection_from_search_path(search, Some(path), host),
                     Selection::Invalid("?product="),
@@ -4747,9 +4753,30 @@ mod tests {
                 "{path}"
             );
             assert_eq!(
+                selection_from_search_path("", Some(path), Some("northstar.jesadakorn.com")),
+                Selection::None,
+                "{path}"
+            );
+            assert_eq!(
                 selection_from_search_path("", Some(path), None),
                 Selection::None,
                 "{path}"
+            );
+        }
+        let scoped_detail =
+            "/dom/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1";
+        assert_eq!(
+            selection_from_search_path("?recordSection=overview", Some(scoped_detail), host),
+            Selection::Product(Product::Finance)
+        );
+        for search in [
+            "?recordSection=bogus",
+            "?recordSection=overview&recordSection=overview",
+        ] {
+            assert_eq!(
+                selection_from_search_path(search, Some(scoped_detail), host),
+                Selection::None,
+                "{search}"
             );
         }
         let detail = "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1";
@@ -4775,6 +4802,9 @@ mod tests {
             "/dom/holdings/acme/finance/documents/sales/orders",
             "/dom/holdings/acme/foo/finance/documents/sales/receipts",
             "/dom/holdings/acme/branches/finance/documents/sales/receipts",
+            "/dom/holdings/acme/branches/bangkok/@record/finance/documents/sales/receipts",
+            "/dom/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1/extra",
+            "/dom/holdings/acme/branches/bangkok/finance/documents/sales/orders",
         ] {
             assert_eq!(
                 selection_from_search_path("", Some(path), host),

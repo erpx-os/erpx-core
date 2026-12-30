@@ -2126,6 +2126,19 @@ pub(crate) fn is_sales_receipt_entry(path: &str, holding: &str) -> bool {
     }
 }
 
+fn holdings_prefix(current: &str, slug: &str) -> Option<String> {
+    if !seg_ok(slug) {
+        return None;
+    }
+    let path = current.split(['?', '#']).next().unwrap_or_default();
+    let parts: Vec<&str> = presented_path(path).split('/').collect();
+    let finance_at = holdings_finance_at(&parts, false)?;
+    if parts.get(2) != Some(&slug) {
+        return None;
+    }
+    Some(parts[..=finance_at].join("/"))
+}
+
 fn sales_receipt_route(current: &str, slug: &str, id: &str) -> Option<String> {
     if !seg_ok(slug) {
         return None;
@@ -2152,9 +2165,11 @@ fn sales_receipt_route(current: &str, slug: &str, id: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!(
-        "{base}/holdings/{slug}/finance/documents/sales/receipts/{id}"
-    ))
+    let tail = match holdings_prefix(current, slug) {
+        Some(prefix) => format!("{prefix}/documents/sales/receipts/{id}"),
+        None => format!("/holdings/{slug}/finance/documents/sales/receipts/{id}"),
+    };
+    Some(format!("{base}{tail}"))
 }
 
 fn route_prefix(current: &str) -> Option<&'static str> {
@@ -2186,9 +2201,11 @@ fn sales_receipts_route(current: &str, slug: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!(
-        "{base}/holdings/{slug}/finance/documents/sales/receipts"
-    ))
+    let tail = match holdings_prefix(current, slug) {
+        Some(prefix) => format!("{prefix}/documents/sales/receipts"),
+        None => format!("/holdings/{slug}/finance/documents/sales/receipts"),
+    };
+    Some(format!("{base}{tail}"))
 }
 
 fn statement_package_route(current: &str, slug: &str, id: &str, section: &str) -> Option<String> {
@@ -2226,7 +2243,11 @@ fn reports_route(current: &str, slug: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!("{base}/holdings/{slug}/finance/reports"))
+    let tail = match holdings_prefix(current, slug) {
+        Some(prefix) => format!("{prefix}/reports"),
+        None => format!("/holdings/{slug}/finance/reports"),
+    };
+    Some(format!("{base}{tail}"))
 }
 
 fn sync_sales_tab_route(current: &str, slug: &str, tab: &str) {
@@ -10829,7 +10850,7 @@ mod screen_tests {
             ),
             (
                 "/blitz/holdings/acme/branches/bangkok/finance/documents/sales/receipts?access_token=synthetic",
-                "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+                "/blitz/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1",
             ),
             (
                 "/dom/holdings/acme/finance/sales/receipts",
@@ -10845,7 +10866,7 @@ mod screen_tests {
             ),
             (
                 "/holdings/acme/branches/bangkok/finance/sales/receipts/rcpt-9",
-                "/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+                "/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1",
             ),
             (
                 "/finance/acme/sales/receipts?tab=receipts",
@@ -10853,7 +10874,7 @@ mod screen_tests {
             ),
             (
                 "/dom/holdings/acme/departments/ops/finance/sales/receipts/rcpt-9?access_token=synthetic",
-                "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+                "/dom/holdings/acme/departments/ops/finance/documents/sales/receipts/rcpt-1",
             ),
         ] {
             let route = super::sales_receipt_route(current, "acme", "rcpt-1");
@@ -11027,6 +11048,21 @@ mod screen_tests {
             super::sales_receipts_route("", "acme"),
             Some("/holdings/acme/finance/documents/sales/receipts".to_owned())
         );
+        assert_eq!(
+            super::sales_receipts_route(
+                "/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts/rcpt-1",
+                "acme"
+            ),
+            Some("/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts".to_owned())
+        );
+        assert_eq!(
+            super::sales_receipt_route(
+                "/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts/rcpt-1",
+                "acme",
+                "rcpt-2"
+            ),
+            Some("/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts/rcpt-2".to_owned())
+        );
         for current in [
             "/holdings/other/finance/documents/sales/receipts/rcpt-1",
             "/holdings/acme/finance/sales/settings",
@@ -11086,6 +11122,27 @@ mod screen_tests {
         assert_eq!(
             super::reports_route("/dom/holdings/acme/finance/reports?access_token=synthetic", "acme"),
             Some("/dom/holdings/acme/finance/reports".to_owned())
+        );
+        assert_eq!(
+            super::reports_route(
+                "/holdings/acme/branches/bangkok/finance/reports/company",
+                "acme"
+            ),
+            Some("/holdings/acme/branches/bangkok/finance/reports".to_owned())
+        );
+        assert_eq!(
+            super::reports_route(
+                "/blitz/holdings/acme/departments/sales/finance/reports/statement-packages/pkg-1/overview",
+                "acme"
+            ),
+            Some("/blitz/holdings/acme/departments/sales/finance/reports".to_owned())
+        );
+        assert_eq!(
+            super::reports_route(
+                "/holdings/acme/branches/bangkok/departments/sales/finance/reports/company",
+                "acme"
+            ),
+            Some("/holdings/acme/branches/bangkok/departments/sales/finance/reports".to_owned())
         );
         for current in [
             "/holdings/other/finance/reports/statement-packages/pkg-1/overview",
@@ -13592,6 +13649,10 @@ mod screen_tests {
             "/holdings/acme/branches/bangkok/@record/finance/reports",
             "/holdings/acme/departments/sales/@record/finance/reports",
             "/holdings/acme/branches/bangkok/departments/sales/@record/finance/reports",
+            "/holdings/acme/branches/bangkok/finance/reports/company",
+            "/holdings/acme/departments/sales/finance/reports/company",
+            "/holdings/acme/branches/bangkok/departments/sales/finance/reports/company",
+            "/holdings/acme/branches/bangkok/departments/sales/@record/finance/reports/company",
             "/finance/acme/reports",
         ] {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), reports, "{raw}");
@@ -13633,6 +13694,8 @@ mod screen_tests {
             "/holdings/acme/branches/bangkok.v2/finance/reports",
             "/holdings/acme/departments/Sales/finance/reports",
             "/holdings/acme/branches/bangkok/departments/sales.v2/finance/reports",
+            "/holdings/acme/branches//finance/reports/company",
+            "/holdings/other/branches/bangkok/finance/reports/company",
             "/holdings/acme/finance/reports?recordSection=history",
             "/holdings/acme/finance/reports?RECORDSECTION=overview",
             "/holdings/acme/finance/reports?recordSection%20=overview",
