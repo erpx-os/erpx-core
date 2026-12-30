@@ -24,6 +24,10 @@ use erpx_apps_product_ui::{
     StoryCompose, StoryList, TeamCompose, TeamScreen, TopicFollowForm,
 };
 
+pub(crate) fn chooser_entry(path: &str) -> bool {
+    matches!(path, "/applications" | "/dom/applications" | "/blitz/applications")
+}
+
 #[derive(Clone)]
 struct Port(Arc<dyn AppsPort>);
 

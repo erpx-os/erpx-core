@@ -157,16 +157,6 @@ fn scrub_link() -> bool {
     true
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
-fn canonical_account_url(path: &str, host: Option<&str>) -> bool {
-    host.is_some_and(select::account_host)
-        && (select::account_entry_path(path) || shared_entry(path))
-}
-
-#[cfg(not(any(target_arch = "wasm32", test)))]
-fn canonical_account_url(_path: &str, _host: Option<&str>) -> bool {
-    false
-}
 
 #[allow(dead_code)]
 #[component]
@@ -505,12 +495,8 @@ enum Entry {
     Denied,
 }
 
-fn shared_entry(path: &str) -> bool {
+pub(crate) fn shared_entry(path: &str) -> bool {
     matches!(path, "/" | "/product-entry")
-}
-
-fn chooser_entry(path: &str) -> bool {
-    matches!(path, "/applications" | "/dom/applications" | "/blitz/applications")
 }
 
 fn authorized_host(host: &str) -> bool {
@@ -549,7 +535,7 @@ fn entry(path: &str, host: Option<&str>, selection: select::Selection) -> Entry 
     if holding_denied(path, host) {
         return Entry::Denied;
     }
-    if chooser_entry(path)
+    if apps::chooser_entry(path)
         && matches!(
             selection,
             select::Selection::Product(select::Product::Apps)
@@ -562,7 +548,7 @@ fn entry(path: &str, host: Option<&str>, selection: select::Selection) -> Entry 
         select::Selection::Invalid(source) => Entry::Invalid(source),
         select::Selection::Product(product) => Entry::Standalone(product),
         select::Selection::Saved(product) => {
-            if product == select::Product::Booking || !shared_entry(path) {
+            if booking::saved_always_standalone(product) || !shared_entry(path) {
                 Entry::Standalone(product)
             } else {
                 Entry::Workspace
@@ -645,17 +631,6 @@ fn entry_path_host() -> (String, Option<String>) {
     (String::new(), None)
 }
 
-fn foreign_pos_front(path: &str, host: Option<&str>) -> bool {
-    let Some(slug) = host.and_then(erpx_client::slug_for_host) else {
-        return false;
-    };
-    let mut parts = path.split('/');
-    matches!(
-        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some(""), Some("front"), Some(holding), Some(_), Some("pos")) if holding != slug
-    )
-}
-
 #[component]
 fn PosSignInRoot() -> Element {
     let Some(port) = erpx_ui::live_front_access(select::ACCOUNT_ORIGIN) else {
@@ -676,9 +651,9 @@ fn PosSignInRoot() -> Element {
 #[test]
 fn pos_front_rejects_a_foreign_holding_before_workspace_bootstrap() {
     let path = "/front/acme/co-acme/pos/branches/main/departments/ops/front-desk";
-    assert!(foreign_pos_front(path, Some("northstar.jesadakorn.com")));
-    assert!(!foreign_pos_front(path, Some("acme.jesadakorn.com")));
-    assert!(!foreign_pos_front("/front/acme/co-acme/pms/holding", Some("localhost")));
+    assert!(crate::pos::foreign_front(path, Some("northstar.jesadakorn.com")));
+    assert!(!crate::pos::foreign_front(path, Some("acme.jesadakorn.com")));
+    assert!(!crate::pos::foreign_front("/front/acme/co-acme/pms/holding", Some("localhost")));
 }
 
 fn start() -> Option<fn() -> dioxus::prelude::Element> {
@@ -694,7 +669,7 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
         return Some(RecoveryRoot);
     }
     let (path, host) = entry_path_host();
-    if foreign_pos_front(&path, host.as_deref()) {
+    if pos::foreign_front(&path, host.as_deref()) {
         return Some(PosSignInRoot);
     }
     let selection = select::selection();
@@ -723,7 +698,7 @@ fn start() -> Option<fn() -> dioxus::prelude::Element> {
                 match catalog::open(Some(product)) {
                     Ok(Some(product)) => {
                         let app = if product == select::Product::Account
-                            && canonical_account_url(&path, host.as_deref())
+                            && account::canonical_url(&path, host.as_deref())
                         {
                             AccountScrubRoot
                         } else {
@@ -1249,7 +1224,7 @@ mod tests {
             ),
         ];
         for path in ["/applications", "/dom/applications", "/blitz/applications"] {
-            assert!(super::chooser_entry(path), "{path}");
+            assert!(crate::apps::chooser_entry(path), "{path}");
             for selection in workspace {
                 assert_eq!(
                     super::entry(path, authorized, selection),
@@ -1297,7 +1272,7 @@ mod tests {
             "/dom/Applications",
             "/x/applications",
         ] {
-            assert!(!super::chooser_entry(path), "{path}");
+            assert!(!crate::apps::chooser_entry(path), "{path}");
             assert_eq!(
                 super::entry(
                     path,
@@ -2127,13 +2102,13 @@ mod tests {
             "/",
             "/product-entry",
         ] {
-            assert!(super::canonical_account_url(path, account), "{path}");
+            assert!(crate::account::canonical_url(path, account), "{path}");
         }
-        assert!(super::canonical_account_url(
+        assert!(crate::account::canonical_url(
             "/verify-email",
             Some("ACCOUNT-DEV-ERPX.JESADAKORN.COM:443")
         ));
-        assert!(super::canonical_account_url(
+        assert!(crate::account::canonical_url(
             "/activate",
             Some("account.erpxbrowser.test:3102")
         ));
@@ -2145,7 +2120,7 @@ mod tests {
             ("/product-entry/", account),
             ("/legal-portal/continue", account),
         ] {
-            assert!(!super::canonical_account_url(path, host), "{path} on {host:?}");
+            assert!(!crate::account::canonical_url(path, host), "{path} on {host:?}");
         }
     }
 
@@ -2162,7 +2137,7 @@ mod tests {
             .find("catalog::open(Some(product))")
             .expect("catalog verify");
         let gated = start
-            .find("canonical_account_url(&path, host.as_deref())")
+            .find("account::canonical_url(&path, host.as_deref())")
             .expect("canonical account gate");
         let wrapped = start.find("AccountScrubRoot").expect("scrub wrapper");
         let registered = start.find("PRODUCT_APP.set(app)").expect("app registration");

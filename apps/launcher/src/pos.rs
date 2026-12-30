@@ -32,6 +32,17 @@ struct Scope {
     context: erpx_client::Context,
 }
 
+pub(crate) fn foreign_front(path: &str, host: Option<&str>) -> bool {
+    let Some(slug) = host.and_then(erpx_client::slug_for_host) else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(""), Some("front"), Some(holding), Some(_), Some("pos")) if holding != slug
+    )
+}
+
 fn port_scope(
     base: &str,
     slug: &str,

@@ -6,6 +6,10 @@ use erpx_booking_product_ui::{
     SearchInput, hash_clears_token, hash_token, valid_link,
 };
 
+pub(crate) fn saved_always_standalone(product: crate::select::Product) -> bool {
+    product == crate::select::Product::Booking
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Route {
     Entry,

@@ -5,6 +5,17 @@ use erpx_account_product_ui::{
     AccountApp, AccountPort, AccountRoute, HttpAccountPort, parse_account_route,
 };
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn canonical_url(path: &str, host: Option<&str>) -> bool {
+    host.is_some_and(crate::select::account_host)
+        && (crate::select::account_entry_path(path) || crate::shared_entry(path))
+}
+
+#[cfg(not(any(target_arch = "wasm32", test)))]
+pub(crate) fn canonical_url(_path: &str, _host: Option<&str>) -> bool {
+    false
+}
+
 fn strip_base(raw: &str) -> &str {
     for base in ["/dom", "/blitz"] {
         if let Some(rest) = raw.strip_prefix(base) {
