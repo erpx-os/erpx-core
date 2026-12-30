@@ -557,6 +557,9 @@ fn role_entry_for(slug: &str, query: Option<&str>) -> Entry {
     let Some(query) = query else {
         return Entry::Unavailable;
     };
+    if !chooser_query_ok(query) {
+        return Entry::Unavailable;
+    }
     let Some(role) = role_query(&format!("?{query}")) else {
         return Entry::Unavailable;
     };
@@ -570,6 +573,9 @@ fn launch_entry_for(slug: &str, query: Option<&str>) -> Entry {
     let Some(query) = query else {
         return Entry::Unavailable;
     };
+    if !chooser_query_ok(query) {
+        return Entry::Unavailable;
+    }
     let Some(role) = role_query(&format!("?{query}")) else {
         return Entry::Unavailable;
     };
@@ -618,15 +624,17 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if path.starts_with("/launch/") {
         return Entry::Unavailable;
     }
-    if path.starts_with("/holdings/") {
-        let parts: Vec<&str> = path.split('/').collect();
+    let stripped = strip_launcher_base(&raw);
+    let stripped_path = stripped.split(['?', '#']).next().unwrap_or_default();
+    if stripped_path.starts_with("/holdings/") {
+        let parts: Vec<&str> = stripped_path.split('/').collect();
         if parts.len() >= 4 && parts[3] == "choose-work-role" {
             if parts.get(2) != Some(&slug) || parts.len() != 4 {
                 return Entry::Unavailable;
             }
             return role_entry_for(slug, query);
         }
-        return case_entry(path, slug, &raw);
+        return case_entry(stripped_path, slug, stripped);
     }
     if !path.starts_with("/support/") {
         return Entry::Nav;
@@ -950,7 +958,18 @@ pub(crate) fn entry_path(path: &str) -> bool {
     if let ["", "customer-portal", slug, "tickets"] = portal_parts.as_slice() {
         return valid_slug(slug) && customer_portal_query_ok(path);
     }
-    let bare_parts: Vec<&str> = path
+    let stripped = strip_launcher_base(path);
+    let effective = if stripped
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .starts_with("/holdings/")
+    {
+        stripped
+    } else {
+        path
+    };
+    let bare_parts: Vec<&str> = effective
         .split(['?', '#'])
         .next()
         .unwrap_or_default()
@@ -1027,11 +1046,28 @@ pub(crate) fn entry_path(path: &str) -> bool {
         return valid_slug(slug) && portal_query_ok(path);
     }
     if bare_parts.as_slice() == ["", "launch"] {
-        return role_query(path).is_some();
+        return path
+            .split_once('?')
+            .is_some_and(|(_, query)| chooser_query_ok(query))
+            && role_query(path).is_some();
+    }
+    if bare_parts.as_slice() == ["", "choose-work-role"] {
+        return path
+            .split_once('?')
+            .is_some_and(|(_, query)| chooser_query_ok(query))
+            && role_query(path).is_some();
     }
     match bare_parts.as_slice() {
         ["", "support", slug] => valid_slug(slug),
         ["", "holdings", slug, "support"] => valid_slug(slug),
+        ["", "holdings", slug, "choose-work-role"] => {
+            valid_slug(slug)
+                && path
+                    .split_once('?')
+                    .is_some_and(|(_, query)| chooser_query_ok(query))
+                && role_query(path)
+                    .is_some_and(|role| role.next.split('/').nth(2) == Some(*slug))
+        }
         ["", "support", slug, "desk-new"] => valid_slug(slug) && desk_new_link(path).is_some(),
         ["", "support", slug, "case", id, section] => {
             valid_slug(slug)
@@ -1620,6 +1656,52 @@ fn pct_decode(value: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn strict_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex_value(*bytes.get(index + 1)?)?;
+            let low = hex_value(*bytes.get(index + 2)?)?;
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn chooser_query_ok(query: &str) -> bool {
+    let mut company = false;
+    let mut next = false;
+    let mut notice = false;
+    for pair in query.split('#').next().unwrap_or_default().split('&') {
+        if pair.is_empty() {
+            return false;
+        }
+        let Some((key, value)) = pair.split_once('=') else {
+            return false;
+        };
+        let Some(key) = strict_decode(key) else {
+            return false;
+        };
+        let seen = match key.as_str() {
+            "companyId" => &mut company,
+            "next" => &mut next,
+            "notice" => &mut notice,
+            _ => continue,
+        };
+        if *seen || strict_decode(value).is_none() {
+            return false;
+        }
+        *seen = true;
+    }
+    company && next
 }
 
 fn decode_key(value: &str) -> String {
@@ -4569,6 +4651,73 @@ mod tests {
     }
 
     #[test]
+    fn holdings_desk_accepts_single_bundle_prefix_only() {
+        let linked = Entry::Link(Link::Desk("req-1".to_owned(), None));
+        let sectioned = Entry::Link(Link::Desk(
+            "req-1".to_owned(),
+            Some("overview".to_owned()),
+        ));
+        for raw in [
+            "/blitz/holdings/acme/services/desk/req-1",
+            "/dom/holdings/acme/services/desk/req-1",
+            "/blitz/holdings/acme/@record/services/desk/req-1",
+            "/dom/holdings/acme/branches/main/services/desk/req-1",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), linked, "{raw}");
+            assert!(entry_path(raw), "{raw}");
+        }
+        for raw in [
+            "/blitz/holdings/acme/services/desk/req-1/overview",
+            "/dom/holdings/acme/services/desk/req-1/overview?recordSection=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), sectioned, "{raw}");
+            assert!(entry_path(raw), "{raw}");
+        }
+        assert!(entry_path("/blitz/holdings/acme/services/desk"));
+        assert_eq!(
+            entry_for("acme", Some("/blitz/holdings/acme/services/desk".to_owned())),
+            Entry::Link(Link::DeskList)
+        );
+        let foreign = entry_for(
+            "acme",
+            Some("/blitz/holdings/other/services/desk/req-1".to_owned()),
+        );
+        assert_eq!(foreign, Entry::Unavailable);
+        assert!(entry_path("/blitz/holdings/other/services/desk/req-1"));
+        assert_eq!(
+            route_action(
+                Screen::DeskRecord,
+                Some(&Link::Desk("req-1".to_owned(), None)),
+                false,
+                &linked,
+                &foreign
+            ),
+            RouteAction::Stay
+        );
+        for raw in [
+            "/blitz/holdings/acme/services/desk/req-1/history",
+            "/blitz/holdings/acme/services/desk/req-1?recordSection=history",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+            assert!(!entry_path(raw), "{raw}");
+        }
+        for raw in [
+            "/blitz/holdings/acme/services/desk/new",
+            "/blitz/blitz/holdings/acme/services/desk/req-1",
+            "/dom/blitz/holdings/acme/services/desk/req-1",
+            "/blitz/support/acme/desk/req-1",
+            "/dom/support/acme/desk/req-1",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+            assert!(!entry_path(raw), "{raw}");
+        }
+    }
+
+    #[test]
     fn service_children_open_scoped_lists_not_home() {
         let root = entry_for("acme", Some("/support/acme".to_owned()));
         for (child, link, screen) in [
@@ -5979,6 +6128,42 @@ mod tests {
                 changed: false,
             }))
         );
+        assert!(entry_path(&format!(
+            "/holdings/acme/choose-work-role?companyId=co-acme&next={next}"
+        )));
+        assert!(entry_path(&format!(
+            "/holdings/acme/choose-work-role?companyId=co-acme&next={next}&notice=access-changed&extra=1#frag"
+        )));
+        for raw in [
+            "/holdings/acme/choose-work-role".to_owned(),
+            format!("/holdings/acme/choose-work-role?companyId=co-acme&companyId=co-other&next={next}"),
+            format!("/holdings/acme/choose-work-role?companyId=co-acme&next={next}&next={next}"),
+            format!("/holdings/acme/choose-work-role?companyId=co-acme&next={next}&notice=a&notice=b"),
+            format!("/holdings/acme/choose-work-role?companyId=co-acme&next=%zz"),
+            "/holdings/other/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
+                .to_owned(),
+            "/holdings/acme/choose-work-role?companyId=co-acme&next=%2Fholdings%2Fother%2Fhome"
+                .to_owned(),
+        ] {
+            assert!(!entry_path(&raw), "{raw}");
+        }
+        assert!(entry_path(&format!(
+            "/choose-work-role?companyId=co-acme&next={next}"
+        )));
+        assert!(entry_path(&format!(
+            "/choose-work-role?companyId=co-acme&next={next}&notice=access-changed&extra=1#frag"
+        )));
+        for raw in [
+            "/choose-work-role".to_owned(),
+            format!("/choose-work-role?companyId=co-acme&companyId=co-other&next={next}"),
+            format!("/choose-work-role?companyId=co-acme&next={next}&next={next}"),
+            format!("/choose-work-role?companyId=co-acme&next={next}&notice=a&notice=b"),
+            format!("/choose-work-role?companyId=co-acme&next=%zz"),
+            format!("/choose-work-role?companyId=co-acme&next={next}&&notice=access-changed"),
+        ] {
+            assert!(!entry_path(&raw), "{raw}");
+            assert_eq!(entry_for("acme", Some(raw.clone())), Entry::Unavailable, "{raw}");
+        }
         for raw in [
             "/choose-work-role".to_owned(),
             "/choose-work-role?companyId=co-acme".to_owned(),
@@ -6163,6 +6348,16 @@ mod tests {
         assert!(entry_path(
             "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
         ));
+        for raw in [
+            "/launch?companyId=co-acme&companyId=co-other&next=%2Fholdings%2Facme%2Fhome",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome&next=%2Fholdings%2Facme%2Fhome",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome&notice=a&notice=b",
+            "/launch?companyId=co-acme&next=%zz",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome&&notice=access-changed",
+        ] {
+            assert!(!entry_path(raw), "{raw}");
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Unavailable, "{raw}");
+        }
         assert_eq!(launch_entry_for("acme", None), Entry::Unavailable);
         let source = include_str!("support.rs");
         let tests_at = source.find("#[cfg(test)]").expect("tests");
