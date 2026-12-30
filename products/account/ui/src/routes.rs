@@ -7,7 +7,7 @@ use crate::port::{
     work_from_ok,
 };
 use crate::screens::{
-    AccountShell, ActivateRecord, AssignmentDetailRecord, ChangePasswordRecord,
+    AccessReviewsRecord, AccountShell, ActivateRecord, AssignmentDetailRecord, ChangePasswordRecord,
     CurrentSessionRecord, ForgotPasswordRecord, InvitationListRecord,
     JoinRecord, LaunchRecord, LegalContinueRecord, LegalEnrollRecord, MyAccess, NotFoundRecord,
     OnboardingRecord, ProfileImageRecord, ProfileRecord, QuickAccessShelf, ResetPasswordRecord,
@@ -55,6 +55,7 @@ pub enum AccountRoute {
     Onboarding,
     MyProfile,
     MyAccessList,
+    AccessReviews,
     AssignmentDetail {
         id: String,
     },
@@ -146,7 +147,7 @@ fn revision_of(pairs: &[(String, String)]) -> Option<i64> {
     (0..=9_007_199_254_740_991).contains(&parsed).then_some(parsed)
 }
 
-const SELF_PATHS: [&str; 3] = ["/my-access", "/security", "/my-profile"];
+const SELF_PATHS: [&str; 4] = ["/my-access", "/access-reviews", "/security", "/my-profile"];
 const CREDENTIAL_KEYS: [&str; 5] = ["code", "state", "token", "session_token", "_rsc"];
 
 fn is_credential(key: &str) -> bool {
@@ -495,6 +496,7 @@ pub fn parse_account_route(path: &str, raw_query: &str) -> AccountRoute {
         "/onboarding" => AccountRoute::Onboarding,
         "/my-profile" => AccountRoute::MyProfile,
         "/my-access" => AccountRoute::MyAccessList,
+        "/access-reviews" => AccountRoute::AccessReviews,
         "/my-access/assignment" => AccountRoute::AssignmentDetail {
             id: one("id").unwrap_or_default(),
         },
@@ -741,6 +743,12 @@ pub fn AccountApp(
                 {MyAccess(port.clone(), false)}
                 {InvitationListRecord(port.clone())}
                 {QuickAccessShelf(port.clone(), QuickArea::MyAccess, None, false, false)}
+            }
+        },
+        AccountRoute::AccessReviews => rsx! {
+            div {
+                {AccountShell(ShellCurrent::Access, locale.to_owned(), apps_href.clone())}
+                {AccessReviewsRecord(port.clone())}
             }
         },
         AccountRoute::AssignmentDetail { id } => AssignmentDetailRecord(port, id),
@@ -1261,6 +1269,14 @@ mod tests {
     #[test]
     fn parser_maps_routes_and_rejects_bad_legal_continue() {
         assert_eq!(parse_account_route("/", ""), AccountRoute::Home);
+        assert_eq!(
+            parse_account_route("/access-reviews", ""),
+            AccountRoute::AccessReviews
+        );
+        assert_eq!(
+            parse_account_route("/access-reviews/", ""),
+            AccountRoute::NotFound
+        );
         assert_eq!(
             parse_account_route("/activate", "token=abc"),
             AccountRoute::Activate {

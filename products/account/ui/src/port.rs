@@ -260,6 +260,73 @@ pub struct Assignment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessReviewCampaign {
+    pub id: String,
+    pub name: String,
+    pub due_at: i64,
+    pub status: String,
+    pub version: i64,
+    pub created_by: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessReviewItem {
+    pub id: String,
+    pub campaign_id: String,
+    pub user_id: String,
+    pub user_name: Option<String>,
+    pub role: String,
+    pub scope_kind: String,
+    pub scope_node_id: Option<String>,
+    pub source: String,
+    pub valid_until: i64,
+    pub decision: String,
+    pub decision_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessReviews {
+    pub campaigns: Vec<AccessReviewCampaign>,
+    pub items: Vec<AccessReviewItem>,
+    pub current_user_id: String,
+    pub person_user_ids: Vec<String>,
+    pub evaluated_at: i64,
+    pub scope_kind: String,
+    pub can_review: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessReviewStartInput {
+    pub name: String,
+    pub due_at: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessReviewDecisionInput {
+    pub item_id: String,
+    pub expected_campaign_version: i64,
+    pub decision: String,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessReviewCancelInput {
+    pub campaign_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessReviewReceipt {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitcherUser {
     pub id: String,
     pub name: String,
@@ -1052,6 +1119,51 @@ pub trait AccountPort: Send + Sync {
         Box::pin(async move {
             Err(AccountError::Unavailable(
                 "Account activation invitations read is unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn list_access_reviews<'a>(&'a self) -> Fut<'a, AccessReviews> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Access reviews are unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn start_access_review<'a>(
+        &'a self,
+        _input: &'a AccessReviewStartInput,
+    ) -> Fut<'a, AccessReviewReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Access reviews are unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn decide_access_review_item<'a>(
+        &'a self,
+        _input: &'a AccessReviewDecisionInput,
+    ) -> Fut<'a, AccessReviewReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Access reviews are unavailable in this port.".to_owned(),
+            ))
+        })
+    }
+
+    fn cancel_access_review<'a>(
+        &'a self,
+        _input: &'a AccessReviewCancelInput,
+    ) -> Fut<'a, AccessReviewReceipt> {
+        let _ = self;
+        Box::pin(async move {
+            Err(AccountError::Unavailable(
+                "Access reviews are unavailable in this port.".to_owned(),
             ))
         })
     }
@@ -2017,6 +2129,118 @@ impl<T: Transport> HttpAccountPort<T> {
         })
     }
 
+    fn fetch_access_reviews(&self) -> Result<AccessReviews, AccountError> {
+        let slug = self.holding_slug()?;
+        let suffix = format!("/api/v1/holdings/{}/iam/overview", escape(&slug));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        access_reviews_of(&data).ok_or_else(|| {
+            AccountError::Unavailable("malformed access reviews in Account response".into())
+        })
+    }
+
+    fn fetch_start_access_review(
+        &self,
+        input: &AccessReviewStartInput,
+    ) -> Result<AccessReviewReceipt, AccountError> {
+        checked_access_review_start(input)?;
+        let slug = self.holding_slug()?;
+        let suffix = format!("/api/v1/holdings/{}/iam/access-reviews", escape(&slug));
+        let body = serde_json::json!({
+            "name": input.name,
+            "dueAt": input.due_at,
+            "reason": input.reason,
+        });
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post(&suffix, &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        if !exact_keys(&data, &["id", "status", "version", "itemCount"])
+            || data.get("status") != Some(&Value::String("open".to_owned()))
+            || count_of(&data, "version") != Some(1)
+            || count_of(&data, "itemCount").is_none_or(|count| count == 0)
+        {
+            return Err(AccountError::Unavailable(
+                "malformed access review result in Account response".into(),
+            ));
+        }
+        let id = text_of(&data, "id").filter(|value| valid_assignment_id(value)).ok_or_else(|| {
+            AccountError::Unavailable("malformed access review result in Account response".into())
+        })?;
+        Ok(AccessReviewReceipt { id })
+    }
+
+    fn fetch_decide_access_review_item(
+        &self,
+        input: &AccessReviewDecisionInput,
+    ) -> Result<AccessReviewReceipt, AccountError> {
+        checked_access_review_decision(input)?;
+        let slug = self.holding_slug()?;
+        let suffix = format!(
+            "/api/v1/holdings/{}/iam/access-review-items/{}/decide",
+            escape(&slug),
+            escape(&input.item_id)
+        );
+        let body = serde_json::json!({
+            "expectedCampaignVersion": input.expected_campaign_version,
+            "decision": input.decision,
+            "reason": input.reason,
+        });
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post(&suffix, &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        if !exact_keys(
+            &data,
+            &["id", "campaignId", "decision", "campaignStatus", "campaignVersion"],
+        ) || text_of(&data, "id").as_deref() != Some(input.item_id.as_str())
+            || text_of(&data, "campaignId").is_none_or(|value| !valid_assignment_id(&value))
+            || text_of(&data, "decision").as_deref() != Some(input.decision.as_str())
+            || !matches!(
+                text_of(&data, "campaignStatus").as_deref(),
+                Some("open" | "completed")
+            )
+            || count_of(&data, "campaignVersion") != Some(input.expected_campaign_version + 1)
+        {
+            return Err(AccountError::Unavailable(
+                "malformed access review result in Account response".into(),
+            ));
+        }
+        Ok(AccessReviewReceipt {
+            id: input.item_id.clone(),
+        })
+    }
+
+    fn fetch_cancel_access_review(
+        &self,
+        input: &AccessReviewCancelInput,
+    ) -> Result<AccessReviewReceipt, AccountError> {
+        checked_access_review_cancel(input)?;
+        let slug = self.holding_slug()?;
+        let suffix = format!(
+            "/api/v1/holdings/{}/iam/access-reviews/{}/cancel",
+            escape(&slug),
+            escape(&input.campaign_id)
+        );
+        let body = serde_json::json!({
+            "expectedVersion": input.expected_version,
+            "reason": input.reason,
+        });
+        let extra = vec![("idempotency-key".to_owned(), input.key.clone())];
+        let reply = self.post(&suffix, &extra, &body.to_string())?;
+        let data = data_of(&reply.body)?;
+        if !exact_keys(&data, &["id", "status", "version"])
+            || text_of(&data, "id").as_deref() != Some(input.campaign_id.as_str())
+            || data.get("status") != Some(&Value::String("cancelled".to_owned()))
+            || count_of(&data, "version") != Some(input.expected_version + 1)
+        {
+            return Err(AccountError::Unavailable(
+                "malformed access review result in Account response".into(),
+            ));
+        }
+        Ok(AccessReviewReceipt {
+            id: input.campaign_id.clone(),
+        })
+    }
+
     fn fetch_assignment(&self, id: &str) -> Result<Option<Assignment>, AccountError> {
         if !valid_assignment_id(id) {
             return Err(AccountError::Invalid("Select a current assignment.".into()));
@@ -2827,6 +3051,212 @@ fn checked_company_revoke(input: &CompanyRevokeInput) -> Result<(), AccountError
         return Err(AccountError::Invalid("Select a current employee account.".into()));
     }
     checked_key(&input.key)
+}
+
+fn checked_review_reason(reason: &str) -> Result<(), AccountError> {
+    let trimmed = trim_reason(reason);
+    let count = trimmed.encode_utf16().count();
+    if !(3..=1000).contains(&count) || trimmed.chars().any(char::is_control) {
+        return Err(AccountError::Invalid(
+            "Give a reason of at least 3 characters.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn checked_access_review_start(input: &AccessReviewStartInput) -> Result<(), AccountError> {
+    let name = trim_reason(&input.name);
+    let count = name.encode_utf16().count();
+    if !(3..=120).contains(&count)
+        || name.chars().any(char::is_control)
+        || !(1..=9_007_199_254_740_991).contains(&input.due_at)
+    {
+        return Err(AccountError::Invalid(
+            "Review the campaign name and due date.".into(),
+        ));
+    }
+    checked_review_reason(&input.reason)?;
+    checked_key(&input.key)
+}
+
+fn checked_access_review_decision(
+    input: &AccessReviewDecisionInput,
+) -> Result<(), AccountError> {
+    if !valid_assignment_id(&input.item_id)
+        || !(1..=1_000_000_000).contains(&input.expected_campaign_version)
+        || !matches!(input.decision.as_str(), "keep" | "revoke")
+    {
+        return Err(AccountError::Invalid(
+            "Review the certification decision.".into(),
+        ));
+    }
+    checked_review_reason(&input.reason)?;
+    checked_key(&input.key)
+}
+
+fn checked_access_review_cancel(input: &AccessReviewCancelInput) -> Result<(), AccountError> {
+    if !valid_assignment_id(&input.campaign_id)
+        || !(1..=1_000_000_000).contains(&input.expected_version)
+    {
+        return Err(AccountError::Invalid(
+            "Review the campaign to cancel.".into(),
+        ));
+    }
+    checked_review_reason(&input.reason)?;
+    checked_key(&input.key)
+}
+
+fn access_review_campaign_of(row: &Value) -> Option<AccessReviewCampaign> {
+    let id = text_of(row, "id")?;
+    let name = text_of(row, "name")?;
+    let created_by = text_of(row, "created_by")?;
+    let version = count_of(row, "version")?;
+    if !valid_assignment_id(&id)
+        || !valid_assignment_id(&created_by)
+        || name.trim().is_empty()
+        || name.encode_utf16().count() > 300
+        || !(1..=1_000_000_000).contains(&version)
+        || !matches!(text_of(row, "status").as_deref(), Some("open" | "completed" | "cancelled"))
+    {
+        return None;
+    }
+    Some(AccessReviewCampaign {
+        id,
+        name,
+        due_at: count_of(row, "due_at")?,
+        status: text_of(row, "status")?,
+        version,
+        created_by,
+        reason: text_of(row, "reason").unwrap_or_default(),
+    })
+}
+
+fn access_review_item_of(row: &Value) -> Option<AccessReviewItem> {
+    let id = text_of(row, "id")?;
+    let campaign_id = text_of(row, "campaign_id")?;
+    let user_id = text_of(row, "user_id")?;
+    let role = text_of(row, "role")?;
+    let scope_node_id = match row.get("scope_node_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if valid_assignment_id(value) => Some(value.clone()),
+        _ => return None,
+    };
+    let decision_reason = match row.get("decision_reason") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value.encode_utf16().count() <= 1000 => Some(value.clone()),
+        _ => return None,
+    };
+    if !valid_assignment_id(&id)
+        || !valid_assignment_id(&campaign_id)
+        || !valid_assignment_id(&user_id)
+        || role.trim().is_empty()
+        || role.encode_utf16().count() > 200
+        || !matches!(
+            text_of(row, "scope_kind").as_deref(),
+            Some("holding" | "branch" | "department" | "platform")
+        )
+        || text_of(row, "source").is_none_or(|value| {
+            value.trim().is_empty() || value.encode_utf16().count() > 200
+        })
+        || !matches!(text_of(row, "decision").as_deref(), Some("pending" | "keep" | "revoke"))
+    {
+        return None;
+    }
+    Some(AccessReviewItem {
+        id,
+        campaign_id,
+        user_id,
+        user_name: None,
+        role,
+        scope_kind: text_of(row, "scope_kind")?,
+        scope_node_id,
+        source: text_of(row, "source")?,
+        valid_until: count_of(row, "valid_until")?,
+        decision: text_of(row, "decision")?,
+        decision_reason,
+    })
+}
+
+fn access_reviews_of(data: &Value) -> Option<AccessReviews> {
+    let campaign_rows = data.get("accessReviewCampaigns")?.as_array()?;
+    let item_rows = data.get("accessReviewItems")?.as_array()?;
+    let current_user_id = text_of(data, "currentUserId")?;
+    if !valid_assignment_id(&current_user_id) {
+        return None;
+    }
+    let mut campaigns = Vec::with_capacity(campaign_rows.len());
+    for row in campaign_rows {
+        let campaign = access_review_campaign_of(row)?;
+        if campaigns.iter().any(|seen: &AccessReviewCampaign| seen.id == campaign.id) {
+            return None;
+        }
+        campaigns.push(campaign);
+    }
+    let names: Vec<(String, String)> = data
+        .get("users")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = text_of(row, "id")?;
+                    let name = text_of(row, "name")?;
+                    (valid_assignment_id(&id)
+                        && !name.trim().is_empty()
+                        && name.chars().count() <= 500)
+                        .then_some((id, name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut items = Vec::with_capacity(item_rows.len());
+    for row in item_rows {
+        let mut item = access_review_item_of(row)?;
+        if items.iter().any(|seen: &AccessReviewItem| seen.id == item.id)
+            || !campaigns.iter().any(|campaign| campaign.id == item.campaign_id)
+        {
+            return None;
+        }
+        item.user_name = names
+            .iter()
+            .find(|(id, _)| id == &item.user_id)
+            .map(|(_, name)| name.clone());
+        items.push(item);
+    }
+    let person_user_ids = match data.get("personUserIds") {
+        None | Some(Value::Null) => vec![current_user_id.clone()],
+        Some(_) => {
+            let ids = strings_of(data, "personUserIds")?;
+            if ids.is_empty()
+                || !ids.iter().all(|id| valid_assignment_id(id))
+                || !ids.contains(&current_user_id)
+            {
+                return None;
+            }
+            ids
+        }
+    };
+    let permissions = strings_of(data, "permissions").unwrap_or_default();
+    let platform = data.get("platform") == Some(&Value::Bool(true));
+    let scope_kind = match data.get("scopeKind") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value))
+            if matches!(value.as_str(), "holding" | "branch" | "department" | "platform") =>
+        {
+            value.clone()
+        }
+        _ => return None,
+    };
+    Some(AccessReviews {
+        campaigns,
+        items,
+        current_user_id,
+        person_user_ids,
+        evaluated_at: count_of(data, "evaluatedAt")?,
+        can_review: !platform
+            && scope_kind == "holding"
+            && permissions.iter().any(|permission| permission == "iam.review"),
+        scope_kind,
+    })
 }
 
 fn access_receipt_of(data: &Value) -> Option<AccessReceipt> {
@@ -4423,6 +4853,31 @@ impl<T: Transport + Send + Sync> AccountPort for HttpAccountPort<T> {
 
     fn list_assignments<'a>(&'a self) -> Fut<'a, Vec<Assignment>> {
         Box::pin(async move { self.fetch_assignments() })
+    }
+
+    fn list_access_reviews<'a>(&'a self) -> Fut<'a, AccessReviews> {
+        Box::pin(async move { self.fetch_access_reviews() })
+    }
+
+    fn start_access_review<'a>(
+        &'a self,
+        input: &'a AccessReviewStartInput,
+    ) -> Fut<'a, AccessReviewReceipt> {
+        Box::pin(async move { self.fetch_start_access_review(input) })
+    }
+
+    fn decide_access_review_item<'a>(
+        &'a self,
+        input: &'a AccessReviewDecisionInput,
+    ) -> Fut<'a, AccessReviewReceipt> {
+        Box::pin(async move { self.fetch_decide_access_review_item(input) })
+    }
+
+    fn cancel_access_review<'a>(
+        &'a self,
+        input: &'a AccessReviewCancelInput,
+    ) -> Fut<'a, AccessReviewReceipt> {
+        Box::pin(async move { self.fetch_cancel_access_review(input) })
     }
 
     fn get_assignment<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Assignment>> {
@@ -8246,6 +8701,99 @@ mod tests {
         let p = port(rec.clone());
         assert_eq!(run(p.get_onboarding()), Err(AccountError::Unauthorized));
         assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn access_reviews_parse_overview_and_reject_orphan_items() {
+        let data: Value = serde_json::json!({
+            "currentUserId": "user-2",
+            "evaluatedAt": 1800000000000i64,
+            "scopeKind": "holding",
+            "permissions": ["iam.read", "iam.review"],
+            "accessReviewCampaigns": [{
+                "id": "camp-1", "name": "Quarterly access review",
+                "due_at": 1800864000000i64, "status": "open", "version": 1,
+                "created_by": "user-1", "reason": "Quarterly certification"
+            }],
+            "accessReviewItems": [{
+                "id": "item-1", "campaign_id": "camp-1", "user_id": "user-3",
+                "role": "finance", "scope_kind": "holding", "scope_node_id": null,
+                "source": "manual", "valid_until": 1800000000000i64,
+                "decision": "pending", "decision_reason": null
+            }]
+        });
+        let parsed = access_reviews_of(&data).expect("valid overview");
+        assert!(parsed.can_review);
+        assert_eq!(parsed.scope_kind, "holding");
+        assert_eq!(parsed.person_user_ids, ["user-2"]);
+        assert_eq!(parsed.campaigns.len(), 1);
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].user_name, None);
+        let mut named = data.clone();
+        named["users"] = serde_json::json!([{"id": "user-3", "name": "User Three"}]);
+        named["personUserIds"] = serde_json::json!(["user-2", "user-9"]);
+        let parsed = access_reviews_of(&named).expect("valid overview");
+        assert_eq!(parsed.items[0].user_name.as_deref(), Some("User Three"));
+        assert_eq!(parsed.person_user_ids, ["user-2", "user-9"]);
+        let mut bad_alias = named.clone();
+        bad_alias["personUserIds"] = serde_json::json!(["user-9"]);
+        assert!(access_reviews_of(&bad_alias).is_none());
+        let mut bad_alias = named.clone();
+        bad_alias["personUserIds"] = serde_json::json!(["user-2", 3]);
+        assert!(access_reviews_of(&bad_alias).is_none());
+        let mut branch = data.clone();
+        branch["scopeKind"] = Value::String("branch".to_owned());
+        let branch = access_reviews_of(&branch).expect("valid overview");
+        assert_eq!(branch.scope_kind, "branch");
+        assert!(!branch.can_review);
+        let mut department = data.clone();
+        department["scopeKind"] = Value::String("department".to_owned());
+        assert!(!access_reviews_of(&department).expect("valid overview").can_review);
+        let mut unscoped = data.clone();
+        unscoped
+            .as_object_mut()
+            .expect("object")
+            .remove("scopeKind");
+        let unscoped = access_reviews_of(&unscoped).expect("valid overview");
+        assert_eq!(unscoped.scope_kind, "");
+        assert!(!unscoped.can_review);
+        let mut bad_scope = data.clone();
+        bad_scope["scopeKind"] = Value::String("company".to_owned());
+        assert!(access_reviews_of(&bad_scope).is_none());
+        let mut platform_only = data.clone();
+        platform_only["permissions"] = serde_json::json!(["platform.iam.review"]);
+        assert!(!access_reviews_of(&platform_only).expect("valid overview").can_review);
+        let mut platform = data.clone();
+        platform["platform"] = Value::Bool(true);
+        assert!(!access_reviews_of(&platform).expect("valid overview").can_review);
+        let mut orphan = data.clone();
+        orphan["accessReviewItems"][0]["campaign_id"] = Value::String("camp-9".to_owned());
+        assert!(access_reviews_of(&orphan).is_none());
+        let mut duplicate = data.clone();
+        duplicate["accessReviewItems"].as_array_mut().expect("array").push(data["accessReviewItems"][0].clone());
+        assert!(access_reviews_of(&duplicate).is_none());
+    }
+
+    #[test]
+    fn access_review_inputs_reject_bad_decision_version_and_reason() {
+        let key = "account-access-review-decide:0123456789abcdef0123456789abcdef".to_owned();
+        let base = AccessReviewDecisionInput {
+            item_id: "item-1".to_owned(),
+            expected_campaign_version: 1,
+            decision: "keep".to_owned(),
+            reason: "Certified against current role.".to_owned(),
+            key: key.clone(),
+        };
+        assert!(checked_access_review_decision(&base).is_ok());
+        let mut bad = base.clone();
+        bad.decision = "approve".to_owned();
+        assert!(checked_access_review_decision(&bad).is_err());
+        let mut bad = base.clone();
+        bad.expected_campaign_version = 0;
+        assert!(checked_access_review_decision(&bad).is_err());
+        let mut bad = base;
+        bad.reason = "no".to_owned();
+        assert!(checked_access_review_decision(&bad).is_err());
     }
 
     #[test]

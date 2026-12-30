@@ -3,7 +3,9 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AccessReceipt, AccountError, AccountPort, Assignment, BUSINESS_ROLES, CreatedFirstAdmin,
+    AccessReceipt, AccessReviewCampaign, AccessReviewCancelInput, AccessReviewDecisionInput,
+    AccessReviewItem, AccessReviewReceipt, AccessReviewStartInput, AccessReviews, AccountError,
+    AccountPort, Assignment, BUSINESS_ROLES, CreatedFirstAdmin,
     Decision, DeviceAccount, DirectorySignInInput, DeviceAccounts, DeviceInitializeInput,
     DeviceSelection,
     EmergencyAccessRow, EmergencyActivated, EmergencyInput, EmergencyRevoked, EmergencyStatus,
@@ -440,6 +442,158 @@ pub fn assignment_row(assignment: &Assignment) -> Row {
 
 pub fn assignment_rows(assignments: &[Assignment]) -> Vec<Row> {
     assignments.iter().map(assignment_row).collect()
+}
+
+pub fn day_end_ms(value: &str) -> Option<i64> {
+    let mut parts = value.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some()
+        || value.len() != 10
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+    {
+        return None;
+    }
+    let shifted = if month <= 2 { year - 1 } else { year };
+    let era = if shifted >= 0 { shifted } else { shifted - 399 } / 400;
+    let yoe = shifted - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let month_days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if day > month_days[(month - 1) as usize] {
+        return None;
+    }
+    Some(days.saturating_mul(86_400_000).saturating_add(86_399_000))
+}
+
+pub fn access_review_start_issue(
+    name: &str,
+    due_at: i64,
+    reason: &str,
+    now: i64,
+) -> Option<String> {
+    let trimmed = name.trim();
+    let name_ok = (3..=120).contains(&trimmed.encode_utf16().count())
+        && !trimmed.chars().any(char::is_control);
+    if !name_ok || due_at <= now || due_at > now.saturating_add(366 * 86_400_000) {
+        return Some("Name the campaign and choose a due date within the next year.".to_owned());
+    }
+    reason_issue(reason)
+}
+
+pub fn campaign_counts(reviews: &AccessReviews, campaign_id: &str) -> (usize, usize, usize) {
+    let mut pending = 0usize;
+    let mut decided = 0usize;
+    for item in reviews
+        .items
+        .iter()
+        .filter(|item| item.campaign_id == campaign_id)
+    {
+        if item.decision == "pending" {
+            pending += 1;
+        } else {
+            decided += 1;
+        }
+    }
+    (pending, decided, pending + decided)
+}
+
+fn same_person(reviews: &AccessReviews, user_id: &str) -> bool {
+    reviews.current_user_id == user_id || reviews.person_user_ids.iter().any(|id| id == user_id)
+}
+
+fn holding_review(reviews: &AccessReviews) -> bool {
+    reviews.can_review && reviews.scope_kind == "holding"
+}
+
+pub fn can_decide_review_item(
+    campaign: &AccessReviewCampaign,
+    item: &AccessReviewItem,
+    reviews: &AccessReviews,
+) -> bool {
+    holding_review(reviews)
+        && campaign.status == "open"
+        && item.decision == "pending"
+        && !same_person(reviews, &campaign.created_by)
+        && !same_person(reviews, &item.user_id)
+}
+
+pub fn can_cancel_review(
+    campaign: &AccessReviewCampaign,
+    reviews: &AccessReviews,
+    current_user_id: &str,
+) -> bool {
+    holding_review(reviews)
+        && campaign.status == "open"
+        && campaign.created_by == current_user_id
+        && campaign_counts(reviews, &campaign.id).1 == 0
+}
+
+fn reason_for(rows: &[(String, String)], key: &str) -> String {
+    rows.iter()
+        .find(|(row_key, _)| row_key == key)
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+fn reason_set(rows: &mut Vec<(String, String)>, key: &str, value: &str) {
+    rows.retain(|(row_key, _)| row_key != key);
+    if !value.is_empty() {
+        rows.push((key.to_owned(), value.to_owned()));
+    }
+}
+
+fn reason_clear(rows: &mut Vec<(String, String)>, key: &str) {
+    rows.retain(|(row_key, _)| row_key != key);
+}
+
+pub fn campaign_row(campaign: &AccessReviewCampaign, reviews: &AccessReviews) -> Row {
+    let (pending, decided, total) = campaign_counts(reviews, &campaign.id);
+    Row {
+        id: campaign.id.clone(),
+        title: campaign.name.clone(),
+        sub: join_bits(&[
+            &campaign.status,
+            &format!("{pending} pending"),
+            &campaign.reason,
+        ]),
+        amount: format!("{decided}/{total} certified · due {}", campaign.due_at),
+    }
+}
+
+pub fn review_item_row(item: &AccessReviewItem) -> Row {
+    let named = item.user_name.as_deref().filter(|name| !name.trim().is_empty());
+    Row {
+        id: item.id.clone(),
+        title: named.unwrap_or(&item.user_id).to_owned(),
+        sub: join_bits(&[
+            if named.is_some() { &item.user_id } else { "" },
+            &item.role,
+            &item.scope_kind,
+            item.scope_node_id.as_deref().unwrap_or_default(),
+            &item.source,
+            &item.decision,
+            item.decision_reason.as_deref().unwrap_or_default(),
+        ]),
+        amount: format!("until {}", item.valid_until),
+    }
+}
+
+pub fn access_review_started_line(_receipt: &AccessReviewReceipt) -> String {
+    "Access review started. Assignments are frozen for certification.".to_owned()
+}
+
+pub fn access_review_decided_line(_receipt: &AccessReviewReceipt) -> String {
+    "Certification recorded.".to_owned()
+}
+
+pub fn access_review_cancelled_line(_receipt: &AccessReviewReceipt) -> String {
+    "Access review cancelled.".to_owned()
 }
 
 pub fn assignment_id_issue(id: &str) -> Option<String> {
@@ -3780,6 +3934,497 @@ pub fn InvitationListRecord(port: Arc<dyn AccountPort>) -> Element {
                                 if let Some(message) = &notice_now {
                                     p { class: "acc-muted", role: "status", "{message}" }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum AccessReviewAttemptInput {
+    Start(AccessReviewStartInput),
+    Decide(AccessReviewDecisionInput),
+    Cancel(AccessReviewCancelInput),
+}
+
+impl AccessReviewAttemptInput {
+    fn tag(&self) -> String {
+        match self {
+            Self::Start(input) => format!("start:{}", input.key),
+            Self::Decide(input) => format!("decide:{}", input.key),
+            Self::Cancel(input) => format!("cancel:{}", input.key),
+        }
+    }
+    fn line(&self, receipt: &AccessReviewReceipt) -> String {
+        match self {
+            Self::Start(_) => access_review_started_line(receipt),
+            Self::Decide(_) => access_review_decided_line(receipt),
+            Self::Cancel(_) => access_review_cancelled_line(receipt),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct AccessReviewAttempt {
+    port: Arc<dyn AccountPort>,
+    input: AccessReviewAttemptInput,
+}
+
+impl PartialEq for AccessReviewAttempt {
+    fn eq(&self, other: &Self) -> bool {
+        attempt_current(&self.port, &other.port) && self.input == other.input
+    }
+}
+
+fn review_identity(reviews: &AccessReviews) -> Option<(String, Vec<String>)> {
+    if !holding_review(reviews) || reviews.current_user_id.trim().is_empty() {
+        return None;
+    }
+    let mut identities = reviews.person_user_ids.clone();
+    identities.sort_unstable();
+    Some((reviews.current_user_id.clone(), identities))
+}
+
+fn authorized_reviews(reviews: AccessReviews) -> Option<AccessReviews> {
+    review_identity(&reviews).map(|_| reviews)
+}
+
+#[allow(non_snake_case)]
+pub fn AccessReviewsRecord(port: Arc<dyn AccountPort>) -> Element {
+    let live = use_signal(|| port.clone());
+    let mut reviews = use_resource(move || {
+        let p = live.read().clone();
+        async move {
+            let result = p.list_access_reviews().await.map(authorized_reviews);
+            (p, result)
+        }
+    });
+    let mut identity = use_signal(|| None::<(String, Vec<String>)>);
+    let mut denied = use_signal(|| None::<AccountError>);
+    let attempt = use_signal(|| None::<AccessReviewAttempt>);
+    let failed = use_signal(|| None::<AccountError>);
+    let notice = use_signal(|| None::<String>);
+    let start_name = use_signal(String::new);
+    let start_due = use_signal(String::new);
+    let start_reason = use_signal(String::new);
+    let mut decide_reasons = use_signal(Vec::<(String, String)>::new);
+    let mut cancel_reasons = use_signal(Vec::<(String, String)>::new);
+    let mut write = use_resource(move || {
+        let p = live.read().clone();
+        let pending = attempt.read().clone();
+        async move {
+            let outcome = match pending {
+                Some(current) if attempt_current(&current.port, &p) => {
+                    let result = match &current.input {
+                        AccessReviewAttemptInput::Start(input) => {
+                            p.start_access_review(input).await
+                        }
+                        AccessReviewAttemptInput::Decide(input) => {
+                            p.decide_access_review_item(input).await
+                        }
+                        AccessReviewAttemptInput::Cancel(input) => {
+                            p.cancel_access_review(input).await
+                        }
+                    };
+                    Some((current.input.tag(), result))
+                }
+                _ => None,
+            };
+            (p, outcome)
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*write.read())
+            .clone()
+            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
+        let Some((_, Some((came_tag, result)))) = outcome else {
+            return;
+        };
+        if came_tag != current.input.tag() {
+            return;
+        }
+        if !attempt_current(&current.port, &live.read()) {
+            return;
+        }
+        match result {
+            Ok(receipt) => {
+                match &current.input {
+                    AccessReviewAttemptInput::Decide(input) => {
+                        let mut rows = decide_reasons.write();
+                        reason_clear(&mut rows, &input.item_id);
+                    }
+                    AccessReviewAttemptInput::Cancel(input) => {
+                        let mut rows = cancel_reasons.write();
+                        reason_clear(&mut rows, &input.campaign_id);
+                    }
+                    AccessReviewAttemptInput::Start(_) => {}
+                }
+                let mut a = attempt;
+                a.set(None);
+                let mut n = notice;
+                n.set(Some(current.input.line(&receipt)));
+                let mut f = failed;
+                f.set(None);
+                let mut r = reviews;
+                r.restart();
+            }
+            Err(error @ (AccountError::Unauthorized | AccountError::NotFound)) => {
+                reviews.cancel();
+                reviews.clear();
+                denied.set(Some(error));
+                let mut a = attempt;
+                a.set(None);
+            }
+            Err(error) => {
+                let conflict = matches!(error, AccountError::Conflict(_));
+                if clears_attempt(&error) {
+                    let mut a = attempt;
+                    a.set(None);
+                }
+                if conflict {
+                    let mut r = reviews;
+                    r.restart();
+                }
+                let mut f = failed;
+                f.set(Some(error));
+            }
+        }
+    });
+    if !Arc::ptr_eq(&live.read(), &port) {
+        reviews.cancel();
+        reviews.clear();
+        denied.set(None);
+        let mut l = live;
+        l.set(port.clone());
+    }
+    let got = reviews.read();
+    let current_identity = match live_view(&*got, &port) {
+        View::Ready(Some(current)) => review_identity(current),
+        _ => None,
+    };
+    if *identity.peek() != current_identity {
+        identity.set(current_identity);
+        write.cancel();
+        write.clear();
+        let mut name = start_name;
+        name.set(String::new());
+        let mut due = start_due;
+        due.set(String::new());
+        let mut reason = start_reason;
+        reason.set(String::new());
+        let mut a = attempt;
+        a.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut n = notice;
+        n.set(None);
+        let mut d = decide_reasons;
+        d.set(Vec::new());
+        let mut c = cancel_reasons;
+        c.set(Vec::new());
+    }
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some() && failed_now.is_none();
+    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
+    let notice_now = notice.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        denied.set(None);
+        let mut r = reviews;
+        r.restart();
+    });
+    let retry_write = Callback::new(move |_: ()| {
+        let mut w = write;
+        w.restart();
+    });
+    let access_error = denied.read().clone();
+    let state = match &access_error {
+        Some(error) => View::Fail(error),
+        None => live_view(&*got, &port),
+    };
+    rsx! {
+        div { class: "acc-root",
+            style { "{CSS}" }
+            {head("Access reviews")}
+            section { class: "acc-card", aria_label: "Access reviews",
+                match state {
+                    View::Wait => rsx! { p { class: "acc-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(None) => rsx! {
+                        p { class: "acc-muted", "Access reviews need the review permission in this workspace." }
+                    },
+                    View::Ready(Some(current)) => {
+                        let current = (*current).clone();
+                        let evaluated_at = current.evaluated_at;
+                        let start_port = port.clone();
+                        rsx! {
+                            p { class: "acc-muted", "Capture every active assignment, then a different administrator keeps or revokes each one." }
+                            label { class: "acc-label", r#for: "acc-review-name", "Campaign name" }
+                            input {
+                                id: "acc-review-name",
+                                class: "acc-input",
+                                r#type: "text",
+                                required: true,
+                                disabled: busy || held,
+                                value: "{start_name.read().clone()}",
+                                aria_label: "Campaign name",
+                                oninput: move |e| { let mut s = start_name; s.set(e.value()); },
+                            }
+                            label { class: "acc-label", r#for: "acc-review-due", "Due date" }
+                            input {
+                                id: "acc-review-due",
+                                class: "acc-input",
+                                r#type: "date",
+                                required: true,
+                                disabled: busy || held,
+                                value: "{start_due.read().clone()}",
+                                aria_label: "Due date",
+                                oninput: move |e| { let mut s = start_due; s.set(e.value()); },
+                            }
+                            label { class: "acc-label", r#for: "acc-review-reason", "Reason" }
+                            input {
+                                id: "acc-review-reason",
+                                class: "acc-input",
+                                r#type: "text",
+                                required: true,
+                                disabled: busy || held,
+                                value: "{start_reason.read().clone()}",
+                                aria_label: "Reason",
+                                oninput: move |e| { let mut s = start_reason; s.set(e.value()); },
+                            }
+                            div { class: "acc-tools",
+                                button {
+                                    class: "acc-btn",
+                                    disabled: busy || held,
+                                    aria_label: "Start access review",
+                                    onclick: move |_| {
+                                        if attempt.read().is_some() { return; }
+                                        let name = start_name.read().clone();
+                                        let due_at = day_end_ms(&start_due.read().clone());
+                                        let reason = start_reason.read().clone();
+                                        let issue = match due_at {
+                                            Some(due) => access_review_start_issue(&name, due, &reason, evaluated_at),
+                                            None => Some("Name the campaign and choose a due date within the next year.".to_owned()),
+                                        };
+                                        if let Some(message) = issue {
+                                            let mut f = failed;
+                                            f.set(Some(AccountError::Invalid(message)));
+                                            return;
+                                        }
+                                        let due_at = due_at.unwrap_or_default();
+                                        let Some(key) = mint_key("account-access-review-start", &[&name, &due_at.to_string(), &reason]) else {
+                                            let mut f = failed;
+                                            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+                                            return;
+                                        };
+                                        let mut a = attempt;
+                                        a.set(Some(AccessReviewAttempt {
+                                            port: start_port.clone(),
+                                            input: AccessReviewAttemptInput::Start(AccessReviewStartInput { name, due_at, reason, key }),
+                                        }));
+                                        let mut f = failed;
+                                        f.set(None);
+                                        let mut n = notice;
+                                        n.set(None);
+                                    },
+                                    "Start access review"
+                                }
+                            }
+                            if current.campaigns.is_empty() {
+                                div { class: "acc-empty",
+                                    p { class: "acc-empty-title", "No access certification campaigns yet." }
+                                }
+                            } else {
+                                for campaign in current.campaigns.iter() {
+                                    {
+                                        let row = campaign_row(campaign, &current);
+                                        let items: Vec<AccessReviewItem> = current.items.iter().filter(|item| item.campaign_id == campaign.id).cloned().collect();
+                                        let cancel_ok = can_cancel_review(campaign, &current, &current.current_user_id);
+                                        let campaign_id = campaign.id.clone();
+                                        let version = campaign.version;
+                                        let cancel_port = port.clone();
+                                        let cancel_reason_value = reason_for(&cancel_reasons.read(), &campaign_id);
+                                        let cancel_reason_key = campaign_id.clone();
+                                        let cancel_reason_id = format!("acc-cancel-reason-{campaign_id}");
+                                        rsx! {
+                                            div { class: "acc-rows", key: "{row.id}",
+                                                span { class: "acc-row-title", "{row.title}" }
+                                                span { class: "acc-row-sub", "{row.sub}" }
+                                                span { class: "acc-row-amount", "{row.amount}" }
+                                                for item in items.iter() {
+                                                    {
+                                                        let item_row = review_item_row(item);
+                                                        let decide_ok = can_decide_review_item(campaign, item, &current);
+                                                        let item_id = item.id.clone();
+                                                        let decide_port = port.clone();
+                                                        let reason_value = reason_for(&decide_reasons.read(), &item_id);
+                                                        let reason_key = item_id.clone();
+                                                        let reason_input_id = format!("acc-decide-reason-{item_id}");
+                                                        let keep_id = item_id.clone();
+                                                        let revoke_id = item_id.clone();
+                                                        let keep_port = decide_port.clone();
+                                                        let revoke_port = decide_port.clone();
+                                                        let keep_label = format!("Keep access for {}", item_row.title);
+                                                        let revoke_label = format!("Revoke access for {}", item_row.title);
+                                                        rsx! {
+                                                            div { class: "acc-row", key: "{item_row.id}",
+                                                                span { class: "acc-row-title", "{item_row.title}" }
+                                                                span { class: "acc-row-sub", "{item_row.sub}" }
+                                                                span { class: "acc-row-amount", "{item_row.amount}" }
+                                                                if decide_ok {
+                                                                    label { class: "acc-label", r#for: "{reason_input_id}", "Certification reason" }
+                                                                    input {
+                                                                        id: "{reason_input_id}",
+                                                                        class: "acc-input",
+                                                                        r#type: "text",
+                                                                        disabled: busy || held,
+                                                                        value: "{reason_value}",
+                                                                        aria_label: "Certification reason",
+                                                                        oninput: move |e| {
+                                                                            let mut rows = decide_reasons.write();
+                                                                            reason_set(&mut rows, &reason_key, &e.value());
+                                                                        },
+                                                                    }
+                                                                    div { class: "acc-tools",
+                                                                        button {
+                                                                            class: "acc-btn acc-btn-ghost",
+                                                                            disabled: busy || held,
+                                                                            aria_label: "{keep_label}",
+                                                                            onclick: move |_| {
+                                                                                if attempt.read().is_some() { return; }
+                                                                                let decision = "keep".to_owned();
+                                                                                let reason = reason_for(&decide_reasons.read(), &keep_id);
+                                                                                if let Some(message) = reason_issue(&reason) {
+                                                                                    let mut f = failed;
+                                                                                    f.set(Some(AccountError::Invalid(message)));
+                                                                                    return;
+                                                                                }
+                                                                                let Some(key) = mint_key("account-access-review-decide", &[&keep_id, &version.to_string(), &decision, &reason]) else {
+                                                                                    let mut f = failed;
+                                                                                    f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+                                                                                    return;
+                                                                                };
+                                                                                let mut a = attempt;
+                                                                                a.set(Some(AccessReviewAttempt {
+                                                                                    port: keep_port.clone(),
+                                                                                    input: AccessReviewAttemptInput::Decide(AccessReviewDecisionInput { item_id: keep_id.clone(), expected_campaign_version: version, decision, reason, key }),
+                                                                                }));
+                                                                                let mut f = failed;
+                                                                                f.set(None);
+                                                                                let mut n = notice;
+                                                                                n.set(None);
+                                                                            },
+                                                                            "Keep access"
+                                                                        }
+                                                                        button {
+                                                                            class: "acc-btn acc-btn-ghost",
+                                                                            disabled: busy || held,
+                                                                            aria_label: "{revoke_label}",
+                                                                            onclick: move |_| {
+                                                                                if attempt.read().is_some() { return; }
+                                                                                let decision = "revoke".to_owned();
+                                                                                let reason = reason_for(&decide_reasons.read(), &revoke_id);
+                                                                                if let Some(message) = reason_issue(&reason) {
+                                                                                    let mut f = failed;
+                                                                                    f.set(Some(AccountError::Invalid(message)));
+                                                                                    return;
+                                                                                }
+                                                                                let Some(key) = mint_key("account-access-review-decide", &[&revoke_id, &version.to_string(), &decision, &reason]) else {
+                                                                                    let mut f = failed;
+                                                                                    f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+                                                                                    return;
+                                                                                };
+                                                                                let mut a = attempt;
+                                                                                a.set(Some(AccessReviewAttempt {
+                                                                                    port: revoke_port.clone(),
+                                                                                    input: AccessReviewAttemptInput::Decide(AccessReviewDecisionInput { item_id: revoke_id.clone(), expected_campaign_version: version, decision, reason, key }),
+                                                                                }));
+                                                                                let mut f = failed;
+                                                                                f.set(None);
+                                                                                let mut n = notice;
+                                                                                n.set(None);
+                                                                            },
+                                                                            "Revoke immediately"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if cancel_ok {
+                                                    label { class: "acc-label", r#for: "{cancel_reason_id}", "Cancellation reason" }
+                                                    input {
+                                                        id: "{cancel_reason_id}",
+                                                        class: "acc-input",
+                                                        r#type: "text",
+                                                        disabled: busy || held,
+                                                        value: "{cancel_reason_value}",
+                                                        aria_label: "Cancellation reason",
+                                                        oninput: move |e| {
+                                                            let mut rows = cancel_reasons.write();
+                                                            reason_set(&mut rows, &cancel_reason_key, &e.value());
+                                                        },
+                                                    }
+                                                    div { class: "acc-tools",
+                                                        button {
+                                                            class: "acc-btn acc-btn-ghost",
+                                                            disabled: busy || held,
+                                                            aria_label: "Cancel untouched campaign",
+                                                            onclick: move |_| {
+                                                                if attempt.read().is_some() { return; }
+                                                                let reason = reason_for(&cancel_reasons.read(), &campaign_id);
+                                                                if let Some(message) = reason_issue(&reason) {
+                                                                    let mut f = failed;
+                                                                    f.set(Some(AccountError::Invalid(message)));
+                                                                    return;
+                                                                }
+                                                                let Some(key) = mint_key("account-access-review-cancel", &[&campaign_id, &version.to_string(), &reason]) else {
+                                                                    let mut f = failed;
+                                                                    f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+                                                                    return;
+                                                                };
+                                                                let mut a = attempt;
+                                                                a.set(Some(AccessReviewAttempt {
+                                                                    port: cancel_port.clone(),
+                                                                    input: AccessReviewAttemptInput::Cancel(AccessReviewCancelInput { campaign_id: campaign_id.clone(), expected_version: version, reason, key }),
+                                                                }));
+                                                                let mut f = failed;
+                                                                f.set(None);
+                                                                let mut n = notice;
+                                                                n.set(None);
+                                                            },
+                                                            "Cancel untouched campaign"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if busy {
+                                p { class: "acc-muted", role: "status", "Working…" }
+                            }
+                            if held {
+                                div { class: "acc-tools",
+                                    button {
+                                        class: "acc-btn",
+                                        onclick: move |_| retry_write.call(()),
+                                        "Retry original access review request"
+                                    }
+                                }
+                            }
+                            if let Some(error) = &failed_now {
+                                p { class: "acc-error", role: "alert", "{error_line(error)}" }
+                            }
+                            if let Some(message) = &notice_now {
+                                p { class: "acc-muted", role: "status", "{message}" }
                             }
                         }
                     }
@@ -12277,6 +12922,14 @@ mod tests {
     }
 
     impl AccountPort for SessionGateStub {
+        fn get_profile<'a>(&'a self) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
+        fn save_profile<'a>(&'a self, _input: &'a ProfileSave) -> Fut<'a, Profile> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
+        }
+
         fn get_current_session<'a>(&'a self) -> Fut<'a, Option<SessionInfo>> {
             let session = self.session.clone();
             Box::pin(async move { session })
@@ -12297,6 +12950,10 @@ mod tests {
 
         fn list_sessions<'a>(&'a self) -> Fut<'a, Vec<ListedSession>> {
             Box::pin(async move { Ok(Vec::new()) })
+        }
+
+        fn inspect_invitation<'a>(&'a self, _token: &'a str) -> Fut<'a, Invitation> {
+            Box::pin(async move { Err(AccountError::Unavailable("stub".to_owned())) })
         }
     }
 
@@ -13137,6 +13794,132 @@ mod tests {
         assert_has(&rendered, "/holdings/acme/home");
         assert_has(&rendered, "Open your workspace");
         assert_lacks(&rendered, "Create my workspace");
+    }
+
+    #[test]
+    fn access_review_day_end_and_start_issue_follow_server_bounds() {
+        assert_eq!(day_end_ms("1970-01-01"), Some(86_399_000));
+        assert_eq!(day_end_ms("2024-02-29"), Some(1_709_251_199_000));
+        assert_eq!(day_end_ms("2023-02-29"), None);
+        assert_eq!(day_end_ms("2026-13-01"), None);
+        assert_eq!(day_end_ms("2026-1-1"), None);
+        assert_eq!(day_end_ms(""), None);
+        let now = 1_800_000_000_000;
+        assert!(access_review_start_issue("Quarterly review", now + 1, "Certify access now", now).is_none());
+        assert!(access_review_start_issue("Qu", now + 1, "Certify access now", now).is_some());
+        assert!(access_review_start_issue("Quarterly review", now, "Certify access now", now).is_some());
+        assert!(access_review_start_issue("Quarterly review", now + 366 * 86_400_000 + 1, "Certify access now", now).is_some());
+        assert!(access_review_start_issue("Quarterly review", now + 1, "no", now).is_some());
+    }
+
+    #[test]
+    fn access_review_decide_and_cancel_gates_mirror_legacy_panel() {
+        let campaign = AccessReviewCampaign {
+            id: "camp-1".to_owned(),
+            name: "Quarterly access review".to_owned(),
+            due_at: 1_800_864_000_000,
+            status: "open".to_owned(),
+            version: 1,
+            created_by: "owner-1".to_owned(),
+            reason: "Quarterly certification".to_owned(),
+        };
+        let item = AccessReviewItem {
+            id: "item-1".to_owned(),
+            campaign_id: "camp-1".to_owned(),
+            user_id: "user-3".to_owned(),
+            user_name: Some("User Three".to_owned()),
+            role: "finance".to_owned(),
+            scope_kind: "holding".to_owned(),
+            scope_node_id: None,
+            source: "manual".to_owned(),
+            valid_until: 1_800_000_000_000,
+            decision: "pending".to_owned(),
+            decision_reason: None,
+        };
+        let reviews = AccessReviews {
+            campaigns: vec![campaign.clone()],
+            items: vec![item.clone()],
+            current_user_id: "reviewer-1".to_owned(),
+            person_user_ids: vec!["reviewer-1".to_owned()],
+            evaluated_at: 1_800_000_000_000,
+            scope_kind: "holding".to_owned(),
+            can_review: true,
+        };
+        let row = review_item_row(&item);
+        assert_eq!(row.title, "User Three");
+        assert!(row.sub.contains("user-3"));
+        assert!(row.sub.contains("finance"));
+        let unnamed = AccessReviewItem { user_name: None, ..item.clone() };
+        assert_eq!(review_item_row(&unnamed).title, "user-3");
+        assert_eq!(campaign_counts(&reviews, "camp-1"), (1, 0, 1));
+        assert!(can_decide_review_item(&campaign, &item, &reviews));
+        let as_user = |id: &str, person: &[&str]| AccessReviews {
+            current_user_id: id.to_owned(),
+            person_user_ids: person.iter().map(|value| value.to_string()).collect(),
+            ..reviews.clone()
+        };
+        assert!(!can_decide_review_item(&campaign, &item, &as_user("owner-1", &["owner-1"])));
+        assert!(!can_decide_review_item(
+            &campaign,
+            &item,
+            &as_user("reviewer-1", &["reviewer-1", "owner-1"])
+        ));
+        assert!(!can_decide_review_item(&campaign, &item, &as_user("owner-1", &["alias-1"])));
+        assert!(!can_decide_review_item(&campaign, &item, &as_user("user-3", &["alias-3"])));
+        assert!(!can_decide_review_item(&campaign, &item, &as_user("user-3", &["user-3"])));
+        assert!(!can_decide_review_item(
+            &campaign,
+            &item,
+            &as_user("reviewer-1", &["reviewer-1", "user-3"])
+        ));
+        let denied = AccessReviews { can_review: false, ..reviews.clone() };
+        assert!(authorized_reviews(denied.clone()).is_none());
+        assert!(authorized_reviews(AccessReviews {
+            scope_kind: "branch".to_owned(),
+            ..reviews.clone()
+        }).is_none());
+        assert!(authorized_reviews(AccessReviews {
+            current_user_id: String::new(),
+            ..reviews.clone()
+        }).is_none());
+        assert_eq!(authorized_reviews(reviews.clone()), Some(reviews.clone()));
+        assert_ne!(review_identity(&reviews), review_identity(&as_user("other", &["other"])));
+        assert_ne!(review_identity(&reviews), review_identity(&as_user("reviewer-1", &["reviewer-1", "other"])));
+        assert_eq!(
+            review_identity(&as_user("reviewer-1", &["reviewer-1", "other"])),
+            review_identity(&as_user("reviewer-1", &["other", "reviewer-1"]))
+        );
+        assert!(!can_decide_review_item(&campaign, &item, &denied));
+        assert!(!can_cancel_review(&campaign, &denied, "owner-1"));
+        assert!(can_cancel_review(&campaign, &reviews, "owner-1"));
+        assert!(!can_cancel_review(&campaign, &reviews, "reviewer-1"));
+        let decided = AccessReviews {
+            items: vec![AccessReviewItem {
+                decision: "keep".to_owned(),
+                ..item.clone()
+            }],
+            ..reviews.clone()
+        };
+        assert!(!can_cancel_review(&campaign, &decided, "owner-1"));
+        assert_eq!(campaign_row(&campaign, &decided).amount, "1/1 certified · due 1800864000000");
+        let branch = AccessReviews {
+            scope_kind: "branch".to_owned(),
+            ..reviews.clone()
+        };
+        assert!(!can_decide_review_item(&campaign, &item, &branch));
+        assert!(!can_cancel_review(&campaign, &branch, "owner-1"));
+        let mut rows = Vec::new();
+        reason_set(&mut rows, "item-1", "Certified for this row.");
+        reason_set(&mut rows, "item-2", "Revoke this row.");
+        assert_eq!(reason_for(&rows, "item-1"), "Certified for this row.");
+        assert_eq!(reason_for(&rows, "item-2"), "Revoke this row.");
+        assert_eq!(reason_for(&rows, "item-3"), "");
+        reason_set(&mut rows, "item-1", "Replaced for this row.");
+        assert_eq!(reason_for(&rows, "item-1"), "Replaced for this row.");
+        assert_eq!(reason_for(&rows, "item-2"), "Revoke this row.");
+        reason_clear(&mut rows, "item-2");
+        assert_eq!(reason_for(&rows, "item-2"), "");
+        assert_eq!(reason_for(&rows, "item-1"), "Replaced for this row.");
     }
 
     #[test]
