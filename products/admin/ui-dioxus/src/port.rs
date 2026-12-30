@@ -4780,7 +4780,16 @@ impl<T: Transport> HttpAdminPort<T> {
             Err(error) => return Err(error.into_error()),
         };
         let data = data_of(&reply.body)?;
-        technology_organization_of(&data, &company, Some(actor.as_str()))
+        match technology_organization_of(&data, &company, Some(actor.as_str())) {
+            Ok(workspace) => {
+                self.capture_body(&reply.body);
+                Ok(workspace)
+            }
+            Err(error) => {
+                self.clear_access();
+                Err(error)
+            }
+        }
     }
 
     fn brand_workspace(&self) -> Result<BrandWorkspace, AdminError> {

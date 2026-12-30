@@ -6298,7 +6298,6 @@ fn iam_group_record_body(port: Arc<dyn AdminPort>, holding_slug: String, id: Str
     });
     let index = match (*got).as_ref() {
         Some(Ok((None, _))) => iam_group_id_parts(&id).is_some(),
-        Some(Err(error)) => detail_index_fallback(error),
         _ => false,
     };
     if index {
@@ -16187,11 +16186,12 @@ mod tests {
     }
 
     #[test]
-    fn iam_group_fail_closed_recovers_to_iam_index() {
+    fn iam_group_denied_stays_fail_closed_without_index_refetch() {
         let source = include_str!("screens.rs");
         let body = &source[source.find("fn iam_group_record_body(").unwrap()
             ..source.find("struct IamUserDraft").unwrap()];
-        assert!(body.contains("detail_index_fallback(error)"));
+        assert!(!body.contains("detail_index_fallback(error)"));
+        assert!(body.contains("Some(Ok((None, _))) => iam_group_id_parts(&id).is_some()"));
         assert!(body.contains("RecordDetail::IamGroup(row)"));
         assert!(body.contains("field(\"Name\", &row.name)"));
         assert!(body.contains("field(\"Connection\", &row.connection_id)"));

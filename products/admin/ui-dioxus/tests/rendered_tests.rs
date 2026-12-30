@@ -2442,6 +2442,9 @@ impl AdminPort for Fake {
         if self.pending {
             return Box::pin(std::future::pending());
         }
+        if let Some(error) = self.detail_fail.clone() {
+            return Box::pin(async move { Err(error) });
+        }
         let fail = self.fail.clone();
         let found = self.brand.clone();
         Box::pin(async move {
@@ -3935,8 +3938,11 @@ fn brand_draft_record_forbidden_shows_owner_index() {
     fake.detail_fail = Some(AdminError::Forbidden);
     let rendered = render(brand_draft_root, props(fake, "bd-1"));
     assert_has(&rendered, "Brand identity");
-    assert_lacks(&rendered, "No permission");
+    assert_has(&rendered, "No permission");
     assert_lacks(&rendered, "Publish identity");
+    assert_lacks(&rendered, "Save reviewed changes");
+    assert_lacks(&rendered, "Acme New");
+    assert_lacks(&rendered, "Draft tagline");
 }
 
 #[test]
@@ -4017,8 +4023,9 @@ fn brand_version_record_forbidden_shows_owner_index() {
     fake.detail_fail = Some(AdminError::Forbidden);
     let rendered = render(brand_version_root, props(fake, "bv-1"));
     assert_has(&rendered, "Brand identity");
-    assert_lacks(&rendered, "No permission");
+    assert_has(&rendered, "No permission");
     assert_lacks(&rendered, "Restore this published version");
+    assert_lacks(&rendered, "Acme");
 }
 
 #[test]

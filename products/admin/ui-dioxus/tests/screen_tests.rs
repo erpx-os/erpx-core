@@ -28,7 +28,8 @@ use erpx_admin_product_ui::port::{
     ReadinessScope, ReadinessSubmitDraft, ReadinessWorkspace,
     RecordDetail, RecordKind, Session, SessionAction, SessionChange, TechnologyApplication,
     company_record, iam_group_record, iam_record,
-    TechnologyOperation, TechnologyWorkspace, VersionAction, VersionChange,
+    TechnologyOperation, TechnologyWorkspace, VersionAction,
+    VersionChange,
 };
 use erpx_admin_product_ui::screens::{
     AdminEntry, AdminSection, AssignmentRecordSection, BillingCostRecord,
@@ -3961,7 +3962,9 @@ fn sample_iam_workspace() -> IamWorkspace {
 fn http_get_iam_workspace_reads_assignments_and_roles() {
     let body = iam_workspace_body();
     let rec = Rec::new(200, &body);
-    let port = http(rec.clone()).with_context(ctx_admin());
+    let port = http(rec.clone())
+        .with_context(ctx_admin())
+        .with_context_user("admin-1");
     let got = run(port.get_iam_workspace()).expect("iam workspace read");
     assert_eq!(got, sample_iam_workspace());
     let calls = rec.calls();
@@ -4005,7 +4008,9 @@ fn http_get_iam_workspace_reads_assignments_and_roles() {
         None
     );
     let rec = Rec::new(200, &body);
-    let port = http(rec).with_context(ctx_admin());
+    let port = http(rec)
+        .with_context(ctx_admin())
+        .with_context_user("admin-1");
     assert_eq!(
         run(port.get_iam_group("conn-1:ext-9")).expect("iam group read"),
         Some(sample_iam_group())
@@ -4025,7 +4030,9 @@ fn http_iam_assignment_record_rejects_foreign_company() {
     let mismatch = AdminError::Unavailable("company mismatch in iam assignment workspace".into());
     let body = iam_workspace_body();
     let rec = Rec::new(200, &body);
-    let port = http(rec.clone()).with_context(ctx_admin());
+    let port = http(rec.clone())
+        .with_context(ctx_admin())
+        .with_context_user("admin-1");
     assert_eq!(
         run(port.get_iam_assignment("iam-asg-1")).expect("local iam assignment"),
         Some(sample_iam_assignment())
@@ -4045,7 +4052,9 @@ fn http_iam_assignment_record_rejects_foreign_company() {
     let foreign = body.replace(IAM_ASSIGNMENT_ROW, &foreign_row);
     assert_ne!(foreign, body);
     let rec = Rec::new(200, &foreign);
-    let port = http(rec.clone()).with_context(ctx_admin());
+    let port = http(rec.clone())
+        .with_context(ctx_admin())
+        .with_context_user("admin-1");
     assert_eq!(
         run(port.get_iam_assignment("iam-asg-1")).expect_err("foreign iam assignment must fail"),
         mismatch
@@ -4067,7 +4076,9 @@ fn http_iam_assignment_record_rejects_foreign_company() {
 fn http_iam_workspace_role_rejects_foreign_company_under_context() {
     let mismatch = AdminError::Unavailable("company mismatch in iam assignment workspace".into());
     let body = iam_workspace_body();
-    let port = http(Rec::new(200, &body)).with_context(ctx_admin());
+    let port = http(Rec::new(200, &body))
+        .with_context(ctx_admin())
+        .with_context_user("admin-1");
     let got = run(port.get_iam_workspace()).expect("local iam roles");
     assert_eq!(got.roles.len(), 1);
     assert_eq!(got.roles[0].id, "employee");
@@ -4075,7 +4086,9 @@ fn http_iam_workspace_role_rejects_foreign_company_under_context() {
     assert_ne!(wildcard_row, IAM_ROLE_ROW);
     let wildcard = body.replace(IAM_ROLE_ROW, &wildcard_row);
     assert_ne!(wildcard, body);
-    let port = http(Rec::new(200, &wildcard)).with_context(ctx_admin());
+    let port = http(Rec::new(200, &wildcard))
+        .with_context(ctx_admin())
+        .with_context_user("admin-1");
     let got = run(port.get_iam_workspace()).expect("wildcard iam role");
     assert_eq!(got.roles.len(), 1);
     assert_eq!(got.roles[0].id, "employee");
@@ -4084,7 +4097,9 @@ fn http_iam_workspace_role_rejects_foreign_company_under_context() {
     let foreign = body.replace(IAM_ROLE_ROW, &foreign_row);
     assert_ne!(foreign, body);
     let rec = Rec::new(200, &foreign);
-    let port = http(rec.clone()).with_context(ctx_admin());
+    let port = http(rec.clone())
+        .with_context(ctx_admin())
+        .with_context_user("admin-1");
     assert_eq!(
         run(port.get_iam_workspace()).expect_err("foreign iam role must fail"),
         mismatch
@@ -4101,7 +4116,9 @@ fn http_iam_workspace_role_rejects_foreign_company_under_context() {
         "\"assignments\":[]",
     );
     assert_ne!(roles_only_foreign, foreign);
-    let port = http(Rec::new(200, &roles_only_foreign)).with_context(ctx_admin());
+    let port = http(Rec::new(200, &roles_only_foreign))
+        .with_context(ctx_admin())
+        .with_context_user("admin-1");
     assert_eq!(
         run(port.get_iam_workspace()).expect_err("foreign iam role without assignments must fail"),
         mismatch
@@ -9454,7 +9471,7 @@ impl AdminPort for WrongProvisionKind {
 
 #[test]
 fn platform_provision_record_route_renders_allowed_and_fails_closed() {
-    let body = r#"{"data":{"provisioning":{"rows":[{"id":"prov-1","holdingId":"h004","slug":"northstar","displayName":"Northstar","status":"active","version":2,"error":null}],"availableSlots":[]},"operations":{"generatedAt":10,"actorRole":"platform_admin","holdings":[{"id":"h004","slug":"northstar","displayName":"Northstar","status":"attention","pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0,"error":null,"deadLetters":[],"migrations":{"track":"holding-write","applied":7,"pending":[],"latestApplied":"0006_y","error":null}}],"totals":{"holdings":1,"pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0}}}}"#;
+    let body = r#"{"data":{"provisioning":{"rows":[{"id":"prov-1","holdingId":"h004","slug":"northstar","displayName":"Northstar","status":"active","version":2,"error":null}],"availableSlots":[]},"operations":{"generatedAt":10,"actorRole":"platform_admin","controlHealth":[],"holdings":[{"id":"h004","slug":"northstar","displayName":"Northstar","status":"attention","pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0,"oldestPendingAt":null,"jobHeartbeatAt":null,"error":null,"deadLetters":[],"migrations":{"track":"holding-write","applied":7,"pending":[],"latestApplied":"0006_y","error":null}}],"totals":{"holdings":1,"pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0}}}}"#;
     let rec = Rec::new(200, body);
     let port = http(rec.clone());
     let workspace = run(port.get_operations_workspace()).expect("platform operations");
@@ -9616,7 +9633,7 @@ fn platform_provision_record_route_renders_allowed_and_fails_closed() {
 }
 
 fn company_org_body() -> String {
-    r#"{"data":{"positions":[{"id":"pos-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Clerk","level_id":"lvl-6","level_number":6,"reports_to_position_id":null,"is_ceo":0,"roster_required":1,"active":1,"version":3}],"people":[{"person_id":"person-1","user_id":"u-1","legal_name":"Ada Lovelace","email":null,"engagement_id":"eng-1","engagement_version":1,"person_version":2,"company_id":"co1","branch_id":null,"department_id":null,"position_id":"pos-1","manager_person_id":null,"level_id":"lvl-6","level_number":6,"level_name":"Staff","status":"active","person_status":"active","start_date":"2026-01-05","end_date":null,"job_title":"Clerk","issues":[]}],"nodes":[{"id":"co1","kind":"company","slug":"acme-co","display_name":"Acme Co","branch_id":null,"status":"active","hierarchy_revision":1},{"id":"co2","kind":"company","slug":"foreign-co","display_name":"Foreign Co","branch_id":null,"status":"active","hierarchy_revision":1}],"levels":[{"id":"lvl-6","name":"Staff","level_number":6}],"canManage":true,"canMovePeople":false,"actorId":"u-1"}}"#.to_owned()
+    r#"{"data":{"positions":[{"id":"pos-1","company_id":"co1","branch_id":null,"department_id":null,"title":"Clerk","level_id":"lvl-6","level_number":6,"reports_to_position_id":null,"is_ceo":0,"roster_required":1,"active":1,"version":3}],"people":[{"person_id":"person-1","user_id":"u-1","legal_name":"Ada Lovelace","email":null,"engagement_id":"eng-1","engagement_version":1,"person_version":2,"company_id":"co1","branch_id":null,"department_id":null,"position_id":"pos-1","manager_person_id":null,"level_id":"lvl-6","level_number":6,"level_name":"Staff","status":"active","person_status":"active","start_date":"2026-01-05","end_date":null,"job_title":"Clerk","issues":[]}],"nodes":[{"id":"co1","kind":"company","slug":"acme-co","display_name":"Acme Co","branch_id":null,"status":"active","hierarchy_revision":1},{"id":"co2","kind":"company","slug":"foreign-co","display_name":"Foreign Co","branch_id":null,"status":"active","hierarchy_revision":1}],"levels":[{"id":"lvl-6","name":"Staff","level_number":6}],"canManage":true,"canMovePeople":false,"actorId":"u-1"},"context":{"permissions":["iam.read"]}}"#.to_owned()
 }
 
 #[derive(Clone, PartialEq, Props)]
@@ -9998,20 +10015,47 @@ fn record_alias_wrong_id_and_navigation_never_show_previous_record() {
     let rec = Rec::new(200, &gov_body(&[POOL_JSON], &[ASSIGNMENT_JSON], &[]));
     let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
     let texts = entry_texts(port, "agent_version", "ver-1");
+    assert!(texts.iter().any(|text| text == "Agent governance"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Agent versions"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Support agents"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Desk assistant"), "{texts:?}");
     assert!(
-        texts.iter().any(|text| text == "Agent version not found"),
+        !texts.iter().any(|text| text == "Agent version not found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
         "{texts:?}"
     );
     assert!(!texts.iter().any(|text| text == "approved"), "{texts:?}");
     assert!(!texts.iter().any(|text| text == "v3"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "hidden prompt text"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Approve version"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET" && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    }));
     let rec = Rec::new(200, &gov_body(&[POOL_JSON], &[], &[VERSION_JSON]));
     let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
     let texts = entry_texts(port, "agent_assignment", "asg-1");
+    assert!(texts.iter().any(|text| text == "Agent governance"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "Support agents"), "{texts:?}");
     assert!(
-        texts.iter().any(|text| text == "Agent assignment not found"),
+        !texts.iter().any(|text| text == "Agent assignment not found"),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text == "That record was not found."),
         "{texts:?}"
     );
     assert!(!texts.iter().any(|text| text == "/finance/invoices"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "Revoke assignment"), "{texts:?}");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls.iter().all(|call| {
+        call.0 == "GET" && call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/agents"
+    }));
     let rec = Rec::new(200, &brand_body());
     let port: Arc<dyn AdminPort> = Arc::new(http(rec.clone()));
     let texts = entry_texts(port, "brand_draft", "gone");
