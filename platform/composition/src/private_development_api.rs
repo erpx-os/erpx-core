@@ -18411,7 +18411,9 @@ async fn assemble_checked(
                                     authorizer.clone(),
                                 )),
                                 Arc::new(
-                                    erpx_platform_runtime_server::public::executive_evidence::FailClosedEvidenceDispatch,
+                                    crate::executive_seams::ExecutiveDowntimeDispatch::new(
+                                        holding.registration.holding_id.clone(),
+                                    ),
                                 ),
                             ),
                         ),

@@ -82,9 +82,43 @@ fn persistence(error: Error) -> BusinessError {
     }
 }
 
+/// Opaque sealed work proof minted by the composition resolver from the
+/// sealed `AuthorizedWorkContext` and redeemed only by the owning dispatch
+/// port. The runtime backend never interprets it.
+#[derive(Clone)]
+pub struct ExecutiveEvidenceWorkProof(Arc<dyn std::any::Any + Send + Sync>);
+
+impl ExecutiveEvidenceWorkProof {
+    pub fn get<T: 'static>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
+impl From<Arc<dyn std::any::Any + Send + Sync>> for ExecutiveEvidenceWorkProof {
+    fn from(proof: Arc<dyn std::any::Any + Send + Sync>) -> Self {
+        Self(proof)
+    }
+}
+
+impl std::fmt::Debug for ExecutiveEvidenceWorkProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExecutiveEvidenceWorkProof(..)")
+    }
+}
+
+impl PartialEq for ExecutiveEvidenceWorkProof {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ExecutiveEvidenceWorkProof {}
+
 /// Sealed actor facts the composition resolver derives from the PDA verified
 /// context headers. Only the scope ids, role and permission/module sets are
-/// read here; the opaque WorkContext stays with the dispatch ports.
+/// read here; the opaque WorkContext stays with the dispatch ports. The
+/// version facts are the sealed context's authoritative current values and
+/// are rechecked against the Holding tables on every authority recheck.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutiveEvidenceReadActor {
     pub user_id: String,
@@ -95,6 +129,15 @@ pub struct ExecutiveEvidenceReadActor {
     pub role: String,
     pub permissions: Vec<String>,
     pub modules: Vec<String>,
+    pub expires_at: i64,
+    pub beta: bool,
+    pub assignment_version: i64,
+    pub role_revision: i64,
+    pub identity_version: i64,
+    pub emergency_until: Option<i64>,
+    pub session_id: String,
+    pub session_revision: i64,
+    pub work_proof: Option<ExecutiveEvidenceWorkProof>,
 }
 
 impl ExecutiveEvidenceReadActor {
