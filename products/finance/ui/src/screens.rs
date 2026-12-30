@@ -48516,6 +48516,106 @@ pub fn statement_write_note(access: &Access) -> Option<String> {
     }
 }
 
+pub fn current_approved_profile<'a>(
+    workspace: &'a AccountingProfileWorkspace,
+) -> Option<&'a AccountingProfile> {
+    workspace
+        .profiles
+        .iter()
+        .find(|profile| profile.status == "approved")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatementProfileState {
+    Waiting,
+    Failed,
+    Ready(Vec<AccountingProfile>),
+}
+
+pub fn statement_profile_note(
+    state: &StatementProfileState,
+    chart_id: &str,
+    start_date: &str,
+) -> Option<String> {
+    let chart_id = chart_id.trim();
+    if chart_id.is_empty() {
+        return Some(
+            "Choose a ledger above before preparing a statement edition."
+                .to_owned(),
+        );
+    }
+    let start_date = start_date.trim();
+    if !valid_date(start_date) {
+        return Some(
+            "Enter a valid current start date before preparing a statement edition, so the approved statutory profile effective at that start can be checked."
+                .to_owned(),
+        );
+    }
+    let profiles = match state {
+        StatementProfileState::Waiting => {
+            return Some(
+                "Accounting profiles are still loading. Wait for them to load, then prepare the statement edition."
+                    .to_owned(),
+            );
+        }
+        StatementProfileState::Failed => {
+            return Some(
+                "Accounting profiles could not be loaded, so the approved statutory profile cannot be checked. Retry loading them above, then prepare the statement edition."
+                    .to_owned(),
+            );
+        }
+        StatementProfileState::Ready(profiles) => profiles.as_slice(),
+    };
+    let eligible = profiles.iter().any(|profile| {
+        profile.status == "approved"
+            && profile.standard == "TFRS for NPAEs"
+            && profile.statutory_chart_id.trim() == chart_id
+            && valid_date(profile.effective_date.trim())
+            && profile.effective_date.trim() <= start_date
+    });
+    if eligible {
+        return None;
+    }
+    let after_start = profiles
+        .iter()
+        .filter(|profile| {
+            profile.status == "approved"
+                && profile.standard == "TFRS for NPAEs"
+                && profile.statutory_chart_id.trim() == chart_id
+                && valid_date(profile.effective_date.trim())
+                && profile.effective_date.trim() > start_date
+        })
+        .min_by(|left, right| left.effective_date.cmp(&right.effective_date));
+    if let Some(profile) = after_start {
+        return Some(format!(
+            "The approved TFRS for NPAEs statutory profile for this ledger is effective {}, after the current start date {}. Choose a start date on or after {}, or approve a profile for this ledger effective on or before {}, before preparing a statement edition.",
+            profile.effective_date.trim(),
+            start_date,
+            profile.effective_date.trim(),
+            start_date
+        ));
+    }
+    let other_ledger = profiles.iter().find(|profile| {
+        profile.status == "approved"
+            && profile.standard == "TFRS for NPAEs"
+            && valid_date(profile.effective_date.trim())
+            && profile.effective_date.trim() <= start_date
+            && profile.statutory_chart_id.trim() != chart_id
+    });
+    if let Some(profile) = other_ledger {
+        return Some(format!(
+            "Current approved statutory profile: {} · {} · effective {}. Choose its ledger above before preparing a statement edition.",
+            profile.chart_name.trim(),
+            profile.standard.trim(),
+            profile.effective_date.trim()
+        ));
+    }
+    Some(format!(
+        "No approved TFRS for NPAEs statutory profile for this ledger is effective on or before {}. Prepare and approve an accounting profile for this ledger, then prepare the statement edition.",
+        start_date
+    ))
+}
+
 pub fn statement_decide_basis(
     package: &StatementPackage,
     workspace: &StatementEditionWorkspace,
@@ -49390,6 +49490,7 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut period_fallback = use_signal(|| None::<PeriodRef>);
     let mut periods_cache = use_signal(Vec::<PeriodRef>::new);
     let mut stmt_picked = use_signal(|| None::<String>);
+    let mut stmt_detail_picked = use_signal(|| None::<String>);
     let mut closing_picked = use_signal(|| None::<String>);
     let mut plan_picked = use_signal(|| None::<String>);
     let mut trial_picked = use_signal(
@@ -49441,6 +49542,11 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             Ok(Some(lines))
         }
     });
+    let profile_port = port.clone();
+    let profile_res = use_resource(move || {
+        let p = profile_port.clone();
+        async move { p.get_accounting_profile_workspace().await }
+    });
     let apply_cb = Callback::new(move |_: ()| {
         let accepted_period = period_sig.read().clone();
         trial_period.set(if accepted_period.trim().is_empty() {
@@ -49450,6 +49556,8 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         });
         trial_picked.set(None);
         trial_page.set(1);
+        stmt_picked.set(None);
+        stmt_detail_picked.set(None);
         let mut r = report_res;
         r.restart();
         let mut p = packages_res;
@@ -49462,6 +49570,12 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         pl.restart();
         let mut t = tools_res;
         t.restart();
+        let mut pr = profile_res;
+        pr.restart();
+    });
+    let retry_profile = Callback::new(move |_: ()| {
+        let mut r = profile_res;
+        r.restart();
     });
     let retry_charts = Callback::new(move |_: ()| {
         let mut r = charts_res;
@@ -49472,10 +49586,14 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         r.restart();
     });
     let retry_packages = Callback::new(move |_: ()| {
+        stmt_picked.set(None);
+        stmt_detail_picked.set(None);
         let mut r = packages_res;
         r.restart();
     });
     let retry_stmt = Callback::new(move |_: ()| {
+        stmt_picked.set(None);
+        stmt_detail_picked.set(None);
         let mut r = stmt_res;
         r.restart();
         let mut p = packages_res;
@@ -49502,6 +49620,8 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         r.restart();
     });
     let done_stmt = Callback::new(move |_: ()| {
+        stmt_picked.set(None);
+        stmt_detail_picked.set(None);
         let mut r = stmt_res;
         r.restart();
         let mut p = packages_res;
@@ -49583,7 +49703,26 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         .and_then(|list| list.iter().find(|chart| chart.id == chart_id_now))
         .map(|chart| chart.base_currency.clone())
         .unwrap_or_default();
+    let got_profiles = profile_res.read();
+    let (approved_profile, profiles_error) = match view((*got_profiles).as_ref()) {
+        View::Ready(ws) => (current_approved_profile(ws).cloned(), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let profiles_waiting = (*got_profiles).is_none();
+    let profile_loaded = matches!((*got_profiles).as_ref(), Some(Ok(_)));
+    let stmt_profile_state = match view((*got_profiles).as_ref()) {
+        View::Ready(ws) => StatementProfileState::Ready(ws.profiles.clone()),
+        View::Fail(_) => StatementProfileState::Failed,
+        View::Wait => StatementProfileState::Waiting,
+    };
+    let chart_name_now = charts
+        .as_ref()
+        .and_then(|list| list.iter().find(|chart| chart.id == chart_id_now))
+        .map(|chart| chart.name.clone())
+        .unwrap_or_default();
     let stmt_pick = stmt_picked.read().clone();
+    let stmt_detail_pick = stmt_detail_picked.read().clone();
     let closing_pick = closing_picked.read().clone();
     let plan_pick = plan_picked.read().clone();
     let period_fallback_now = period_fallback.read().clone();
@@ -49735,6 +49874,20 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                             option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
                         }
                     }
+                }
+                if !chart_name_now.is_empty() {
+                    p { class: "fin-muted", "Ledger for this report and its statement edition: {chart_name_now}" }
+                }
+                if profiles_waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(err) = &profiles_error {
+                    {fail_block(err, retry_profile)}
+                }
+                if let Some(profile) = &approved_profile {
+                    p { class: "fin-muted", "Current approved statutory profile: {profile.chart_name} · {profile.standard} · effective {profile.effective_date} · {profile.base_currency}" }
+                } else if profile_loaded {
+                    p { class: "fin-muted", "No approved statutory profile yet — prepare and approve one in Accounting profiles before preparing a statement edition." }
                 }
                 if let Some(err) = &charts_error {
                     {fail_block(err, retry_charts)}
@@ -49910,11 +50063,15 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                                     span { class: "fin-row-sub", "{row.sub}" }
                                 }
                                 span { class: "fin-row-amount", "{row.amount}" }
+                                button { class: "fin-btn fin-btn-ghost",
+                                    aria_pressed: if stmt_detail_pick.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                    onclick: { let row_id = row.id.clone(); move |_| stmt_detail_picked.set(Some(row_id.clone())) },
+                                    "View edition" }
                                 if let Some(ws) = &stmt_workspace {
                                     if let Some(pkg) = ws.packages.iter().find(|item| item.id == row.id) {
                                         if pkg.status == "draft" {
                                             button { class: "fin-btn fin-btn-ghost",
-                                                onclick: move |_| stmt_picked.set(Some(row.id.clone())),
+                                                onclick: { let row_id = row.id.clone(); move |_| stmt_picked.set(Some(row_id.clone())) },
                                                 "Review draft" }
                                         }
                                     }
@@ -49939,7 +50096,7 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             if let Some(ws) = &stmt_workspace {
                 section { class: "fin-card", aria_label: "Prepare statement edition",
                     h2 { class: "fin-h2", "Prepare statement edition" }
-                    {StatementPrepareView(port.clone(), ws.clone(), chart_id_now.clone(), done_stmt)}
+                    {StatementPrepareView(port.clone(), ws.clone(), chart_id_now.clone(), stmt_profile_state.clone(), start_now.clone(), end_now.clone(), done_stmt)}
                 }
             }
             if let (Some(ws), Some(want)) = (&stmt_workspace, &stmt_pick) {
@@ -49954,12 +50111,27 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                                     div { class: "fin-field", dt { "Status" } dd { "{pkg.status}" } }
                                     div { class: "fin-field", dt { "Version" } dd { "{pkg.version}" } }
                                     div { class: "fin-field", dt { "Prepared by" } dd { "{pkg.prepared_by}" } }
+                                    if let (Some(line), Some(previous_id)) = (statement_package_previous_line(pkg), statement_package_previous_id(pkg)) {
+                                        div { class: "fin-field", dt { "Previous edition" } dd {
+                                            button { class: "fin-btn fin-btn-ghost",
+                                                onclick: move |_| stmt_detail_picked.set(Some(previous_id.clone())),
+                                                "{line}" }
+                                        } }
+                                    }
                                 }
                                 {StatementDecisionView(port.clone(), pkg.clone(), ws.clone(), chart_id_now.clone(), done_stmt)}
                             }
                         }
                         None => rsx! { {not_found("Statement edition not found")} },
                     }
+                }
+            }
+            if let Some(detail_id) = stmt_detail_pick
+                .as_deref()
+                .and_then(statement_package_detail_id)
+            {
+                section { class: "fin-card", aria_label: "Financial statement edition record",
+                    {StatementPackageRecordPane(port.clone(), holding_slug.clone(), detail_id)}
                 }
             }
             if !chart_id_now.is_empty() && year_waiting {
@@ -50096,10 +50268,13 @@ fn StatementPrepareView(
     port: Arc<dyn FinancePort>,
     workspace: StatementEditionWorkspace,
     chart_id: String,
+    profile_state: StatementProfileState,
+    start_date: String,
+    end_date: String,
     done: Callback<()>,
 ) -> Element {
     if workspace.access.can_write() {
-        StatementPrepareForm(port, workspace, chart_id, done)
+        StatementPrepareForm(port, workspace, chart_id, profile_state, start_date, end_date, done)
     } else {
         match statement_write_note(&workspace.access) {
             Some(note) => rsx! {
@@ -50117,6 +50292,9 @@ fn StatementPrepareForm(
     port: Arc<dyn FinancePort>,
     workspace: StatementEditionWorkspace,
     chart_id: String,
+    profile_state: StatementProfileState,
+    start_date: String,
+    end_date: String,
     done: Callback<()>,
 ) -> Element {
     let issued: Vec<StatementPackage> = workspace
@@ -50126,8 +50304,8 @@ fn StatementPrepareForm(
         .cloned()
         .collect();
     let accounts = workspace.accounts.clone();
-    let mut start_in = use_signal(String::new);
-    let mut end_in = use_signal(String::new);
+    let mut start_in = use_signal(move || start_date.clone());
+    let mut end_in = use_signal(move || end_date.clone());
     let mut comp_start_in = use_signal(String::new);
     let mut comp_end_in = use_signal(String::new);
     let mut previous_in = use_signal(String::new);
@@ -50203,8 +50381,15 @@ fn StatementPrepareForm(
     });
     let workspace_prepare = workspace.clone();
     let chart_prepare = chart_id.clone();
+    let profile_prepare = profile_state.clone();
     let prepare_cb = Callback::new(move |_: ()| {
         if attempt.read().is_some() || prepared.read().is_some() {
+            return;
+        }
+        if let Some(note) =
+            statement_profile_note(&profile_prepare, &chart_prepare, &start_in.read().clone())
+        {
+            prep_error.set(Some(note));
             return;
         }
         match build_statement_prepare(
@@ -50286,6 +50471,8 @@ fn StatementPrepareForm(
     let notes_now = notes_in.read().clone();
     let presentation_now = presentation_in.read().clone();
     let locked = busy || prepared_now.is_some() || receipt_now.is_some();
+    let profile_note_now =
+        statement_profile_note(&profile_state, &chart_id, &start_in.read().clone());
     let note_field = |key: &str, value: &str| {
         let mut signal = notes_in;
         let owned = key.to_owned();
@@ -50313,6 +50500,9 @@ fn StatementPrepareForm(
         div { class: "fin-void",
             p { class: "fin-void-title", "Prepare statement edition" }
             p { class: "fin-muted", "Classify every account with activity and complete the five notes. A different Finance approver issues the edition; the server re-checks the ledger before saving." }
+            if let Some(note) = &profile_note_now {
+                p { class: "fin-error", role: "alert", "{note}" }
+            }
             if let Some(message) = &prep_error_now {
                 p { class: "fin-error", role: "alert", "{message}" }
             }
@@ -50380,7 +50570,7 @@ fn StatementPrepareForm(
             if receipt_now.is_none() {
                 if prepared_now.is_none() {
                     div { class: "fin-void-actions",
-                        button { class: "fin-btn", disabled: busy, onclick: move |_| prepare_cb.call(()), "Prepare statement edition" }
+                        button { class: "fin-btn", disabled: busy || profile_note_now.is_some(), onclick: move |_| prepare_cb.call(()), "Prepare statement edition" }
                     }
                 } else {
                     p { class: "fin-muted", "Review the edition above, then submit it. The reference is fixed once prepared." }
@@ -60862,6 +61052,69 @@ mod review_tests {
         let mut changed = workspace.clone();
         changed.profiles[0].fiscal_start_month = 4;
         assert!(confirm_profile_prepare(&prepared, &draft, &changed).is_err());
+    }
+
+    #[test]
+    fn statement_profile_note_matches_current_approved_profile_ledger() {
+        let approved = accounting_workspace(
+            accounting_profile("approved", 2, "user-1"),
+            viewer_access(),
+            Some("user-1"),
+        );
+        let profile = current_approved_profile(&approved).expect("approved profile");
+        assert_eq!(profile.id, "profile-1");
+        let ready =
+            StatementProfileState::Ready(vec![accounting_profile("approved", 2, "user-1")]);
+        assert!(statement_profile_note(&ready, "chart-1", "2026-01-01").is_none());
+        assert!(statement_profile_note(&ready, "chart-1", "2026-06-01").is_none());
+        let mismatch =
+            statement_profile_note(&ready, "chart-2", "2026-06-01").expect("mismatch note");
+        assert!(mismatch.contains("Main ledger"));
+        assert!(mismatch.contains("2026-01-01"));
+        let draft = StatementProfileState::Ready(vec![accounting_profile("draft", 1, "user-1")]);
+        assert!(statement_profile_note(&draft, "chart-1", "2026-06-01")
+            .expect("missing note")
+            .contains("No approved TFRS for NPAEs statutory profile for this ledger"));
+        assert!(statement_profile_note(&StatementProfileState::Waiting, "chart-1", "2026-06-01")
+            .expect("waiting note")
+            .contains("still loading"));
+        assert!(statement_profile_note(&StatementProfileState::Failed, "chart-1", "2026-06-01")
+            .expect("failed note")
+            .contains("could not be loaded"));
+        assert!(statement_profile_note(&ready, "", "2026-06-01")
+            .expect("empty chart note")
+            .contains("Choose a ledger"));
+        assert!(statement_profile_note(&ready, "chart-1", "")
+            .expect("empty start note")
+            .contains("valid current start date"));
+        assert!(statement_profile_note(&ready, "chart-1", "2026-02-30")
+            .expect("invalid start note")
+            .contains("valid current start date"));
+        let after_start =
+            statement_profile_note(&ready, "chart-1", "2025-12-31").expect("after start note");
+        assert!(after_start.contains("effective 2026-01-01, after the current start date 2025-12-31"));
+        let mut other_standard = accounting_profile("approved", 2, "user-1");
+        other_standard.standard = "IFRS".to_owned();
+        assert!(statement_profile_note(
+            &StatementProfileState::Ready(vec![other_standard]),
+            "chart-1",
+            "2026-06-01"
+        )
+        .expect("other standard note")
+        .contains("No approved TFRS for NPAEs statutory profile for this ledger"));
+        let mut other_chart = accounting_profile("approved", 2, "user-1");
+        other_chart.id = "profile-2".to_owned();
+        other_chart.statutory_chart_id = "chart-2".to_owned();
+        other_chart.chart_name = "Second ledger".to_owned();
+        assert!(statement_profile_note(
+            &StatementProfileState::Ready(vec![
+                other_chart,
+                accounting_profile("approved", 2, "user-1")
+            ]),
+            "chart-1",
+            "2026-06-01"
+        )
+        .is_none());
     }
 
     #[test]

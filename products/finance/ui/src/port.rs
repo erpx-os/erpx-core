@@ -11098,6 +11098,31 @@ impl<T: Transport> HttpFinancePort<T> {
             return Err(FinanceError::Invalid("idempotency key is required".into()));
         }
         let body = statement_edition_prepare_body(input).map_err(FinanceError::Invalid)?;
+        if let Some(previous) = input
+            .previous_package_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let (packages, _, _) =
+                self.statement_packages_reply(input.chart_id.trim(), Access::none())?;
+            let prior = statement_package_scoped(&packages, previous).map_err(|error| match error {
+                FinanceError::NotFound => FinanceError::Invalid(
+                    "an amended edition must reference the issued statement for the same company ledger and dates"
+                        .into(),
+                ),
+                other => other,
+            })?;
+            if prior.status != "issued"
+                || prior.start_date != input.start_date.trim()
+                || prior.end_date != input.end_date.trim()
+            {
+                return Err(FinanceError::Invalid(
+                    "an amended edition must reference the issued statement for the same company ledger and dates"
+                        .into(),
+                ));
+            }
+        }
         let extra = [
             ("content-type".to_owned(), "application/json".to_owned()),
             ("idempotency-key".to_owned(), key.to_owned()),
@@ -11442,63 +11467,50 @@ impl<T: Transport> HttpFinancePort<T> {
         }
         let user = self.context_user.clone();
         let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
-        let reply = self.get("/charts")?;
+        let suffix = format!("/statement-packages/{}", escape(id));
+        let reply = self.get(&suffix)?;
         if !self.stamp_live(&stamp) {
             return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
         }
         statement_context_of(&reply.body, company.as_deref(), user.as_deref())?;
-        let fallback = access_of_body(&reply.body).unwrap_or_default();
+        let malformed = || FinanceError::Unavailable("malformed statement package detail".into());
         let data = data_of(&reply.body)?;
-        let rows = data
-            .as_array()
-            .ok_or_else(|| FinanceError::Unavailable("missing chart list".into()))?;
-        let mut found: Option<StatementSourceRecord> = None;
-        let mut denied: Option<FinanceError> = None;
-        for row in rows {
-            let chart = chart_of(row)
-                .ok_or_else(|| FinanceError::Unavailable("malformed chart row".into()))?;
-            if chart.status != "active" {
-                continue;
-            }
-            let (packages, access, body) = match self.statement_packages_reply(&chart.id, fallback.clone()) {
-                Ok(reply) => reply,
-                Err(error @ FinanceError::Forbidden(_)) => {
-                    if denied.is_none() {
-                        denied = Some(error);
-                    }
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            if !self.stamp_live(&stamp) {
-                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
-            }
-            statement_context_of(&body, company.as_deref(), user.as_deref())?;
-            match statement_source_record_of(&packages, &chart.id, &access, id) {
-                Ok(record) => {
-                    if found.is_some() {
-                        return Err(FinanceError::Unavailable(
-                            "duplicate statement source record".into(),
-                        ));
-                    }
-                    found = Some(record);
-                }
-                Err(FinanceError::NotFound) => continue,
-                Err(error @ FinanceError::Forbidden(_)) => {
-                    if denied.is_none() {
-                        denied = Some(error);
-                    }
-                }
-                Err(error) => return Err(error),
-            }
+        let row = data
+            .get("row")
+            .filter(|value| value.is_object())
+            .ok_or_else(malformed)?;
+        if !data.get("snapshot").is_some_and(Value::is_object)
+            || !data.get("history").is_some_and(Value::is_array)
+        {
+            return Err(malformed());
         }
-        if !self.stamp_live(&stamp) {
-            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        row_company_scoped(row, company.as_deref(), "statement package")?;
+        let package = statement_package_of(row).ok_or_else(malformed)?;
+        if package.id != id {
+            return Err(malformed());
         }
-        match found {
-            Some(record) => Ok(record),
-            None => Err(denied.unwrap_or(FinanceError::NotFound)),
+        let chart_id = req_text(row, "chart_id")
+            .filter(|value| bank_doc_bounded(value, 200))
+            .ok_or_else(malformed)?;
+        let root: Value = serde_json::from_str(&reply.body).map_err(|_| malformed())?;
+        let access = match access_of_body(&reply.body) {
+            Some(access) => access,
+            None if root.get("context").is_some_and(Value::is_object) => Access::none(),
+            None => Access {
+                read: true,
+                ..Access::default()
+            },
+        };
+        if !access.read {
+            return Err(FinanceError::Forbidden(
+                "Your role cannot view statement source accounts.".into(),
+            ));
         }
+        Ok(StatementSourceRecord {
+            package,
+            chart_id,
+            access,
+        })
     }
 
     fn tax_workspace_data(
@@ -27674,6 +27686,27 @@ fn statement_package_scoped<'a>(
     }
 }
 
+pub fn statement_amendment_previous_ok(
+    packages: &[StatementPackage],
+    input: &StatementEditionPrepareInput,
+) -> bool {
+    let Some(previous) = input
+        .previous_package_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+    matches!(
+        statement_package_scoped(packages, previous),
+        Ok(prior)
+            if prior.status == "issued"
+                && prior.start_date == input.start_date.trim()
+                && prior.end_date == input.end_date.trim()
+    )
+}
+
 pub fn statement_action(action: &str) -> Option<&'static str> {
     match action.trim() {
         "issue" => Some("issue"),
@@ -35601,37 +35634,57 @@ mod detail_tests {
         )
     }
 
+    fn statement_detail_body(
+        row_company: &str,
+        context_company: &str,
+        user: &str,
+        permissions: &[&str],
+    ) -> String {
+        serde_json::json!({
+            "data": {
+                "row": {"id": "pkg-1", "company_id": row_company, "chart_id": "chart-1", "start_date": "2026-01-01", "end_date": "2026-01-31", "comparative_start_date": "2025-01-01", "comparative_end_date": "2025-01-31", "edition": 1, "previous_package_id": null, "status": "issued", "version": 2, "prepared_by": "user-1"},
+                "snapshot": {},
+                "history": []
+            },
+            "context": {"companyId": context_company, "userId": user, "permissions": permissions, "role": "accountant"}
+        })
+        .to_string()
+    }
+
     #[test]
-    fn statement_source_record_reads_real_envelope_and_default_denies() {
-        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"}],"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
-        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
-        let (port, seen) = held_port(vec![reply(charts), reply(packages)]);
+    fn statement_source_record_reads_real_detail_and_default_denies() {
+        let detail = statement_detail_body("co-a", "co-a", "u-1", &["finance.read"]);
+        let (port, seen) = held_port(vec![reply(&detail)]);
         let record = run(port.get_statement_source_record("pkg-1")).expect("record");
         assert_eq!(record.package.id, "pkg-1");
         assert_eq!(record.chart_id, "chart-1");
         assert!(record.can_read() && record.is_issued());
         {
             let calls = seen.lock().expect("lock");
-            assert_eq!(calls.len(), 2);
+            assert_eq!(calls.len(), 1);
             assert!(
-                calls[1].ends_with("/finance/statement-packages?chartId=chart-1"),
+                calls[0].ends_with("/finance/statement-packages/pkg-1"),
                 "{}",
-                calls[1]
+                calls[0]
             );
+            assert!(!calls[0].contains('?'));
         }
-        let denied = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]},"context":{"companyId":"co-a","permissions":[],"role":"accountant"}}"#;
-        let (port, _) = held_port(vec![reply(charts), reply(denied)]);
+        let denied = statement_detail_body("co-a", "co-a", "u-1", &[]);
+        let (port, _) = held_port(vec![reply(&denied)]);
         assert!(matches!(
             run(port.get_statement_source_record("pkg-1")).expect_err("denied"),
             FinanceError::Forbidden(_)
         ));
-        let empty = r#"{"data":{"packages":[]}}"#;
-        let (port, _) = held_port(vec![reply(charts), reply(empty)]);
+        let (port, _) = held_port(vec![err_reply(
+            404,
+            "STATEMENT_PACKAGE_NOT_FOUND",
+            "Statement package not found.",
+        )]);
         assert_eq!(
             run(port.get_statement_source_record("pkg-404")).expect_err("missing"),
             FinanceError::NotFound
         );
-        let (port, seen) = held_port(vec![reply(charts)]);
+        let (port, seen) = held_port(vec![]);
         assert!(matches!(
             run(port.get_statement_source_record("")).expect_err("empty id"),
             FinanceError::Invalid(_)
@@ -35642,122 +35695,134 @@ mod detail_tests {
     }
 
     #[test]
-    fn statement_source_record_defers_forbidden_across_charts() {
-        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"},{"id":"chart-2","name":"Alt","base_currency":"THB","status":"active"}],"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
-        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
-        let denied = || err_reply(403, "FORBIDDEN", "No access.");
-        let (port, _) = held_port(vec![reply(charts), denied(), reply(packages)]);
-        let record = run(port.get_statement_source_record("pkg-1")).expect("record in readable chart");
-        assert_eq!(record.chart_id, "chart-2");
-        let (port, _) = held_port(vec![reply(charts), reply(packages), denied()]);
-        let record = run(port.get_statement_source_record("pkg-1")).expect("found before denied chart");
-        assert_eq!(record.chart_id, "chart-1");
-        let (port, _) = held_port(vec![reply(charts), denied(), denied()]);
+    fn statement_source_record_forbidden_reply_propagates_without_scan() {
+        let (port, seen) = held_port(vec![err_reply(403, "FORBIDDEN", "No access.")]);
         assert!(matches!(
-            run(port.get_statement_source_record("pkg-1")).expect_err("denied everywhere"),
+            run(port.get_statement_source_record("pkg-1")).expect_err("denied"),
             FinanceError::Forbidden(_)
         ));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].ends_with("/finance/statement-packages/pkg-1"),
+            "{}",
+            calls[0]
+        );
+    }
+
+    #[test]
+    fn statement_source_record_contextless_detail_is_server_authorized_read() {
+        let detail = serde_json::json!({
+            "data": {
+                "row": {"id": "pkg-1", "company_id": "co-a", "chart_id": "chart-2", "start_date": "2026-01-01", "end_date": "2026-01-31", "comparative_start_date": "2025-01-01", "comparative_end_date": "2025-01-31", "edition": 1, "previous_package_id": null, "status": "draft", "version": 1, "prepared_by": "user-1"},
+                "snapshot": {"standard": "NPAEs"},
+                "history": [{"package_version": 1}]
+            }
+        })
+        .to_string();
+        let (port, seen) = held_port(vec![reply(&detail)]);
+        let record = run(port.get_statement_source_record("pkg-1")).expect("record");
+        assert_eq!(record.chart_id, "chart-2");
+        assert!(record.can_read());
+        assert!(!record.access.write && !record.access.approve && !record.access.pay);
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]
     fn statement_source_record_requires_held_and_matching_company() {
-        let charts = |company: &str| {
-            serde_json::json!({
-                "data": [{"id": "chart-1", "name": "Main", "base_currency": "THB", "status": "active"}],
-                "context": {"companyId": company, "permissions": ["finance.read"], "role": "accountant"}
-            })
-            .to_string()
-        };
-        let packages = |company: &str, user: &str| {
-            serde_json::json!({
-                "data": {"packages": [{"id": "pkg-1", "start_date": "2026-01-01", "end_date": "2026-01-31", "comparative_start_date": "2025-01-01", "comparative_end_date": "2025-01-31", "edition": 1, "previous_package_id": null, "status": "issued", "version": 2, "prepared_by": "user-1"}]},
-                "context": {"companyId": company, "userId": user, "permissions": ["finance.read"], "role": "accountant"}
-            })
-            .to_string()
-        };
-        let (port, seen) = get_port(vec![reply(&charts("co-a")), reply(&packages("co-a", "u-1"))]);
+        let (port, seen) = get_port(vec![reply(&statement_detail_body(
+            "co-a",
+            "co-a",
+            "u-1",
+            &["finance.read"],
+        ))]);
         assert_eq!(
             run(port.get_statement_source_record("pkg-1")).expect_err("no held context"),
             FinanceError::Unavailable(STALE_SCOPE.into())
         );
         assert!(seen.lock().expect("lock").is_empty());
-        let (port, _) = held_port(vec![reply(&charts("co-b"))]);
+        let (port, _) = held_port(vec![reply(&statement_detail_body(
+            "co-a",
+            "co-b",
+            "u-1",
+            &["finance.read"],
+        ))]);
         assert_eq!(
-            run(port.get_statement_source_record("pkg-1")).expect_err("wrong company charts"),
+            run(port.get_statement_source_record("pkg-1")).expect_err("wrong company context"),
             FinanceError::Unavailable(STALE_SCOPE.into())
         );
-        let (port, _) = held_port(vec![
-            reply(&charts("co-a")),
-            reply(&packages("co-b", "u-1")),
-        ]);
+        let (port, _) = held_port(vec![reply(&statement_detail_body(
+            "co-b",
+            "co-a",
+            "u-1",
+            &["finance.read"],
+        ))]);
         assert_eq!(
-            run(port.get_statement_source_record("pkg-1"))
-                .expect_err("wrong company packages"),
+            run(port.get_statement_source_record("pkg-1")).expect_err("wrong company row"),
             FinanceError::Unavailable(STALE_SCOPE.into())
         );
-        let (port, _) = held_port(vec![
-            reply(&charts("co-a")),
-            reply(&packages("co-a", "u-2")),
-        ]);
+        let (port, _) = held_port(vec![reply(&statement_detail_body(
+            "co-a",
+            "co-a",
+            "u-2",
+            &["finance.read"],
+        ))]);
         let port = port.with_context_user("u-1");
         assert_eq!(
-            run(port.get_statement_source_record("pkg-1")).expect_err("wrong user packages"),
+            run(port.get_statement_source_record("pkg-1")).expect_err("wrong user detail"),
             FinanceError::Unavailable(STALE_SCOPE.into())
         );
     }
 
     #[test]
-    fn statement_source_record_mid_scan_switch_is_stale() {
-        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"},{"id":"chart-2","name":"Alt","base_currency":"THB","status":"active"}],"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
-        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
+    fn statement_source_record_context_switch_is_stale() {
+        let detail = statement_detail_body("co-a", "co-a", "u-1", &["finance.read"]);
         let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(
             Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
         )));
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let transport = SwitchFake {
             replies: std::sync::Arc::new(std::sync::Mutex::new(
-                vec![reply(charts), reply(packages)].into_iter().collect(),
+                vec![reply(&detail)].into_iter().collect(),
             )),
             seen: seen.clone(),
             shared: shared.clone(),
             calls: std::sync::Arc::new(std::sync::Mutex::new(0)),
-            switch_after: 2,
+            switch_after: 1,
             next: Context::new("co-b", "asg-a", 1, 1, None, None).expect("context"),
         };
         let port = HttpFinancePort::new("http://bank.test", "acme", Vec::new(), transport)
             .with_shared_context(shared);
         assert_eq!(
-            run(port.get_statement_source_record("pkg-1")).expect_err("mid-scan switch"),
+            run(port.get_statement_source_record("pkg-1")).expect_err("context switch"),
             FinanceError::Unavailable(STALE_SCOPE.into())
         );
-        assert_eq!(seen.lock().expect("lock").len(), 2);
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]
-    fn statement_source_record_charts_access_covers_contextless_packages_after_denied_chart() {
-        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"},{"id":"chart-2","name":"Alt","base_currency":"THB","status":"active"}],"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
-        let denied = r#"{"data":{"packages":[]},"context":{"companyId":"co-a","permissions":[],"role":"accountant"}}"#;
-        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
-        let (port, _) = held_port(vec![reply(charts), reply(denied), reply(packages)]);
-        let record = run(port.get_statement_source_record("pkg-1")).expect("found in second chart");
-        assert_eq!(record.chart_id, "chart-2");
+    fn statement_source_record_retry_after_wrong_company_succeeds() {
+        let wrong = statement_detail_body("co-b", "co-b", "u-1", &["finance.read"]);
+        let detail = statement_detail_body("co-a", "co-a", "u-1", &["finance.read"]);
+        let (port, _) = held_port(vec![reply(&wrong), reply(&detail)]);
+        assert_eq!(
+            run(port.get_statement_source_record("pkg-1")).expect_err("wrong company detail"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let record = run(port.get_statement_source_record("pkg-1")).expect("retry succeeds");
+        assert_eq!(record.package.id, "pkg-1");
         assert!(record.can_read());
     }
 
     #[test]
-    fn statement_source_record_rejected_charts_access_does_not_poison_retry() {
-        let wrong = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"}],"context":{"companyId":"co-b","permissions":["finance.read"],"role":"accountant"}}"#;
-        let charts = r#"{"data":[{"id":"chart-1","name":"Main","base_currency":"THB","status":"active"}]}"#;
-        let packages = r#"{"data":{"packages":[{"id":"pkg-1","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]}}"#;
-        let (port, _) = held_port(vec![reply(wrong), reply(charts), reply(packages)]);
-        assert_eq!(
-            run(port.get_statement_source_record("pkg-1")).expect_err("wrong company charts"),
-            FinanceError::Unavailable(STALE_SCOPE.into())
-        );
+    fn statement_source_record_malformed_detail_stays_unavailable_without_scan() {
+        let list_shaped = r#"{"data":{"packages":[{"id":"pkg-1","chart_id":"chart-1","company_id":"co-a","start_date":"2026-01-01","end_date":"2026-01-31","comparative_start_date":"2025-01-01","comparative_end_date":"2025-01-31","edition":1,"previous_package_id":null,"status":"issued","version":2,"prepared_by":"user-1"}]},"context":{"companyId":"co-a","permissions":["finance.read"],"role":"accountant"}}"#;
+        let (port, seen) = held_port(vec![reply(list_shaped)]);
         assert!(matches!(
-            run(port.get_statement_source_record("pkg-1")).expect_err("poisoned retry"),
-            FinanceError::Forbidden(_)
+            run(port.get_statement_source_record("pkg-1")).expect_err("list shaped detail"),
+            FinanceError::Unavailable(_)
         ));
+        assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
     #[test]
@@ -50534,6 +50599,56 @@ mod reports_write_tests {
             Err(FinanceError::Invalid(_))
         ));
         assert!(gets.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn statement_amend_reloads_previous_issued_package_before_posting() {
+        let list = statement_list_body(vec![statement_package_row("pkg-0", "issued", 1, 2)]);
+        let prepared = serde_json::json!({
+            "data": {
+                "id": "pkg-1", "status": "draft", "version": 1, "edition": 2,
+                "sourceFingerprint": "b".repeat(64)
+            },
+            "context": {}
+        })
+        .to_string();
+        let (port, gets, posts) = queued(vec![queued_reply(200, &list), queued_reply(201, &prepared)]);
+        let key = statement_edition_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        let mut input = statement_input();
+        input.previous_package_id = Some("pkg-0".to_owned());
+        let prepared = run(port.prepare_statement_edition(&input, &key)).expect("amended");
+        assert_eq!(prepared.edition, 2);
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        assert_eq!(posts.lock().expect("lock").len(), 1);
+        for prior in [
+            statement_package_row("pkg-0", "draft", 1, 1),
+            statement_package_row("pkg-9", "issued", 1, 2),
+        ] {
+            let list = statement_list_body(vec![prior]);
+            let (port, _gets, posts) = queued(vec![queued_reply(200, &list)]);
+            assert!(matches!(
+                run(port.prepare_statement_edition(&input, &key)),
+                Err(FinanceError::Invalid(_))
+            ));
+            assert!(posts.lock().expect("lock").is_empty());
+        }
+        let mut issued = statement_package_copy("issued", 1, 2);
+        issued.id = "pkg-0".to_owned();
+        let mut wrong_dates = statement_input();
+        wrong_dates.previous_package_id = Some("pkg-0".to_owned());
+        wrong_dates.end_date = "2027-12-31".to_owned();
+        assert!(statement_amendment_previous_ok(
+            std::slice::from_ref(&issued),
+            &input
+        ));
+        assert!(!statement_amendment_previous_ok(
+            std::slice::from_ref(&issued),
+            &wrong_dates
+        ));
+        assert!(statement_amendment_previous_ok(
+            std::slice::from_ref(&issued),
+            &statement_input()
+        ));
     }
 
     fn statement_workspace_body() -> String {

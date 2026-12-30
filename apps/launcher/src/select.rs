@@ -444,8 +444,7 @@ pub fn booking_directory_path(path: &str) -> bool {
     booking_stripped_path(path) == "/product-entry"
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
-fn holding_slug_ok(value: &str) -> bool {
+pub(crate) fn holding_slug_ok(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value.bytes().all(|byte| {
@@ -453,8 +452,7 @@ fn holding_slug_ok(value: &str) -> bool {
         })
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
-fn holding_scope_ok(scope: &[&str], people: bool) -> bool {
+pub(crate) fn holding_scope_ok(scope: &[&str], people: bool) -> bool {
     let core = match scope.last() {
         Some(&"@record") => &scope[..scope.len() - 1],
         _ => scope,
@@ -922,6 +920,51 @@ fn finance_receipt_scoped_entry_path(path: &str, raw: &str, host: Option<&str>) 
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+fn finance_reports_entry_path(path: &str, raw: &str, host: Option<&str>) -> bool {
+    let parts: Vec<&str> = booking_stripped_path(path).split('/').collect();
+    if parts.first() != Some(&"")
+        || parts.get(1) != Some(&"holdings")
+        || !parts.get(2).is_some_and(|slug| holding_slug_ok(slug))
+        || host.and_then(slug_for_host) != parts.get(2).copied()
+    {
+        return false;
+    }
+    let Some(at) = (3..parts.len()).find(|&index| {
+        parts[index] == "finance"
+            && parts.get(index + 1) == Some(&"reports")
+            && holding_scope_ok(&parts[3..index], false)
+    }) else {
+        return false;
+    };
+    if parts.len() == at + 3 {
+        if parts[at + 2] != "company" {
+            return false;
+        }
+    } else if parts.len() != at + 2 {
+        return false;
+    }
+    finance_reports_query_ok(raw)
+}
+
+pub(crate) fn finance_reports_query_ok(raw: &str) -> bool {
+    raw.split(['?', '#', '&', ';']).all(|pair| {
+        if pair.is_empty() {
+            return true;
+        }
+        let key = pair.split('=').next().unwrap_or_default();
+        let Some(key) = decode_part(&key.replace('+', " ")) else {
+            return false;
+        };
+        let normalized: String = key
+            .bytes()
+            .filter(|byte| byte.is_ascii_alphanumeric())
+            .map(|byte| byte.to_ascii_lowercase() as char)
+            .collect();
+        normalized != "recordsection"
+    })
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 fn sales_marketing_entry_path(path: &str, raw: &str) -> bool {
     let parts: Vec<&str> = booking_stripped_path(path).split('/').collect();
     if parts.len() < 4 || parts[0] != "" || parts[1] != "holdings" || !holding_slug_ok(parts[2])
@@ -1359,6 +1402,11 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
     } else if path.is_some_and(|path| {
         raw.as_deref()
             .is_some_and(|raw| finance_receipt_entry_path(path, raw, host))
+    }) {
+        Some(Product::Finance)
+    } else if path.is_some_and(|path| {
+        raw.as_deref()
+            .is_some_and(|raw| finance_reports_entry_path(path, raw, host))
     }) {
         Some(Product::Finance)
     } else if path.is_some_and(admin_manage_erpx_entry_path) {
@@ -5748,6 +5796,176 @@ mod tests {
                 selection_from_search_path(
                     "",
                     Some("/dom/holdings/acme/purchasing/orders/po-1"),
+                    bad_host
+                ),
+                Selection::None,
+                "{bad_host:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn finance_reports_mounts_on_holding_deep_links_only() {
+        let host = Some("acme.jesadakorn.com");
+        for path in [
+            "/holdings/acme/finance/reports",
+            "/holdings/acme/@record/finance/reports",
+            "/holdings/acme/finance/reports/company",
+            "/holdings/acme/branches/bangkok/finance/reports",
+            "/holdings/acme/departments/sales/finance/reports",
+            "/holdings/acme/branches/bangkok/departments/sales/finance/reports",
+            "/holdings/acme/branches/bangkok/@record/finance/reports",
+            "/holdings/acme/departments/sales/@record/finance/reports",
+            "/holdings/acme/branches/bangkok/departments/sales/@record/finance/reports",
+            "/holdings/acme/branches/bangkok/finance/reports/company",
+            "/holdings/acme/branches/bangkok/departments/sales/@record/finance/reports/company",
+            "/dom/holdings/acme/finance/reports",
+            "/dom/holdings/acme/@record/finance/reports",
+            "/dom/holdings/acme/branches/bangkok/finance/reports",
+            "/blitz/holdings/acme/finance/reports",
+            "/blitz/holdings/acme/@record/finance/reports",
+            "/blitz/holdings/acme/departments/sales/finance/reports/company",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::Product(Product::Finance),
+                "{path}"
+            );
+        }
+        for search in ["?chart=chart-1", "?tab=rows"] {
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/holdings/acme/finance/reports"),
+                    host
+                ),
+                Selection::Product(Product::Finance),
+                "{search}"
+            );
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/blitz/holdings/acme/@record/finance/reports"),
+                    host
+                ),
+                Selection::Product(Product::Finance),
+                "{search}"
+            );
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/holdings/acme/branches/bangkok/departments/sales/@record/finance/reports/company"),
+                    host
+                ),
+                Selection::Product(Product::Finance),
+                "{search}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=finance",
+                Some("/blitz/holdings/acme/finance/reports"),
+                host
+            ),
+            Selection::Product(Product::Finance)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=sales",
+                Some("/holdings/acme/finance/reports"),
+                host
+            ),
+            Selection::Invalid("?product=")
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=supply",
+                Some("/dom/holdings/acme/@record/finance/reports"),
+                host
+            ),
+            Selection::Invalid("?product=")
+        );
+        for path in [
+            "/holdings/other/finance/reports",
+            "/holdings/other/@record/finance/reports",
+            "/holdings/ACME/finance/reports",
+            "/holdings/acme/finance/reports/group",
+            "/holdings/acme/finance/reports/",
+            "/holdings/acme/finance/report",
+            "/holdings/acme/finance/reports/extra",
+            "/holdings/acme/finance/reports/company/extra",
+            "/holdings/acme/@record/@record/finance/reports",
+            "/holdings/acme/branches//finance/reports",
+            "/holdings/acme/branches/../finance/reports",
+            "/holdings/acme/departments//finance/reports",
+            "/holdings/acme/branches/bangkok/departments//finance/reports",
+            "/holdings/acme/branches/bangkok/@record/@record/finance/reports",
+            "/holdings/acme/branches/Bangkok/finance/reports",
+            "/holdings/acme/branches/bangkok.v2/finance/reports",
+            "/holdings/acme/departments/Sales/finance/reports",
+            "/holdings/acme/branches/bangkok/departments/sales.v2/finance/reports",
+            "/holdings/acme/branches/bangkok/finance/reports/group",
+            "/holdings/acme/branches/bangkok/finance/reports/company/extra",
+            "/holdings/acme/departments/sales/finance/reports/",
+            "/holdings/other/branches/bangkok/finance/reports",
+            "/holdings//finance/reports",
+            "/finance/acme/reports",
+            "/finance/reports",
+            "/dom/dom/holdings/acme/finance/reports",
+            "/dom/blitz/holdings/acme/finance/reports",
+            "/blitz/dom/holdings/acme/@record/finance/reports",
+            "/blitz/blitz/holdings/acme/finance/reports",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::None,
+                "{path}"
+            );
+        }
+        for search in [
+            "?recordSection=overview",
+            "?recordSection=",
+            "?recordSection=overview&recordSection=overview",
+            "?chart=chart-1&recordSection=overview",
+            "?%72ecordSection=overview",
+            "?RECORDSECTION=overview",
+            "?recordSection%20=overview",
+            "?x=1;recordSection=history",
+            "?tab=rows#recordSection=history",
+        ] {
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/holdings/acme/finance/reports"),
+                    host
+                ),
+                Selection::None,
+                "{search}"
+            );
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/blitz/holdings/acme/finance/reports"),
+                    host
+                ),
+                Selection::None,
+                "{search}"
+            );
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/holdings/acme/branches/bangkok/finance/reports/company"),
+                    host
+                ),
+                Selection::None,
+                "{search}"
+            );
+        }
+        for bad_host in [Some("northstar.jesadakorn.com"), Some("evil.example"), None] {
+            assert_eq!(
+                selection_from_search_path(
+                    "",
+                    Some("/dom/holdings/acme/finance/reports"),
                     bad_host
                 ),
                 Selection::None,

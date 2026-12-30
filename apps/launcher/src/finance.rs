@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
 use crate::role_choice::{
-    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleOption, RolePort, RoleWrap, go,
-    launch_path, pick_still_valid, role_query, roles_revoked, selected_still_valid,
+    CHANGED, FAIL, FirstUseFail, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleList, RoleOption,
+    RolePort, RoleWrap, first_use_company_remote, first_use_unselected, go, landing_path,
+    pick_still_valid, role_query, roles_revoked, select_and_store_validated, selected_still_valid,
     visible_options,
 };
-use crate::select::{Gate, gate};
+use crate::select::{
+    Gate, finance_reports_query_ok, gate, holding_scope_ok, holding_slug_ok,
+};
 use dioxus::prelude::*;
 use erpx_finance_product_ui::{
     AccrualRunRecordSection, AccrualScheduleRecordSection, AssetPolicyRecordSection,
@@ -430,6 +433,74 @@ fn detail_key(kind: &str, id: &str, stamp: &str) -> String {
     format!("fin-{kind}-{id}-{stamp}")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccessGate {
+    Live,
+    Checking,
+    Revoked,
+    Unselected,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccessTag {
+    epoch: u64,
+    company: String,
+    stamp: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccessResult {
+    tag: AccessTag,
+    result: Result<RoleList, RoleError>,
+}
+
+fn sensitive_screen(screen: Screen) -> bool {
+    matches!(
+        screen,
+        Screen::SalesReceipt | Screen::BankStatement | Screen::StatementPackage | Screen::Reports
+    )
+}
+
+fn access_gate(
+    got: &Option<Option<AccessResult>>,
+    current: &AccessTag,
+    sensitive: bool,
+) -> AccessGate {
+    if !sensitive {
+        return AccessGate::Live;
+    }
+    let tagged = match got {
+        None | Some(None) => return AccessGate::Checking,
+        Some(Some(tagged)) => tagged,
+    };
+    if tagged.tag != *current {
+        return AccessGate::Checking;
+    }
+    let company = tagged.tag.company.as_str();
+    match &tagged.result {
+        Ok(list) => {
+            if selected_still_valid(list, company) {
+                AccessGate::Live
+            } else if first_use_unselected(list, company) {
+                AccessGate::Unselected
+            } else {
+                AccessGate::Revoked
+            }
+        }
+        Err(RoleError::Unauthenticated(_)) => AccessGate::Revoked,
+        Err(_) => AccessGate::Unavailable,
+    }
+}
+
+fn access_clears(
+    got: &Option<Option<AccessResult>>,
+    current: &AccessTag,
+    sensitive: bool,
+) -> bool {
+    access_gate(got, current, sensitive) == AccessGate::Revoked
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
     Invoice(String, String),
@@ -575,6 +646,10 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         }
         _ => "",
     };
+    let reports_scan = match raw.find(['?', '#']) {
+        Some(at) => &raw[at + 1..],
+        None => "",
+    };
     if path == "/launch" || path.starts_with("/launch/") {
         if path != "/launch" {
             return Entry::Unavailable;
@@ -639,7 +714,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             .or_else(|| entry_for_setup_index(path, slug))
             .or_else(|| entry_for_setup_lists(path, slug))
             .or_else(|| entry_for_today_index(path, slug))
-            .or_else(|| entry_for_reports_index(path, slug))
+            .or_else(|| entry_for_reports_index(path, slug, reports_scan))
             .or_else(|| entry_for_journal_record(path, slug))
             .or_else(|| entry_for_fixed_asset_record(path, slug))
             .or_else(|| entry_for_period_close(path, slug))
@@ -687,6 +762,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         }
         if parts[3] == "sales" && !slug.is_empty() {
             return sales_tab_entry("sales", query);
+        }
+        if parts[3] == "reports" && !finance_reports_query_ok(reports_scan) {
+            return Entry::Unavailable;
         }
         return section_screen(parts[3]).map_or(Entry::Unavailable, Entry::Section);
     }
@@ -916,6 +994,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Section(Screen::Collections);
     }
     if parts.len() == 5 && parts[3] == "reports" && !slug.is_empty() {
+        if !finance_reports_query_ok(reports_scan) {
+            return Entry::Unavailable;
+        }
         return match parts[4] {
             "company" => Entry::Section(Screen::Reports),
             "group" => Entry::Section(Screen::GroupFinance),
@@ -1653,7 +1734,7 @@ fn entry_for_today_index(path: &str, slug: &str) -> Option<Entry> {
     Some(Entry::Unavailable)
 }
 
-fn entry_for_reports_index(path: &str, slug: &str) -> Option<Entry> {
+fn entry_for_reports_index(path: &str, slug: &str, query: &str) -> Option<Entry> {
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() < 4 || parts.get(1) != Some(&"holdings") {
         return None;
@@ -1663,30 +1744,15 @@ fn entry_for_reports_index(path: &str, slug: &str) -> Option<Entry> {
         Some("finance") => {}
         Some("@record") => {}
         Some("branches") => {
-            let seg = parts.get(at + 1).copied()?;
-            if !seg_ok(seg) {
-                return (parts.get(at + 2) == Some(&"finance")
-                    && parts.get(at + 3) == Some(&"reports"))
-                .then_some(Entry::Unavailable);
-            }
+            parts.get(at + 1).copied()?;
             at += 2;
             if parts.get(at) == Some(&"departments") {
-                let seg = parts.get(at + 1).copied()?;
-                if !seg_ok(seg) {
-                    return (parts.get(at + 2) == Some(&"finance")
-                        && parts.get(at + 3) == Some(&"reports"))
-                    .then_some(Entry::Unavailable);
-                }
+                parts.get(at + 1).copied()?;
                 at += 2;
             }
         }
         Some("departments") => {
-            let seg = parts.get(at + 1).copied()?;
-            if !seg_ok(seg) {
-                return (parts.get(at + 2) == Some(&"finance")
-                    && parts.get(at + 3) == Some(&"reports"))
-                .then_some(Entry::Unavailable);
-            }
+            parts.get(at + 1).copied()?;
             at += 2;
         }
         _ => return None,
@@ -1697,7 +1763,10 @@ fn entry_for_reports_index(path: &str, slug: &str) -> Option<Entry> {
     if parts.get(at) != Some(&"finance") || parts.get(at + 1) != Some(&"reports") {
         return None;
     }
-    if parts[2] != slug || !seg_ok(slug) {
+    if parts[2] != slug || !holding_slug_ok(slug) || !holding_scope_ok(&parts[3..at], false) {
+        return Some(Entry::Unavailable);
+    }
+    if !finance_reports_query_ok(query) {
         return Some(Entry::Unavailable);
     }
     if parts.len() == at + 2 {
@@ -2063,6 +2132,78 @@ fn sales_receipt_route(current: &str, slug: &str, id: &str) -> Option<String> {
     Some(format!(
         "{base}/holdings/{slug}/finance/documents/sales/receipts/{id}"
     ))
+}
+
+fn route_prefix(current: &str) -> Option<&'static str> {
+    let path = current.split(['?', '#']).next().unwrap_or_default();
+    let raw: Vec<&str> = path.split('/').collect();
+    match raw.get(1).copied() {
+        Some("dom") | Some("blitz") => {
+            if matches!(raw.get(2).copied(), Some("dom") | Some("blitz")) {
+                return None;
+            }
+            Some(if raw[1] == "dom" { "/dom" } else { "/blitz" })
+        }
+        _ => Some(""),
+    }
+}
+
+fn sales_receipts_route(current: &str, slug: &str) -> Option<String> {
+    if !seg_ok(slug) {
+        return None;
+    }
+    let base = route_prefix(current)?;
+    if !current.is_empty()
+        && !matches!(
+            entry_for(slug, Some(current.to_owned())),
+            Entry::Section(Screen::Sales)
+                | Entry::Link(Link::SalesTab(_))
+                | Entry::Link(Link::SalesReceipt(_))
+        )
+    {
+        return None;
+    }
+    Some(format!(
+        "{base}/holdings/{slug}/finance/documents/sales/receipts"
+    ))
+}
+
+fn statement_package_route(current: &str, slug: &str, id: &str, section: &str) -> Option<String> {
+    if !seg_ok(slug) {
+        return None;
+    }
+    let id = clean_id(id)?;
+    if record_section(Some(section)).is_none() {
+        return None;
+    }
+    let base = route_prefix(current)?;
+    if !current.is_empty()
+        && !matches!(
+            entry_for(slug, Some(current.to_owned())),
+            Entry::Section(Screen::Reports) | Entry::Link(Link::StatementPackage(..))
+        )
+    {
+        return None;
+    }
+    Some(format!(
+        "{base}/holdings/{slug}/finance/reports/statement-packages/{id}/{section}"
+    ))
+}
+
+fn reports_route(current: &str, slug: &str) -> Option<String> {
+    if !seg_ok(slug) {
+        return None;
+    }
+    let base = route_prefix(current)?;
+    if !current.is_empty()
+        && !matches!(
+            entry_for(slug, Some(current.to_owned())),
+            Entry::Section(Screen::Reports) | Entry::Link(Link::StatementPackage(..))
+        )
+    {
+        return None;
+    }
+    Some(format!("{base}/holdings/{slug}/finance/reports"))
 }
 
 fn sync_sales_tab_route(current: &str, slug: &str, tab: &str) {
@@ -3645,6 +3786,18 @@ fn synthesized_route(slug: &str) -> Option<String> {
     {
         return Some(format!("/finance/{slug}/accrual_run/{id}"));
     }
+    if let Some(id) = crate::select::setting("ERPX_FINANCE_SALES_RECEIPT_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return sales_receipt_route("", slug, &id);
+    }
+    if let Some(id) = crate::select::setting("ERPX_FINANCE_STATEMENT_PACKAGE_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        let section = crate::select::setting("ERPX_FINANCE_STATEMENT_PACKAGE_SECTION")
+            .unwrap_or_else(|| "overview".to_owned());
+        return statement_package_route("", slug, &id, &section);
+    }
     crate::select::setting("ERPX_FINANCE_REFUND_ID")
         .and_then(|value| clean_id(&value))
         .map(|id| format!("/finance/{slug}/refund/{id}"))
@@ -4695,9 +4848,9 @@ fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) 
                                     return;
                                 }
                                 failure.set(String::new());
-                                match confirm_port.select(&picked.id, picked.version, *revision.read()) {
-                                    Ok(_) => {
-                                        let path = launch_path(&confirm_company, &confirm_next);
+                                match select_and_store_validated(&*confirm_port, &confirm_company, &picked) {
+                                    Ok(selected) => {
+                                        let path = landing_path(&confirm_company, &confirm_next, &selected.href);
                                         go(&path);
                                         done.set(Some(path));
                                     }
@@ -4771,11 +4924,109 @@ fn LaunchView(port: RoleWrap, company: String, next: String, changed: bool) -> E
     }
 }
 
+fn first_use_reports_target(
+    slug: &str,
+    raw: Option<&str>,
+    hint: Option<String>,
+) -> Option<(String, Option<String>, bool)> {
+    if slug.is_empty() {
+        return None;
+    }
+    let raw = raw?;
+    match entry_for(slug, Some(raw.to_owned())) {
+        Entry::Section(Screen::Reports) => Some((
+            raw.split('#').next().unwrap_or_default().to_owned(),
+            hint,
+            false,
+        )),
+        Entry::Link(Link::RoleChoice(role)) | Entry::Link(Link::Launch(role)) => {
+            (entry_for(slug, Some(role.next.clone())) == Entry::Section(Screen::Reports))
+                .then_some((role.next.clone(), Some(role.company.clone()), true))
+        }
+        _ => None,
+    }
+}
+
+#[component]
+fn FirstUseRoleChoice(
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    next: String,
+    hint: Option<String>,
+    explicit: bool,
+) -> Element {
+    let fetch_base = base.clone();
+    let fetch_slug = slug.clone();
+    let fetch_headers = headers.clone();
+    let fetch_hint = hint.clone();
+    let companies = use_resource(move || {
+        let base = fetch_base.clone();
+        let slug = fetch_slug.clone();
+        let headers = fetch_headers.clone();
+        let hint = fetch_hint.clone();
+        async move {
+            let transport = erpx_ui::live_transport();
+            first_use_company_remote(&transport, &base, &slug, &headers, hint.as_deref(), explicit)
+        }
+    });
+    let got = companies.read().clone();
+    match &got {
+        None => rsx! {
+            div { class: "fin-root",
+                section { class: "fin-card", aria_label: "Choose a work role",
+                    p { class: "fin-muted", "Loading\u{2026}" }
+                }
+            }
+        },
+        Some(Err(FirstUseFail::Auth)) => rsx! {
+            div { class: "fin-root",
+                section { class: "fin-card", aria_label: "Finance sign in required",
+                    h2 { class: "fin-h2", "Sign in required" }
+                    p { class: "fin-muted", "Sign in and choose a company workspace to open Finance." }
+                }
+            }
+        },
+        Some(Err(FirstUseFail::Other)) => rsx! {
+            div { class: "fin-root",
+                section { class: "fin-card", aria_label: "Finance work role unavailable",
+                    h2 { class: "fin-h2", "Work role unavailable" }
+                    p { class: "fin-muted", role: "alert", "{FAIL}" }
+                }
+            }
+        },
+        Some(Ok(None)) => rsx! {
+            div { class: "fin-root",
+                section { class: "fin-card", aria_label: "Finance work role unavailable",
+                    h2 { class: "fin-h2", "Work role unavailable" }
+                    p { class: "fin-muted", role: "alert", "{NO_ROLE}" }
+                }
+            }
+        },
+        Some(Ok(Some(company))) => {
+            let role_port: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
+                base.clone(),
+                slug.clone(),
+                headers.clone(),
+                company.clone(),
+                erpx_ui::live_transport(),
+            ));
+            rsx! {
+                div { key: "{Screen::RoleChoice.key()}",
+                    RoleChoiceView { port: RoleWrap(role_port), company: company.clone(), next: next.clone(), changed: false }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn FinanceStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let stand = crate::select::stand("FINANCE");
+    let selector = crate::select::company_selector();
     let fallback = crate::select::context("FINANCE");
+    let fallback_company = fallback.clone().map(|held| held.company().to_owned());
     let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
     let resolved = crate::select::resolve_context(held_context, fallback, denied)
         .ok()
@@ -4796,6 +5047,22 @@ pub fn FinanceStandalone() -> Element {
         move || (scoped, None::<Arc<dyn FinancePort>>)
     });
     let Gate::Open(context) = opened else {
+        let raw = raw_route(&stand.slug);
+        let hint = selector.or(fallback_company);
+        if let Some((next, hint, explicit)) =
+            first_use_reports_target(&stand.slug, raw.as_deref(), hint)
+        {
+            return rsx! {
+                FirstUseRoleChoice {
+                    base: stand.base.clone(),
+                    slug: stand.slug.clone(),
+                    headers: stand.headers.clone(),
+                    next,
+                    hint,
+                    explicit,
+                }
+            };
+        }
         return rsx! {
             div { class: "fin-root",
                 section { class: "fin-card", aria_label: "Finance sign in required",
@@ -5379,6 +5646,41 @@ pub fn FinanceStandalone() -> Element {
     let mut expense_id = use_signal(|| linked_expense.clone().map(|(id, _)| id));
     let mut expense_section = use_signal(|| linked_expense.clone().map(|(_, section)| section));
     let mut seen_entry = use_signal(|| entry.clone());
+    let mut seen_stamp = use_signal(|| stamp.clone());
+    if seen_stamp.read().clone() != stamp {
+        seen_stamp.set(stamp.clone());
+        if seen_entry.read().clone() == entry {
+            seen_entry.set(entry.clone());
+            let held_screen = *screen.read();
+            if matches!(
+                held_screen,
+                Screen::SalesReceipt | Screen::BankStatement | Screen::StatementPackage
+            ) {
+                screen.set(linked_screen);
+            }
+        }
+        sales_receipt_text.set(linked_sales_receipt.clone().unwrap_or_default());
+        sales_receipt_id.set(linked_sales_receipt.clone());
+        sales_tab.set(linked_sales_tab.clone());
+        bank_statement_text.set(
+            linked_bank_statement
+                .clone()
+                .map(|(id, _)| id)
+                .unwrap_or_default(),
+        );
+        bank_statement_id.set(linked_bank_statement.clone().map(|(id, _)| id));
+        bank_statement_section
+            .set(linked_bank_statement.clone().map(|(_, section)| section));
+        statement_package_text.set(
+            linked_statement_package
+                .clone()
+                .map(|(id, _)| id)
+                .unwrap_or_default(),
+        );
+        statement_package_id.set(linked_statement_package.clone().map(|(id, _)| id));
+        statement_package_section
+            .set(linked_statement_package.clone().map(|(_, section)| section));
+    }
     let _seen_route = route_tick;
     let effect_entry = entry.clone();
     use_effect(move || {
@@ -5611,6 +5913,106 @@ pub fn FinanceStandalone() -> Element {
             }
         }
     });
+    let mut access_epoch = use_signal(|| 0u64);
+    let mut seen_access_stamp = use_signal(|| stamp.clone());
+    let mut seen_access_route = use_signal(|| route_tick);
+    if seen_access_stamp.read().clone() != stamp || *seen_access_route.read() != route_tick {
+        seen_access_stamp.set(stamp.clone());
+        seen_access_route.set(route_tick);
+        let next_access = access_epoch.read().wrapping_add(1);
+        access_epoch.set(next_access);
+    }
+    let access_memo = role_memo;
+    let access_screen = screen;
+    let access_tick = access_epoch;
+    let access_stamp = stamp.clone();
+    let access_fetch_company = context.company().to_owned();
+    let access_resource = use_resource(move || {
+        let p = access_memo.read().1.clone();
+        let current = *access_screen.read();
+        let tag = AccessTag {
+            epoch: *access_tick.read(),
+            company: access_fetch_company.clone(),
+            stamp: access_stamp.clone(),
+        };
+        async move {
+            if !sensitive_screen(current) {
+                return None;
+            }
+            match p {
+                Some(p) => Some(AccessResult {
+                    tag,
+                    result: p.list(),
+                }),
+                None => None,
+            }
+        }
+    });
+    let access_company = context.company().to_owned();
+    let access_tag_now = AccessTag {
+        epoch: *access_epoch.read(),
+        company: access_company.clone(),
+        stamp: stamp.clone(),
+    };
+    let access_got = access_resource.read().clone();
+    let access_now = access_gate(
+        &access_got,
+        &access_tag_now,
+        sensitive_screen(*screen.read()),
+    );
+    let access_fetch_company = match &access_got {
+        Some(Some(tagged)) => Some(tagged.tag.company.clone()),
+        _ => None,
+    }
+    .unwrap_or_else(|| access_company.clone());
+    let access_next = raw_route(&slug).unwrap_or_default();
+    let access_key = format!(
+        "{}-{}-{}-{}",
+        Screen::RoleChoice.key(),
+        access_tag_now.epoch,
+        access_tag_now.company,
+        access_tag_now.stamp
+    );
+    let mut access_retry_epoch = access_epoch;
+    let access_retry = Callback::new(move |_: ()| {
+        let next_access = access_retry_epoch.read().wrapping_add(1);
+        access_retry_epoch.set(next_access);
+    });
+    let mut clear_sales_receipt_text = sales_receipt_text;
+    let mut clear_sales_receipt_id = sales_receipt_id;
+    let mut clear_bank_statement_text = bank_statement_text;
+    let mut clear_bank_statement_id = bank_statement_id;
+    let mut clear_bank_statement_section = bank_statement_section;
+    let mut clear_statement_package_text = statement_package_text;
+    let mut clear_statement_package_id = statement_package_id;
+    let mut clear_statement_package_section = statement_package_section;
+    let access_clear_screen = screen;
+    let access_clear_resource = access_resource;
+    let access_clear_epoch = access_epoch;
+    let access_clear_company = access_company.clone();
+    let access_clear_stamp = stamp.clone();
+    use_effect(move || {
+        let got = access_clear_resource.read().clone();
+        let current = AccessTag {
+            epoch: *access_clear_epoch.read(),
+            company: access_clear_company.clone(),
+            stamp: access_clear_stamp.clone(),
+        };
+        if access_clears(
+            &got,
+            &current,
+            sensitive_screen(*access_clear_screen.read()),
+        ) {
+            clear_sales_receipt_text.set(String::new());
+            clear_sales_receipt_id.set(None);
+            clear_bank_statement_text.set(String::new());
+            clear_bank_statement_id.set(None);
+            clear_bank_statement_section.set(None);
+            clear_statement_package_text.set(String::new());
+            clear_statement_package_id.set(None);
+            clear_statement_package_section.set(None);
+        }
+    });
     let active = *screen.read();
     let open_invoice = invoice_id.read().clone();
     let open_invoice_section = invoice_section
@@ -5660,9 +6062,33 @@ pub fn FinanceStandalone() -> Element {
         let Some(route) = sales_receipt_route(&current, &sales_receipt_slug, &id) else {
             return;
         };
+        sales_tab.set(Some("receipts".to_owned()));
         sales_receipt_text.set(id.clone());
         sales_receipt_id.set(Some(id));
         screen.set(Screen::SalesReceipt);
+        push_route(&route);
+    });
+    let sales_receipt_back_slug = slug.clone();
+    let sales_receipt_back_cb = Callback::new(move |_: ()| {
+        let Some(current) = raw_route(&sales_receipt_back_slug) else {
+            return;
+        };
+        let Some(route) = sales_receipts_route(&current, &sales_receipt_back_slug) else {
+            return;
+        };
+        sales_tab.set(Some("receipts".to_owned()));
+        screen.set(Screen::Sales);
+        push_route(&route);
+    });
+    let statement_package_back_slug = slug.clone();
+    let statement_package_back_cb = Callback::new(move |_: ()| {
+        let Some(current) = raw_route(&statement_package_back_slug) else {
+            return;
+        };
+        let Some(route) = reports_route(&current, &statement_package_back_slug) else {
+            return;
+        };
+        screen.set(Screen::Reports);
         push_route(&route);
     });
     let open_cash_forecast = cash_forecast_id.read().clone();
@@ -6254,13 +6680,35 @@ pub fn FinanceStandalone() -> Element {
                 }
             }
         },
-        Screen::StatementPackage => rsx! {
-            { lookup("Statement package", "Open statement package", statement_package_text, statement_package_id) }
-            if let Some(id) = &open_statement_package {
-                div { key: "{statement_package_key}",
-                    StatementPackageView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_statement_package_section.clone() }
+        Screen::StatementPackage => match access_now {
+            AccessGate::Revoked => rsx! {
+                div { class: "fin-card", role: "alert",
+                    p { class: "fin-muted", "{CHANGED}" }
                 }
-            }
+            },
+            AccessGate::Unselected => rsx! {
+                div { key: "{access_key}",
+                    RoleChoiceView { port: RoleWrap(role_port.clone()), company: access_fetch_company.clone(), next: access_next.clone(), changed: false }
+                }
+            },
+            AccessGate::Checking => rsx! {
+                p { class: "fin-muted", "Checking access\u{2026}" }
+            },
+            AccessGate::Unavailable => rsx! {
+                p { class: "fin-muted", role: "alert", "{FAIL}" }
+                button { class: "fin-btn fin-btn-ghost", onclick: move |_| access_retry.call(()), "Check again" }
+            },
+            AccessGate::Live => rsx! {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| statement_package_back_cb.call(()), "Back to reports" }
+                }
+                { lookup("Statement package", "Open statement package", statement_package_text, statement_package_id) }
+                if let Some(id) = &open_statement_package {
+                    div { key: "{statement_package_key}",
+                        StatementPackageView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_statement_package_section.clone() }
+                    }
+                }
+            },
         },
         Screen::ThaiDocument => rsx! {
             { lookup("Thai document", "Open Thai document", thai_document_text, thai_document_id) }
@@ -6278,13 +6726,32 @@ pub fn FinanceStandalone() -> Element {
                 }
             }
         },
-        Screen::BankStatement => rsx! {
-            { lookup("Bank statement", "Open bank statement", bank_statement_text, bank_statement_id) }
-            if let Some(id) = &open_bank_statement {
-                div { key: "{bank_statement_key}",
-                    BankStatementView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_bank_statement_section.clone() }
+        Screen::BankStatement => match access_now {
+            AccessGate::Revoked => rsx! {
+                div { class: "fin-card", role: "alert",
+                    p { class: "fin-muted", "{CHANGED}" }
                 }
-            }
+            },
+            AccessGate::Unselected => rsx! {
+                div { key: "{access_key}",
+                    RoleChoiceView { port: RoleWrap(role_port.clone()), company: access_fetch_company.clone(), next: access_next.clone(), changed: false }
+                }
+            },
+            AccessGate::Checking => rsx! {
+                p { class: "fin-muted", "Checking access\u{2026}" }
+            },
+            AccessGate::Unavailable => rsx! {
+                p { class: "fin-muted", role: "alert", "{FAIL}" }
+                button { class: "fin-btn fin-btn-ghost", onclick: move |_| access_retry.call(()), "Check again" }
+            },
+            AccessGate::Live => rsx! {
+                { lookup("Bank statement", "Open bank statement", bank_statement_text, bank_statement_id) }
+                if let Some(id) = &open_bank_statement {
+                    div { key: "{bank_statement_key}",
+                        BankStatementView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_bank_statement_section.clone() }
+                    }
+                }
+            },
         },
         Screen::BankProfile => rsx! {
             { lookup("Bank profile", "Open bank profile", bank_profile_text, bank_profile_id) }
@@ -6302,10 +6769,29 @@ pub fn FinanceStandalone() -> Element {
                 }
             }
         },
-        Screen::Reports => rsx! {
-            div { key: "{Screen::Reports.key()}-{stamp}",
-                ReportsView { port: view.clone(), slug: slug.clone() }
-            }
+        Screen::Reports => match access_now {
+            AccessGate::Revoked => rsx! {
+                div { class: "fin-card", role: "alert",
+                    p { class: "fin-muted", "{CHANGED}" }
+                }
+            },
+            AccessGate::Unselected => rsx! {
+                div { key: "{access_key}",
+                    RoleChoiceView { port: RoleWrap(role_port.clone()), company: access_fetch_company.clone(), next: access_next.clone(), changed: false }
+                }
+            },
+            AccessGate::Checking => rsx! {
+                p { class: "fin-muted", "Checking access\u{2026}" }
+            },
+            AccessGate::Unavailable => rsx! {
+                p { class: "fin-muted", role: "alert", "{FAIL}" }
+                button { class: "fin-btn fin-btn-ghost", onclick: move |_| access_retry.call(()), "Check again" }
+            },
+            AccessGate::Live => rsx! {
+                div { key: "{Screen::Reports.key()}-{stamp}",
+                    ReportsView { port: view.clone(), slug: slug.clone() }
+                }
+            },
         },
         Screen::Sales => rsx! {
             div { key: "{Screen::Sales.key()}-{stamp}",
@@ -6332,13 +6818,35 @@ pub fn FinanceStandalone() -> Element {
                 TaxPackagesView { port: view.clone(), slug: slug.clone() }
             }
         },
-        Screen::SalesReceipt => rsx! {
-            { lookup("Sales receipt", "Open sales receipt", sales_receipt_text, sales_receipt_id) }
-            if let Some(id) = &open_sales_receipt {
-                div { key: "{sales_receipt_key}",
-                    SalesReceiptView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+        Screen::SalesReceipt => match access_now {
+            AccessGate::Revoked => rsx! {
+                div { class: "fin-card", role: "alert",
+                    p { class: "fin-muted", "{CHANGED}" }
                 }
-            }
+            },
+            AccessGate::Unselected => rsx! {
+                div { key: "{access_key}",
+                    RoleChoiceView { port: RoleWrap(role_port.clone()), company: access_fetch_company.clone(), next: access_next.clone(), changed: false }
+                }
+            },
+            AccessGate::Checking => rsx! {
+                p { class: "fin-muted", "Checking access\u{2026}" }
+            },
+            AccessGate::Unavailable => rsx! {
+                p { class: "fin-muted", role: "alert", "{FAIL}" }
+                button { class: "fin-btn fin-btn-ghost", onclick: move |_| access_retry.call(()), "Check again" }
+            },
+            AccessGate::Live => rsx! {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| sales_receipt_back_cb.call(()), "Back to sales receipts" }
+                }
+                { lookup("Sales receipt", "Open sales receipt", sales_receipt_text, sales_receipt_id) }
+                if let Some(id) = &open_sales_receipt {
+                    div { key: "{sales_receipt_key}",
+                        SalesReceiptView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                }
+            },
         },
         Screen::App => rsx! {
             div { key: "{Screen::App.key()}-{stamp}",
@@ -6632,12 +7140,14 @@ pub fn FinanceStandalone() -> Element {
 #[cfg(test)]
 mod screen_tests {
     use super::{
-        AppView, Entry, FinancePort, Gate, Link, Port, RET_DEFAULT, SCREEN_TAB_IDS, Screen,
-        NewInvoicePreseed, accrual_section, clean_aging_bucket_id, clean_id, detail_key, detail_stamp,
-        entry_for, expense_ret_href, follow, new_invoice_preseed_from_raw,
+        AccessGate, AccessResult, AccessTag, AppView, Entry, FinancePort, Gate, Link, Port, RET_DEFAULT, SCREEN_TAB_IDS, Screen,
+        NewInvoicePreseed, accrual_section, access_clears, access_gate, clean_aging_bucket_id, clean_id, detail_key, detail_stamp,
+        entry_for, expense_ret_href, first_use_reports_target, follow,
+        new_invoice_preseed_from_raw,
         gate, id_ok, launch_key, pct_decode, port_scope, ret_filters, role_choice_key, rove,
+        sensitive_screen,
     };
-    use crate::role_choice::RoleEntry;
+    use crate::role_choice::{RoleEntry, RoleError, RoleList, RoleOption};
     use dioxus::dioxus_vdom::{AttributeValue, Mutation, Mutations};
     use dioxus::prelude::{Element, Key, NamedKey, Props, VirtualDom, dioxus_signals, dioxus_vdom, rsx};
 
@@ -7105,6 +7615,31 @@ mod screen_tests {
             .find("launch.company == context.company()")
             .expect("launch gate");
         assert!(gate_at < launch_at);
+    }
+
+    #[test]
+    fn role_confirm_delegates_selection_and_storage_before_navigation() {
+        let source = include_str!("finance.rs");
+        let start = source.find("fn RoleChoiceView").expect("role choice view");
+        let rest = &source[start..];
+        let view = &rest[..rest.find("fn LaunchView").expect("launch view")];
+        let select_at = view
+            .find("select_and_store_validated(&*confirm_port, &confirm_company, &picked)")
+            .expect("store validated");
+        let ok_at = view.find("Ok(selected) => {").expect("selected branch");
+        assert!(view.contains("landing_path(&confirm_company, &confirm_next, &selected.href)"));
+        assert!(!view.contains("launch_path(&confirm_company, &confirm_next)"));
+        assert!(!view.contains("confirm_port.select("));
+        assert!(!view.contains("Ok(_) => {"));
+        let go_at = view.find("go(&path);").expect("navigate");
+        assert!(select_at < ok_at && ok_at < go_at);
+        assert_eq!(
+            view.matches("select_and_store_validated(&*confirm_port, &confirm_company, &picked)")
+                .count(),
+            1
+        );
+        assert!(view.contains("if !pick_valid {"));
+        assert!(view.contains("Err(RoleError::Conflict(_)) => {"));
     }
 
     #[test]
@@ -10373,6 +10908,142 @@ mod screen_tests {
     }
 
     #[test]
+    fn native_receipt_and_statement_transitions_keep_scoped_rust_state_routes() {
+        assert_eq!(
+            super::sales_receipts_route(
+                "/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+                "acme"
+            ),
+            Some("/holdings/acme/finance/documents/sales/receipts".to_owned())
+        );
+        assert_eq!(
+            super::sales_receipts_route(
+                "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1?access_token=synthetic",
+                "acme"
+            ),
+            Some("/blitz/holdings/acme/finance/documents/sales/receipts".to_owned())
+        );
+        assert_eq!(
+            super::sales_receipts_route("", "acme"),
+            Some("/holdings/acme/finance/documents/sales/receipts".to_owned())
+        );
+        for current in [
+            "/holdings/other/finance/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/finance/sales/settings",
+            "/dom/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            "/dom/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+        ] {
+            assert_eq!(super::sales_receipts_route(current, "acme"), None, "{current}");
+        }
+        assert_eq!(super::sales_receipts_route("", "has space"), None);
+        assert_eq!(super::sales_receipts_route("", ""), None);
+        assert_eq!(
+            super::statement_package_route("", "acme", "pkg-1", "overview"),
+            Some("/holdings/acme/finance/reports/statement-packages/pkg-1/overview".to_owned())
+        );
+        assert_eq!(
+            super::statement_package_route(
+                "/holdings/acme/finance/reports",
+                "acme",
+                "pkg-1",
+                "overview"
+            ),
+            Some("/holdings/acme/finance/reports/statement-packages/pkg-1/overview".to_owned())
+        );
+        assert_eq!(
+            super::statement_package_route(
+                "/blitz/holdings/acme/finance/reports?access_token=synthetic",
+                "acme",
+                "pkg-1",
+                "overview"
+            ),
+            Some("/blitz/holdings/acme/finance/reports/statement-packages/pkg-1/overview".to_owned())
+        );
+        for (current, slug, id, section) in [
+            ("/holdings/other/finance/reports", "acme", "pkg-1", "overview"),
+            ("/holdings/acme/finance/reports", "other", "pkg-1", "overview"),
+            ("/holdings/acme/finance/reports", "acme", "has space", "overview"),
+            ("/holdings/acme/finance/reports", "acme", "", "overview"),
+            ("/holdings/acme/finance/reports", "acme", "pkg-1", "history"),
+            ("/holdings/acme/finance/reports", "acme", "pkg-1", "Overview"),
+            ("/holdings/acme/finance/reports", "acme", "pkg-1", ""),
+            ("/dom/dom/holdings/acme/finance/reports", "acme", "pkg-1", "overview"),
+            ("/holdings/acme/finance/sales", "acme", "pkg-1", "overview"),
+        ] {
+            assert_eq!(
+                super::statement_package_route(current, slug, id, section),
+                None,
+                "{current} {slug} {id} {section}"
+            );
+        }
+        assert_eq!(
+            super::reports_route(
+                "/holdings/acme/finance/reports/statement-packages/pkg-1/overview",
+                "acme"
+            ),
+            Some("/holdings/acme/finance/reports".to_owned())
+        );
+        assert_eq!(
+            super::reports_route("/dom/holdings/acme/finance/reports?access_token=synthetic", "acme"),
+            Some("/dom/holdings/acme/finance/reports".to_owned())
+        );
+        for current in [
+            "/holdings/other/finance/reports/statement-packages/pkg-1/overview",
+            "/holdings/acme/finance/sales",
+            "/blitz/blitz/holdings/acme/finance/reports",
+        ] {
+            assert_eq!(super::reports_route(current, "acme"), None, "{current}");
+        }
+        assert_eq!(super::reports_route("", "has space"), None);
+        for route in [
+            super::sales_receipts_route("", "acme"),
+            super::statement_package_route("", "acme", "pkg-1", "overview"),
+            super::reports_route("", "acme"),
+        ] {
+            let route = route.expect("scoped route");
+            assert!(!route.contains("synthetic"), "{route}");
+            assert_ne!(super::entry_for("acme", Some(route.clone())), Entry::Unavailable, "{route}");
+            assert_eq!(super::entry_for("other", Some(route.clone())), Entry::Unavailable, "{route}");
+        }
+        let source = include_str!("finance.rs");
+        assert!(source.contains("let Some(route) = sales_receipt_route(&current, &sales_receipt_slug, &id) else"));
+        assert!(!source.contains("route.is_none() && cfg!(target_arch = \"wasm32\")"));
+        assert!(source.contains("sales_receipts_route(&current, &sales_receipt_back_slug)"));
+        let back_start = source.find("let sales_receipt_back_cb").expect("receipt back callback");
+        let back_end = source[back_start..]
+            .find("let statement_package_back_slug")
+            .expect("receipt back slice end")
+            + back_start;
+        let back_cb = &source[back_start..back_end];
+        assert!(back_cb.contains("let Some(current) = raw_route(&sales_receipt_back_slug) else"));
+        assert!(back_cb.contains("let Some(route) = sales_receipts_route(&current, &sales_receipt_back_slug) else"));
+        let route_at = back_cb.find("sales_receipts_route(&current, &sales_receipt_back_slug)").expect("receipt back route");
+        let tab_at = back_cb.find("sales_tab.set(").expect("receipt back tab");
+        let screen_at = back_cb.find("screen.set(Screen::Sales)").expect("receipt back screen");
+        assert!(route_at < tab_at, "receipt back route must build before sales_tab mutation");
+        assert!(route_at < screen_at, "receipt back route must build before screen mutation");
+        let pkg_back_start = source.find("let statement_package_back_cb").expect("package back callback");
+        let pkg_back_end = source[pkg_back_start..]
+            .find("let open_cash_forecast")
+            .expect("package back slice end")
+            + pkg_back_start;
+        let pkg_back_cb = &source[pkg_back_start..pkg_back_end];
+        assert!(pkg_back_cb.contains("let Some(current) = raw_route(&statement_package_back_slug) else"));
+        assert!(pkg_back_cb.contains("let Some(route) = reports_route(&current, &statement_package_back_slug) else"));
+        let pkg_route_at = pkg_back_cb.find("reports_route(&current, &statement_package_back_slug)").expect("package back route");
+        let pkg_screen_at = pkg_back_cb.find("screen.set(Screen::Reports)").expect("package back screen");
+        assert!(pkg_route_at < pkg_screen_at, "package back route must build before screen mutation");
+        assert!(source.contains("reports_route(&current, &statement_package_back_slug)"));
+        assert!(source.contains("screen.set(Screen::Sales)"));
+        assert!(source.contains("screen.set(Screen::Reports)"));
+        assert!(source.contains("\"Back to sales receipts\""));
+        assert!(source.contains("\"Back to reports\""));
+        assert!(source.contains("ERPX_FINANCE_SALES_RECEIPT_ID"));
+        assert!(source.contains("ERPX_FINANCE_STATEMENT_PACKAGE_ID"));
+        assert!(source.contains("statement_package_route(\"\", slug, &id, &section)"));
+    }
+
+    #[test]
     fn canonical_period_close_links_open_typed_period_in_matching_workspace() {
         let link = Entry::Link(Link::PeriodClose(
             "per-1".to_owned(),
@@ -12858,6 +13529,18 @@ mod screen_tests {
             "/holdings/acme/branches//finance/reports",
             "/holdings/acme/branches/../finance/reports",
             "/holdings/acme/departments//finance/reports",
+            "/holdings/acme/branches/Bangkok/finance/reports",
+            "/holdings/acme/branches/bangkok.v2/finance/reports",
+            "/holdings/acme/departments/Sales/finance/reports",
+            "/holdings/acme/branches/bangkok/departments/sales.v2/finance/reports",
+            "/holdings/acme/finance/reports?recordSection=history",
+            "/holdings/acme/finance/reports?RECORDSECTION=overview",
+            "/holdings/acme/finance/reports?recordSection%20=overview",
+            "/holdings/acme/finance/reports?x=1;recordSection=history",
+            "/holdings/acme/finance/reports?recordSection=overview&recordSection=overview",
+            "/holdings/acme/finance/reports?%72ecordSection=overview",
+            "/holdings/acme/finance/reports#recordSection=history",
+            "/holdings/acme/finance/reports?tab=rows#recordSection=history",
             "/holdings/other/finance/setup/checklist",
             "/holdings/other/@record/finance/setup/checklist",
             "/holdings/acme/finance/setup/checklist/",
@@ -12881,8 +13564,19 @@ mod screen_tests {
             Entry::Unavailable
         );
         assert_eq!(
+            entry_for("ACME", Some("/holdings/ACME/finance/reports".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
             entry_for("acme", Some("/holdings/acme/finance/reports/company".to_owned())),
             Entry::Section(Screen::Reports)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/finance/reports/company?recordSection=history".to_owned())
+            ),
+            Entry::Unavailable
         );
         assert_eq!(
             entry_for("acme", Some("/holdings/acme/finance/reports/company/extra".to_owned())),
@@ -13996,6 +14690,544 @@ mod screen_tests {
         assert!(!mount.contains("port.read()"));
         assert!(!mount.contains("key: \"fin-journal-{id}\""));
         assert!(!mount.contains("key: \"fin-invoice-{id}\""));
+    }
+
+    #[test]
+    fn receipt_and_bank_statement_state_reset_on_scope_stamp_change() {
+        let base = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let stamp = detail_stamp(&base, Some("u-1"));
+        for changed in [
+            erpx_client::Context::new(
+                "co-other",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("sales".to_owned()),
+            )
+            .expect("context"),
+        ] {
+            assert_ne!(stamp, detail_stamp(&changed, Some("u-1")));
+        }
+        assert_ne!(stamp, detail_stamp(&base, Some("u-2")));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/finance/acme/documents/sales/receipts/rcpt-1".to_owned())
+            ),
+            Entry::Link(Link::SalesReceipt("rcpt-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/finance/cash/records/bank_statement/stmt-1/overview"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::BankStatement(
+                "stmt-1".to_owned(),
+                "overview".to_owned()
+            ))
+        );
+        let source = include_str!("finance.rs");
+        let start = source.find("pub fn FinanceStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let mut seen_stamp = use_signal(|| stamp.clone());"));
+        assert!(mount.contains("seen_stamp.read().clone() != stamp"));
+        assert!(mount.contains("seen_entry.read().clone() == entry"));
+        assert!(mount.contains("sales_receipt_text.set(linked_sales_receipt.clone().unwrap_or_default());"));
+        assert!(mount.contains("sales_receipt_id.set(linked_sales_receipt.clone());"));
+        assert!(mount.contains("sales_tab.set(linked_sales_tab.clone());"));
+        assert!(mount.contains("bank_statement_text.set("));
+        assert!(mount.contains("bank_statement_id.set(linked_bank_statement.clone().map(|(id, _)| id));"));
+        assert!(mount.contains("bank_statement_section\n            .set(linked_bank_statement.clone().map(|(_, section)| section));"));
+        let sync_at = mount.find("let mut seen_stamp").expect("stamp sync");
+        let effect_at = mount.find("use_effect").expect("route effect");
+        let open_at = mount.find("let open_sales_receipt").expect("open receipt");
+        let callback_at = mount.find("let sales_receipt_cb").expect("receipt callback");
+        assert!(sync_at < effect_at);
+        assert!(sync_at < open_at);
+        assert!(sync_at < callback_at);
+    }
+
+    #[test]
+    fn statement_package_state_reset_on_scope_stamp_change() {
+        let base = erpx_client::Context::new(
+            "co-acme",
+            "as-7",
+            4,
+            2,
+            Some("main".to_owned()),
+            Some("ops".to_owned()),
+        )
+        .expect("context");
+        let stamp = detail_stamp(&base, Some("u-1"));
+        for changed in [
+            erpx_client::Context::new(
+                "co-other",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-8",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("ops".to_owned()),
+            )
+            .expect("context"),
+            erpx_client::Context::new(
+                "co-acme",
+                "as-7",
+                4,
+                2,
+                Some("main".to_owned()),
+                Some("sales".to_owned()),
+            )
+            .expect("context"),
+        ] {
+            assert_ne!(stamp, detail_stamp(&changed, Some("u-1")));
+        }
+        assert_ne!(stamp, detail_stamp(&base, Some("u-2")));
+        assert_ne!(stamp, detail_stamp(&base, None));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/finance/reports/statement-packages/pkg-1/overview"
+                        .to_owned()
+                )
+            ),
+            Entry::Link(Link::StatementPackage(
+                "pkg-1".to_owned(),
+                "overview".to_owned()
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "other",
+                Some(
+                    "/holdings/acme/finance/reports/statement-packages/pkg-1/overview"
+                        .to_owned()
+                )
+            ),
+            Entry::Unavailable
+        );
+        let source = include_str!("finance.rs");
+        let start = source.find("pub fn FinanceStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let mut seen_stamp = use_signal(|| stamp.clone());"));
+        assert!(mount.contains("seen_stamp.read().clone() != stamp"));
+        assert!(mount.contains("seen_entry.read().clone() == entry"));
+        assert!(mount.contains("Screen::SalesReceipt | Screen::BankStatement | Screen::StatementPackage"));
+        assert!(mount.contains("statement_package_text.set("));
+        assert!(mount.contains("statement_package_id.set(linked_statement_package.clone().map(|(id, _)| id));"));
+        assert!(mount.contains("statement_package_section\n            .set(linked_statement_package.clone().map(|(_, section)| section));"));
+        let sync_at = mount.find("let mut seen_stamp").expect("stamp sync");
+        let effect_at = mount.find("use_effect").expect("route effect");
+        let open_at = mount.find("let open_statement_package").expect("open package");
+        let callback_at = mount.find("let statement_package_back_cb").expect("package callback");
+        assert!(sync_at < effect_at);
+        assert!(sync_at < open_at);
+        assert!(sync_at < callback_at);
+    }
+
+    fn access_list(valid: bool, company: &str, selected: Option<(&str, i64)>) -> RoleList {
+        RoleList {
+            options: vec![RoleOption {
+                id: "as-1".to_owned(),
+                version: 2,
+                label: "Manager".to_owned(),
+                href: "/holdings/acme/home".to_owned(),
+            }],
+            revision: if selected.is_some() { 7 } else { 0 },
+            selected: selected.map(|(id, _)| id.to_owned()),
+            selected_version: selected.map(|(_, version)| version).unwrap_or(0),
+            valid,
+            company: company.to_owned(),
+        }
+    }
+
+    fn access_tag() -> AccessTag {
+        AccessTag {
+            epoch: 3,
+            company: "co-acme".to_owned(),
+            stamp: "stamp-1".to_owned(),
+        }
+    }
+
+    fn access_got(result: Result<RoleList, RoleError>) -> Option<Option<AccessResult>> {
+        Some(Some(AccessResult {
+            tag: access_tag(),
+            result,
+        }))
+    }
+
+    #[test]
+    fn sensitive_screens_require_a_live_assignment_gate() {
+        assert!(sensitive_screen(Screen::SalesReceipt));
+        assert!(sensitive_screen(Screen::BankStatement));
+        assert!(sensitive_screen(Screen::StatementPackage));
+        assert!(!sensitive_screen(Screen::Home));
+        assert!(sensitive_screen(Screen::Reports));
+        assert!(!sensitive_screen(Screen::Sales));
+
+        let tag = access_tag();
+        let live = access_list(true, "co-acme", Some(("as-1", 2)));
+        assert_eq!(
+            access_gate(&access_got(Ok(live.clone())), &tag, true),
+            AccessGate::Live
+        );
+        assert_eq!(
+            access_gate(&access_got(Ok(live)), &tag, false),
+            AccessGate::Live
+        );
+        assert_eq!(access_gate(&None, &tag, true), AccessGate::Checking);
+        assert_eq!(
+            access_gate(&Some(None), &tag, true),
+            AccessGate::Checking
+        );
+        assert_eq!(access_gate(&None, &tag, false), AccessGate::Live);
+
+        let revoked = access_list(false, "co-acme", Some(("as-1", 2)));
+        assert_eq!(
+            access_gate(&access_got(Ok(revoked)), &tag, true),
+            AccessGate::Revoked
+        );
+        let foreign = access_list(true, "co-other", Some(("as-1", 2)));
+        assert_eq!(
+            access_gate(&access_got(Ok(foreign)), &tag, true),
+            AccessGate::Revoked
+        );
+        let shrunk = access_list(true, "co-acme", Some(("as-9", 1)));
+        assert_eq!(
+            access_gate(&access_got(Ok(shrunk)), &tag, true),
+            AccessGate::Revoked
+        );
+        assert_eq!(
+            access_gate(
+                &access_got(Err(RoleError::Unauthenticated("expired".to_owned()))),
+                &tag,
+                true,
+            ),
+            AccessGate::Revoked
+        );
+        assert_eq!(
+            access_gate(
+                &access_got(Err(RoleError::Transport("offline".to_owned()))),
+                &tag,
+                true,
+            ),
+            AccessGate::Unavailable
+        );
+    }
+
+    #[test]
+    fn unselected_authorized_deep_link_routes_to_role_choice_without_clearing() {
+        let tag = access_tag();
+        let unselected = access_list(false, "co-acme", None);
+        let got = access_got(Ok(unselected));
+        assert_eq!(
+            access_gate(&got, &tag, true),
+            AccessGate::Unselected
+        );
+        assert!(!access_clears(&got, &tag, true));
+        for screen in [
+            Screen::SalesReceipt,
+            Screen::BankStatement,
+            Screen::StatementPackage,
+            Screen::Reports,
+        ] {
+            assert_eq!(
+                access_gate(&got, &tag, sensitive_screen(screen)),
+                AccessGate::Unselected,
+                "{screen:?}"
+            );
+        }
+        let mut empty = access_list(false, "co-acme", None);
+        empty.options.clear();
+        assert_eq!(
+            access_gate(&access_got(Ok(empty)), &tag, true),
+            AccessGate::Revoked
+        );
+        assert!(access_clears(
+            &access_got(Ok(access_list(false, "co-acme", Some(("as-1", 2))))),
+            &tag,
+            true,
+        ));
+    }
+
+    #[test]
+    fn genuine_first_use_unselected_and_invalid_states_stay_revoked() {
+        let tag = access_tag();
+        let genuine = access_got(Ok(access_list(false, "co-acme", None)));
+        assert_eq!(
+            access_gate(&genuine, &tag, sensitive_screen(Screen::Reports)),
+            AccessGate::Unselected
+        );
+        assert!(!access_clears(&genuine, &tag, true));
+        let mut expired = access_list(false, "co-acme", None);
+        expired.revision = 7;
+        assert_eq!(
+            access_gate(&access_got(Ok(expired)), &tag, true),
+            AccessGate::Revoked
+        );
+        assert_eq!(
+            access_gate(&access_got(Ok(access_list(true, "co-acme", None))), &tag, true),
+            AccessGate::Revoked
+        );
+        assert_eq!(
+            access_gate(&access_got(Ok(access_list(false, "co-other", None))), &tag, true),
+            AccessGate::Revoked
+        );
+        let mut stamped = access_list(false, "co-acme", None);
+        stamped.selected_version = 2;
+        assert_eq!(
+            access_gate(&access_got(Ok(stamped)), &tag, true),
+            AccessGate::Revoked
+        );
+    }
+
+    #[test]
+    fn first_use_reports_target_supports_only_reports_and_explicit_hints() {
+        let route = super::reports_route("", "acme").expect("reports route");
+        assert_eq!(
+            first_use_reports_target("acme", Some(&route), Some("co-acme".to_owned())),
+            Some((route.clone(), Some("co-acme".to_owned()), false))
+        );
+        let escaped = route.replace('/', "%2F");
+        assert_eq!(
+            first_use_reports_target(
+                "acme",
+                Some(&format!("/choose-work-role?companyId=co-acme&next={escaped}")),
+                None,
+            ),
+            Some((route.clone(), Some("co-acme".to_owned()), true))
+        );
+        assert_eq!(
+            first_use_reports_target(
+                "acme",
+                Some(&format!("/launch?companyId=co-acme&next={escaped}")),
+                None,
+            ),
+            Some((route, Some("co-acme".to_owned()), true))
+        );
+        for raw in [
+            "/holdings/acme/home",
+            "/holdings/other/finance/reports",
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome",
+            "/holdings/acme/finance/does-not-exist",
+        ] {
+            assert_eq!(
+                first_use_reports_target("acme", Some(raw), None),
+                None,
+                "unsupported first-use target must fail closed: {raw}"
+            );
+        }
+        assert_eq!(first_use_reports_target("", Some("/holdings/acme/finance/reports"), None), None);
+        assert_eq!(first_use_reports_target("acme", None, None), None);
+        let source = include_str!("finance.rs");
+        let start = source.find("pub fn FinanceStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let first_use_at = mount.find("first_use_reports_target(&stand.slug").expect("first use");
+        let sign_in_at = mount.find("Sign in required").expect("sign in fallback");
+        assert!(first_use_at < sign_in_at);
+        assert!(source.contains("first_use_company_remote(&transport, &base, &slug, &headers, hint.as_deref(), explicit)"));
+        assert!(source.contains("first_use_unselected(list, company)"));
+    }
+
+    #[test]
+    fn reports_direct_landing_routes_unselected_to_role_choice_and_resumes() {
+        let route = super::reports_route("", "acme").expect("reports route");
+        assert_eq!(
+            super::entry_for("acme", Some(route.clone())),
+            Entry::Section(Screen::Reports),
+            "{route}"
+        );
+        assert!(sensitive_screen(Screen::Reports));
+        let tag = access_tag();
+        let unselected = access_got(Ok(access_list(false, "co-acme", None)));
+        assert_eq!(
+            access_gate(&unselected, &tag, sensitive_screen(Screen::Reports)),
+            AccessGate::Unselected
+        );
+        assert!(!access_clears(&unselected, &tag, sensitive_screen(Screen::Reports)));
+        let revoked = access_got(Ok(access_list(false, "co-acme", Some(("as-1", 2)))));
+        assert_eq!(
+            access_gate(&revoked, &tag, sensitive_screen(Screen::Reports)),
+            AccessGate::Revoked
+        );
+        assert!(access_clears(&revoked, &tag, sensitive_screen(Screen::Reports)));
+        assert_eq!(
+            access_gate(
+                &access_got(Err(RoleError::Unauthenticated("expired".to_owned()))),
+                &tag,
+                sensitive_screen(Screen::Reports),
+            ),
+            AccessGate::Revoked
+        );
+        let live = access_got(Ok(access_list(true, "co-acme", Some(("as-1", 2)))));
+        assert_eq!(
+            access_gate(&live, &tag, sensitive_screen(Screen::Reports)),
+            AccessGate::Live
+        );
+        let source = include_str!("finance.rs");
+        let start = source.find("pub fn FinanceStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("Screen::Reports => match access_now"));
+        assert_eq!(mount.matches("next: access_next.clone()").count(), 4);
+    }
+
+    #[test]
+    fn stale_tagged_access_result_never_applies_gate_or_clearing() {
+        let revoked = access_list(false, "co-acme", Some(("as-1", 2)));
+        let got = access_got(Ok(revoked));
+        for current in [
+            AccessTag {
+                epoch: 4,
+                ..access_tag()
+            },
+            AccessTag {
+                company: "co-other".to_owned(),
+                ..access_tag()
+            },
+            AccessTag {
+                stamp: "stamp-2".to_owned(),
+                ..access_tag()
+            },
+        ] {
+            assert_eq!(
+                access_gate(&got, &current, true),
+                AccessGate::Checking,
+                "{current:?}"
+            );
+            assert!(!access_clears(&got, &current, true), "{current:?}");
+        }
+        let live = access_list(true, "co-acme", Some(("as-1", 2)));
+        let got = access_got(Ok(live));
+        let switched_stamp = AccessTag {
+            stamp: "stamp-2".to_owned(),
+            ..access_tag()
+        };
+        assert_eq!(
+            access_gate(&got, &switched_stamp, true),
+            AccessGate::Checking
+        );
+        let switched_company = AccessTag {
+            company: "co-other".to_owned(),
+            ..access_tag()
+        };
+        assert_eq!(
+            access_gate(&got, &switched_company, true),
+            AccessGate::Checking
+        );
+    }
+
+    #[test]
+    fn synthesized_sensitive_routes_stay_sensitive_and_unselected_without_selection() {
+        let tag = access_tag();
+        let unselected = access_list(false, "co-acme", None);
+        for (route, screen, link) in [
+            (
+                super::sales_receipt_route("", "acme", "rcpt-1"),
+                Screen::SalesReceipt,
+                Link::SalesReceipt("rcpt-1".to_owned()),
+            ),
+            (
+                super::statement_package_route("", "acme", "pkg-1", "overview"),
+                Screen::StatementPackage,
+                Link::StatementPackage("pkg-1".to_owned(), "overview".to_owned()),
+            ),
+        ] {
+            let route = route.expect("synthesized sensitive route");
+            assert_eq!(
+                super::entry_for("acme", Some(route.clone())),
+                Entry::Link(link),
+                "{route}"
+            );
+            assert!(sensitive_screen(screen), "{route}");
+            assert_eq!(
+                access_gate(&access_got(Ok(unselected.clone())), &tag, sensitive_screen(screen)),
+                AccessGate::Unselected,
+                "{route}"
+            );
+            assert!(!access_clears(
+                &access_got(Ok(unselected.clone())),
+                &tag,
+                sensitive_screen(screen),
+            ));
+        }
+        let source = include_str!("finance.rs");
+        assert!(source.contains("sales_receipt_route(\"\", slug, &id)"));
+        assert!(source.contains("statement_package_route(\"\", slug, &id, &section)"));
+    }
+
+    #[test]
+    fn sensitive_screens_revalidate_assignment_and_clear_on_revocation() {
+        let source = include_str!("finance.rs");
+        let start = source.find("pub fn FinanceStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let mut access_epoch = use_signal(|| 0u64);"));
+        assert!(mount.contains("seen_access_stamp.read().clone() != stamp"));
+        assert!(mount.contains("*seen_access_route.read() != route_tick"));
+        assert!(mount.contains("let access_resource = use_resource(move || {"));
+        assert!(mount.contains("Some(p) => Some(AccessResult {"));
+        assert!(mount.contains("epoch: *access_tick.read(),"));
+        assert!(mount.contains("company: access_fetch_company.clone(),"));
+        assert!(mount.contains("stamp: access_stamp.clone(),"));
+        let flat: String = mount.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(flat.contains("access_gate(&access_got,&access_tag_now,"));
+        assert!(mount.contains("company: access_company.clone(),"));
+        assert!(mount.contains("if access_clears("));
+        assert!(mount.contains("clear_sales_receipt_id.set(None);"));
+        assert!(mount.contains("clear_bank_statement_id.set(None);"));
+        assert!(mount.contains("clear_statement_package_id.set(None);"));
+        assert_eq!(mount.matches("AccessGate::Revoked => rsx! {").count(), 4);
+        assert_eq!(mount.matches("AccessGate::Checking => rsx! {").count(), 4);
+        assert_eq!(mount.matches("AccessGate::Unavailable => rsx! {").count(), 4);
+        assert_eq!(mount.matches("AccessGate::Unselected => rsx! {").count(), 4);
+        assert_eq!(
+            mount.matches("RoleChoiceView { port: RoleWrap(role_port.clone()), company: access_fetch_company.clone()").count(),
+            4
+        );
+        assert_eq!(mount.matches("SalesReceiptView { port: view.clone()").count(), 1);
+        assert_eq!(mount.matches("BankStatementView { port: view.clone()").count(), 1);
+        assert_eq!(mount.matches("StatementPackageView { port: view.clone()").count(), 1);
+        assert!(source.contains("selected_still_valid(list, company)"));
+        assert!(source.contains("RoleError::Unauthenticated(_)"));
     }
 
     struct Offline(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
