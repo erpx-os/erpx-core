@@ -192,7 +192,8 @@
       "crm",
       "customer_360",
       "inventory",
-      "support"
+      "support",
+      "ecommerce"
     ]
   },
   {
@@ -204,7 +205,8 @@
       "customer_authority",
       "inventory",
       "support",
-      "marketing"
+      "marketing",
+      "ecommerce"
     ]
   },
   {

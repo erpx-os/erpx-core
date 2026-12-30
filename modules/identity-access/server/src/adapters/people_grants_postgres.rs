@@ -705,6 +705,56 @@ fn digest_binding(key: &str, record: &str) -> String {
     hex::encode(digest.finalize())[..32].to_owned()
 }
 
+#[cfg(test)]
+mod module_names_tests {
+    use super::module_names;
+
+    fn owned(permissions: &[&str]) -> Vec<String> {
+        permissions
+            .iter()
+            .map(|permission| (*permission).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn commerce_permissions_alone_do_not_infer_ecommerce() {
+        assert_eq!(
+            module_names(&owned(&["commerce.read", "commerce.sales"])),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            module_names(&owned(&[
+                "commerce.read",
+                "commerce.sales",
+                "commerce.approve",
+                "module.sales.read",
+                "module.crm.read",
+                "module.customer_360.read",
+                "module.inventory.read",
+            ])),
+            ["sales", "crm", "customer_360", "inventory"]
+        );
+    }
+
+    #[test]
+    fn explicit_ecommerce_module_permission_is_honored() {
+        assert_eq!(
+            module_names(&owned(&["module.sales.read", "module.ecommerce.read"])),
+            ["sales", "ecommerce"]
+        );
+        assert_eq!(
+            module_names(&owned(&[
+                "commerce.read",
+                "commerce.sales",
+                "module.sales.read",
+                "module.ecommerce.read",
+                "module.ecommerce.read",
+            ])),
+            ["sales", "ecommerce"]
+        );
+    }
+}
+
 impl PeopleGrantRepository for PgPeopleGrants<'_> {
     type Error = Error;
 

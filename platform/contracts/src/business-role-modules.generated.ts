@@ -104,7 +104,8 @@ export const businessRoles = {
     "crm",
     "customer_360",
     "inventory",
-    "support"
+    "support",
+    "ecommerce"
   ],
   "sales_manager": [
     "sales",
@@ -113,7 +114,8 @@ export const businessRoles = {
     "customer_authority",
     "inventory",
     "support",
-    "marketing"
+    "marketing",
+    "ecommerce"
   ],
   "purchasing_operator": [
     "procurement",

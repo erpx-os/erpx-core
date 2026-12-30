@@ -238,6 +238,172 @@ mod tests {
         );
     }
 
+    fn sales_catalog() -> WorkModuleCatalog {
+        WorkModuleCatalog::new(vec![
+            BusinessRoleModules {
+                id: "sales_operator".into(),
+                modules: vec![
+                    "sales".into(),
+                    "crm".into(),
+                    "customer_360".into(),
+                    "inventory".into(),
+                    "support".into(),
+                    "ecommerce".into(),
+                ],
+            },
+            BusinessRoleModules {
+                id: "sales_manager".into(),
+                modules: vec![
+                    "sales".into(),
+                    "crm".into(),
+                    "customer_360".into(),
+                    "customer_authority".into(),
+                    "inventory".into(),
+                    "support".into(),
+                    "marketing".into(),
+                    "ecommerce".into(),
+                ],
+            },
+            BusinessRoleModules {
+                id: "finance_preparer".into(),
+                modules: vec!["finance".into()],
+            },
+            BusinessRoleModules {
+                id: "purchasing_operator".into(),
+                modules: vec!["procurement".into(), "inventory".into()],
+            },
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn sales_roles_ecommerce_requires_assignment_intersection() {
+        let catalog = sales_catalog();
+        assert_eq!(
+            catalog.effective_modules(
+                "sales_operator",
+                &["sales".to_owned(), "ecommerce".to_owned()],
+                &["commerce.read".to_owned(), "commerce.sales".to_owned()],
+                false,
+            ),
+            ["sales", "ecommerce"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "sales_manager",
+                &[
+                    "ecommerce".to_owned(),
+                    "marketing".to_owned(),
+                    "finance".to_owned()
+                ],
+                &["commerce.read".to_owned()],
+                false,
+            ),
+            ["ecommerce", "marketing"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "sales_operator",
+                &["sales".to_owned()],
+                &[
+                    "commerce.read".to_owned(),
+                    "commerce.sales".to_owned(),
+                    "module.sales.read".to_owned()
+                ],
+                false,
+            ),
+            ["sales"]
+        );
+        assert!(
+            catalog
+                .effective_modules(
+                    "sales_manager",
+                    &[],
+                    &["commerce.read".to_owned()],
+                    false,
+                )
+                .is_empty()
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "finance_preparer",
+                &["ecommerce".to_owned(), "finance".to_owned()],
+                &["finance.read".to_owned()],
+                false,
+            ),
+            ["finance"]
+        );
+        assert!(
+            catalog
+                .effective_modules(
+                    "purchasing_operator",
+                    &["ecommerce".to_owned()],
+                    &["commerce.read".to_owned()],
+                    false,
+                )
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ecommerce_beta_and_permission_stamps_unchanged() {
+        let catalog = sales_catalog();
+        assert!(
+            catalog
+                .effective_modules(
+                    "sales_operator",
+                    &["ecommerce".to_owned(), "sales".to_owned()],
+                    &["commerce.read".to_owned()],
+                    true,
+                )
+                .is_empty()
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "sales_manager",
+                &["ecommerce".to_owned()],
+                &[
+                    "catalogue.read".to_owned(),
+                    "module.people_payroll.read".to_owned()
+                ],
+                true,
+            ),
+            ["people_payroll", "catalogue"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "sales_operator",
+                &["ecommerce".to_owned()],
+                &["catalogue.read".to_owned()],
+                false,
+            ),
+            ["ecommerce", "catalogue"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "sales_manager",
+                &["ecommerce".to_owned(), "people_payroll".to_owned()],
+                &["module.people_payroll.read".to_owned()],
+                false,
+            ),
+            ["ecommerce", "people_payroll"]
+        );
+        assert_eq!(
+            catalog.effective_modules(
+                "sales_operator",
+                &["sales".to_owned()],
+                &[
+                    "commerce.read".to_owned(),
+                    "commerce.sales".to_owned(),
+                    "module.sales.read".to_owned(),
+                    "catalogue.read".to_owned()
+                ],
+                false,
+            ),
+            ["sales", "catalogue"]
+        );
+    }
+
     #[test]
     fn beta_infrastructure_api_destinations_are_exact_only() {
         for destination in ["catalog/verify", "agent/supplementary-menus"] {

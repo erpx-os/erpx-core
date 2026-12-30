@@ -220,3 +220,106 @@ fn sales_manager_customer_authority_needs_explicit_assignment() {
         )
         .is_empty());
 }
+#[test]
+fn sales_roles_only_ecommerce_via_real_catalog_assigned_intersection() {
+    let catalog = work_module_catalog().unwrap();
+    let granted: Vec<&str> = catalog
+        .definitions()
+        .iter()
+        .filter(|d| d.modules.iter().any(|m| m == "ecommerce"))
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(granted, ["sales_operator", "sales_manager"]);
+    assert_eq!(
+        catalog.effective_modules(
+            "sales_operator",
+            &[
+                "sales".to_owned(),
+                "ecommerce".to_owned(),
+                "finance".to_owned(),
+                "customer_authority".to_owned()
+            ],
+            &["commerce.read".to_owned(), "commerce.sales".to_owned()],
+            false,
+        ),
+        ["sales", "ecommerce"]
+    );
+    assert_eq!(
+        catalog.effective_modules(
+            "sales_manager",
+            &[
+                "ecommerce".to_owned(),
+                "marketing".to_owned(),
+                "finance".to_owned()
+            ],
+            &["commerce.read".to_owned()],
+            false,
+        ),
+        ["ecommerce", "marketing"]
+    );
+    assert_eq!(
+        catalog.effective_modules(
+            "sales_operator",
+            &["sales".to_owned()],
+            &[
+                "commerce.read".to_owned(),
+                "module.ecommerce.read".to_owned()
+            ],
+            false,
+        ),
+        ["sales"]
+    );
+    assert!(catalog
+        .effective_modules(
+            "sales_manager",
+            &[],
+            &[
+                "commerce.read".to_owned(),
+                "module.ecommerce.read".to_owned()
+            ],
+            false,
+        )
+        .is_empty());
+    assert_eq!(
+        catalog.effective_modules(
+            "finance_preparer",
+            &["ecommerce".to_owned(), "finance".to_owned()],
+            &["finance.read".to_owned()],
+            false,
+        ),
+        ["finance"]
+    );
+    assert_eq!(
+        catalog.effective_modules(
+            "purchasing_operator",
+            &["ecommerce".to_owned(), "procurement".to_owned()],
+            &["commerce.read".to_owned()],
+            false,
+        ),
+        ["procurement"]
+    );
+    assert!(catalog
+        .effective_modules(
+            "warehouse_manager",
+            &["ecommerce".to_owned()],
+            &["commerce.read".to_owned()],
+            false,
+        )
+        .is_empty());
+    assert!(catalog
+        .effective_modules(
+            "sales_operator",
+            &["ecommerce".to_owned()],
+            &["commerce.read".to_owned()],
+            true,
+        )
+        .is_empty());
+    assert!(catalog
+        .effective_modules(
+            "sales_manager",
+            &["ecommerce".to_owned()],
+            &["commerce.read".to_owned()],
+            true,
+        )
+        .is_empty());
+}

@@ -601,6 +601,8 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1148_customer_portal_cancellation.sql", include_str!("../../../../../../migrations/postgres/holding-write/1148_customer_portal_cancellation.sql")),
     ("1149_talent_interview_schedule.sql", include_str!("../../../../../../migrations/postgres/holding-write/1149_talent_interview_schedule.sql")),
     ("1151_manufacturing_inventory_return.sql", include_str!("../../../../../../migrations/postgres/holding-write/1151_manufacturing_inventory_return.sql")),
+    ("1152_ecommerce_sales_module_permission.sql", include_str!("../../../../../../migrations/postgres/holding-write/1152_ecommerce_sales_module_permission.sql")),
+    ("1153_ecommerce_owner_delegation.sql", include_str!("../../../../../../migrations/postgres/holding-write/1153_ecommerce_owner_delegation.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),
