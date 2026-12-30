@@ -313,3 +313,38 @@ fn crm_reassign_node_request_json_bom_and_invalid_utf8_match() {
         "Rust wire normalization must match Node Request.json and the actual CRM schema"
     );
 }
+
+#[test]
+fn crm_configuration_multi_company_membership_denies_unregistered_and_foreign() {
+    use erpx_platform_composition::crm::CrmConfiguration;
+    use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+    use std::collections::BTreeSet;
+    let holding = HoldingId::new("h001").unwrap();
+    let foreign_holding = HoldingId::new("h002").unwrap();
+    let first = CompanyId::new("co-first").unwrap();
+    let second = CompanyId::new("co-second").unwrap();
+    let forged = CompanyId::new("co-forged").unwrap();
+    let configuration = CrmConfiguration::with_companies(
+        holding.clone(),
+        BTreeSet::from([first.clone(), second.clone()]),
+    );
+    assert!(configuration.allows(&holding, &first));
+    assert!(configuration.allows(&holding, &second));
+    assert!(!configuration.allows(&holding, &forged));
+    assert!(!configuration.allows(&foreign_holding, &first));
+    assert!(!configuration.allows(&foreign_holding, &second));
+    assert!(!configuration.allows(&foreign_holding, &forged));
+    assert_eq!(configuration.holding().as_str(), "h001");
+    assert_eq!(configuration.companies().len(), 2);
+    assert_eq!(configuration.company(), None);
+    let empty = CrmConfiguration::with_companies(holding.clone(), BTreeSet::new());
+    assert!(!empty.allows(&holding, &first));
+    assert!(!empty.allows(&holding, &second));
+    assert_eq!(empty.company(), None);
+    let sole = CrmConfiguration::new(holding.clone(), first.clone());
+    assert!(sole.allows(&holding, &first));
+    assert!(!sole.allows(&holding, &second));
+    assert!(!sole.allows(&holding, &forged));
+    assert_eq!(sole.company().map(CompanyId::as_str), Some("co-first"));
+    assert_eq!(sole.companies().len(), 1);
+}

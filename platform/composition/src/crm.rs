@@ -2,6 +2,7 @@
 //! with the selected coordinator; owner ports supply the bounded pipeline,
 //! staff and customer labels and package entitlement facts.
 use crate::business_http::BusinessScopeSlugs;
+use crate::service_company_ownership::ServiceCompanyOwnership;
 use erpx_collaboration_server::public::crm_activity_notification::{
     CrmActivityNotificationFacts, CrmLeadNotificationFacts, PgCrmActivityNotificationSource,
     PgCrmLeadNotificationSource, RetainedCrmActivityNotification, RetainedCrmLeadNotification,
@@ -58,7 +59,7 @@ use erpx_finance_server::public::field_service_customer::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::parse_inbound_account_request,
+    account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request},
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
@@ -81,7 +82,7 @@ use erpx_workflow_server::public::commands::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -303,16 +304,98 @@ impl CrmPipelineEntitlementPort for CrmEntitlementImpl {
 #[derive(Clone)]
 pub struct CrmConfiguration {
     holding: HoldingId,
-    company: CompanyId,
+    ownership: ServiceCompanyOwnership,
+    companies: Arc<BTreeSet<CompanyId>>,
 }
 
 impl CrmConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            holding,
+            ownership: ServiceCompanyOwnership::Fixed(company.clone()),
+            companies: Arc::new(BTreeSet::from([company])),
+        }
     }
 
-    pub fn company(&self) -> &CompanyId {
-        &self.company
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            holding,
+            ownership: ServiceCompanyOwnership::RegisteredHolding,
+            companies: Arc::new(companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        &self.holding
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        &self.companies
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        (self.companies.len() == 1)
+            .then(|| self.companies.first())
+            .flatten()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        &self.holding == holding
+            && self.companies.contains(company)
+            && match &self.ownership {
+                ServiceCompanyOwnership::Fixed(expected) => expected == company,
+                ServiceCompanyOwnership::RegisteredHolding => true,
+            }
+    }
+
+    pub(crate) fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let captured =
+            CapturedHoldingMutation::capture(headers, branch.clone(), department.clone());
+        if let Ok(request) = captured.resolve_rendered_read() {
+            return if self.companies.contains(&request.company_id) {
+                Ok(request)
+            } else {
+                Err(scope())
+            };
+        }
+        let Some(company) = self.company() else {
+            return Err(scope());
+        };
+        CapturedHoldingMutation::capture(headers, branch, department).resolve_read(company.clone())
+    }
+
+    pub(crate) fn verify_request(
+        &self,
+        request: &HoldingWorkspaceRequest,
+    ) -> Result<(), BusinessError> {
+        if !self.allows(&self.holding, &request.company_id) {
+            return Err(scope());
+        }
+        if matches!(self.ownership, ServiceCompanyOwnership::RegisteredHolding)
+            && self.company().is_none()
+        {
+            self.ownership
+                .request(request.clone())
+                .map_err(|_| scope())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve(
+        &self,
+        current: &AuthorizedWorkContext,
+    ) -> Result<CompanyId, BusinessError> {
+        if self.ownership.current(&self.holding, current).is_err()
+            || !self.companies.contains(&current.selection().workspace().company_id)
+        {
+            return Err(scope());
+        }
+        Ok(current.selection().workspace().company_id.clone())
     }
 }
 
@@ -376,7 +459,7 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
         }
     }
 
-    pub fn company(&self) -> &CompanyId {
+    pub fn company(&self) -> Option<&CompanyId> {
         self.configuration.company()
     }
 
@@ -396,12 +479,10 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
-                return Err(scope());
-            }
+            configuration.verify_request(&request)?;
             request.mutation = false;
             Ok(request)
         }
@@ -417,8 +498,7 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -428,16 +508,12 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
                 Self::access(),
                 CrmSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let query = query.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        let company = configuration.resolve(current)?;
+                        let holding = current.holding_id().clone();
                         current.require_permission("commerce.read")?;
                         let actor = crm_actor(current)?;
                         let now = clock.now();
@@ -489,8 +565,7 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
         use erpx_crm_server::public::crm_case_event_history::{
             CrmHistoryActor, PgCrmCaseEventHistory, crm_case_event_history,
         };
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -500,16 +575,11 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
                 Self::access(),
                 CrmSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let lead_id = lead_id.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        let company = configuration.resolve(current)?;
                         current.require_permission("commerce.read")?;
                         let actor = CrmHistoryActor {
                             user_id: current.user_id().as_str().to_owned(),
@@ -551,8 +621,7 @@ impl<C: Clock + Send + Sync + 'static>
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
             let clock = self.service.clock.clone();
-            let holding = self.service.configuration.holding.clone();
-            let company = self.service.company().clone();
+            let configuration = self.service.configuration.clone();
             self.service.authorizer.execute_with_sources_deferred(
                 request.host,
                 proof,
@@ -560,12 +629,11 @@ impl<C: Clock + Send + Sync + 'static>
                 CrmService::<C>::access(),
                 CrmSources,
                 move |connection, current| {
-                    let (clock, holding, company, query) = (clock.clone(), holding.clone(), company.clone(), request.query.clone());
+                    let (clock, configuration, query) = (clock.clone(), configuration.clone(), request.query.clone());
                     Box::pin(async move {
                         let workspace = current.selection().workspace();
-                        if current.holding_id() != &holding || workspace.company_id != company {
-                            return Err(scope().into());
-                        }
+                        let company = configuration.resolve(current)?;
+                        let holding = current.holding_id().clone();
                         let now = clock.now();
                         let catalogue = current_package_catalogue()?;
                         let mut purchased = PgCompanyPurchaseReader::new(holding.clone(), company.clone(), connection, &catalogue);
@@ -621,8 +689,7 @@ impl<C: Clock + Send + Sync + 'static>
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
             let clock = self.service.clock.clone();
-            let holding = self.service.configuration.holding.clone();
-            let company = self.service.company().clone();
+            let configuration = self.service.configuration.clone();
             self.service
                 .authorizer
                 .execute_with_sources_deferred(
@@ -632,17 +699,15 @@ impl<C: Clock + Send + Sync + 'static>
                     CrmService::<C>::access(),
                     CrmSources,
                     move |connection, current| {
-                        let (clock, holding, company, query) = (
+                        let (clock, configuration, query) = (
                             clock.clone(),
-                            holding.clone(),
-                            company.clone(),
+                            configuration.clone(),
                             request.query.clone(),
                         );
                         Box::pin(async move {
                             let workspace = current.selection().workspace();
-                            if current.holding_id() != &holding || workspace.company_id != company {
-                                return Err(scope().into());
-                            }
+                            let company = configuration.resolve(current)?;
+                            let holding = current.holding_id().clone();
                             let now = clock.now();
                             let mode = purchase_mode()?;
                             let (present, enforced) = match mode {
@@ -799,13 +864,9 @@ impl<C: Clock + Send + Sync + 'static> CrmBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
 }
@@ -894,9 +955,10 @@ impl<C: Clock + Send + Sync + 'static> CrmPipelineHttpBackend for CrmBackend<C> 
             let (proof, mut selection) = command_context(
                 self.policy.as_ref(),
                 self.scopes.as_ref(),
-                self.service.company(),
+                &self.service.configuration,
                 request.headers,
             )?;
+            let company_id = selection.company_id.clone();
             selection.mutation = true;
             require_pipeline_close(request.lead_id, request.command)?;
             let expected_stage = match request.command.action.as_str() {
@@ -934,7 +996,7 @@ impl<C: Clock + Send + Sync + 'static> CrmPipelineHttpBackend for CrmBackend<C> 
             }
             Ok(CrmPipelineHttpResponse {
                 data,
-                context: serde_json::json!({"companyId": self.service.company().as_str()}),
+                context: serde_json::json!({"companyId": company_id.as_str()}),
             })
         })
     }
@@ -2094,7 +2156,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandService<C> {
         }
     }
 
-    pub fn company(&self) -> &CompanyId {
+    pub fn company(&self) -> Option<&CompanyId> {
         self.configuration.company()
     }
 
@@ -2108,10 +2170,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandService<C> {
     }
 
     fn verify(&self, selection: &HoldingWorkspaceRequest) -> Result<(), BusinessError> {
-        if selection.company_id != self.configuration.company {
-            return Err(scope());
-        }
-        Ok(())
+        self.configuration.verify_request(selection)
     }
 
     pub async fn change_lead(
@@ -2125,8 +2184,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandService<C> {
     ) -> Result<Value, Error> {
         self.verify(&selection)?;
         selection.mutation = true;
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -2136,18 +2194,13 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandService<C> {
                 Self::access(),
                 CrmCommandSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let lead_id = lead_id.clone();
                     let input = input.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        configuration.resolve(current)?;
                         current.require_permission("commerce.read")?;
                         let command = CrmLeadCommand::Lead {
                             key,
@@ -2190,8 +2243,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandService<C> {
     ) -> Result<Value, Error> {
         self.verify(&selection)?;
         selection.mutation = true;
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -2201,18 +2253,13 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandService<C> {
                 Self::access(),
                 CrmCommandSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let key = key.clone();
                     let lead_id = lead_id.clone();
                     let input = input.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        configuration.resolve(current)?;
                         current.require_permission("commerce.sales")?;
                         current.require_permission("commerce.read")?;
                         let command = CrmLeadCommand::Opportunity {
@@ -2272,7 +2319,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandBackend<C> {
         command_context(
             self.policy.as_ref(),
             self.scopes.as_ref(),
-            self.service.company(),
+            &self.service.configuration,
             headers,
         )
     }
@@ -2281,7 +2328,7 @@ impl<C: Clock + Send + Sync + 'static> CrmCommandBackend<C> {
 fn command_context(
     policy: &AccountPolicy,
     scopes: &dyn BusinessScopeSlugs,
-    company: &CompanyId,
+    configuration: &CrmConfiguration,
     headers: &HeaderMap,
 ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
     let inbound = parse_inbound_account_request(policy, headers)?;
@@ -2334,10 +2381,25 @@ fn command_context(
             "Use the current assignment version.",
         ));
     }
+    let company_id = match configuration.company() {
+        Some(company) => company.clone(),
+        None => {
+            let company = CompanyId::new(field("x-erpx-context-company")?).map_err(|_| {
+                BusinessError::invalid(
+                    "CRM_CONTEXT_REQUIRED",
+                    "Use the current work company.",
+                )
+            })?;
+            if !configuration.companies.contains(&company) {
+                return Err(scope());
+            }
+            company
+        }
+    };
     Ok((
         inbound.into_proof(),
         HoldingWorkspaceRequest {
-            company_id: company.clone(),
+            company_id,
             branch_slug: branch,
             department_slug: department,
             expected: Some(ExpectedWorkSelection {
@@ -3126,8 +3188,8 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityCommandService<C> {
         }
     }
 
-    pub fn company(&self) -> &CompanyId {
-        &self.configuration.company
+    pub fn company(&self) -> Option<&CompanyId> {
+        self.configuration.company()
     }
 
     fn access() -> WorkAuthorizationRequest {
@@ -3140,10 +3202,7 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityCommandService<C> {
     }
 
     fn verify(&self, selection: &HoldingWorkspaceRequest) -> Result<(), BusinessError> {
-        if selection.company_id != self.configuration.company {
-            return Err(scope());
-        }
-        Ok(())
+        self.configuration.verify_request(selection)
     }
 
     async fn run(
@@ -3155,8 +3214,7 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityCommandService<C> {
     ) -> Result<CrmCommandHttpReply, Error> {
         self.verify(&selection)?;
         selection.mutation = true;
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources(
@@ -3166,16 +3224,11 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityCommandService<C> {
                 Self::access(),
                 CrmCommandSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        configuration.resolve(current)?;
                         current.require_permission("commerce.sales")?;
                         current.require_permission("commerce.read")?;
                         let mut identifiers = CrmCommandIds;
@@ -3272,7 +3325,7 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityCommandBackend<C> {
         command_context(
             self.policy.as_ref(),
             self.scopes.as_ref(),
-            self.service.company(),
+            &self.service.configuration,
             headers,
         )
     }
@@ -3411,8 +3464,7 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
         use erpx_crm_server::public::guest_history::{
             GuestHistoryActor, PgGuestHistory, crm_guest_history,
         };
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -3422,16 +3474,12 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
                 Self::access(),
                 CrmSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let contact_id = contact_id.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        let company = configuration.resolve(current)?;
+                        let holding = current.holding_id().clone();
                         current.require_permission("commerce.read")?;
                         let now = clock.now();
                         let catalogue = current_package_catalogue()?;
@@ -4111,8 +4159,7 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
         Error,
     > {
         use erpx_crm_server::public::workspace_detail::{crm_detail, crm_workspace};
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -4122,16 +4169,12 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
                 Self::access(),
                 CrmSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let lead_id = lead_id.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        let company = configuration.resolve(current)?;
+                        let holding = current.holding_id().clone();
                         current.require_permission("commerce.read")?;
                         let now = clock.now();
                         let purchases =
@@ -4248,8 +4291,7 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
         use erpx_crm_server::public::identities::{
             CrmIdentitiesActor, PgCrmIdentities, crm_identities,
         };
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -4259,15 +4301,11 @@ impl<C: Clock + Send + Sync + 'static> CrmService<C> {
                 Self::access(),
                 CrmSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        let company = configuration.resolve(current)?;
+                        let holding = current.holding_id().clone();
                         current.require_permission("commerce.read")?;
                         let now = clock.now();
                         let purchases =
@@ -4377,5 +4415,145 @@ mod identities_tests {
     fn enforced_missing_control_fails_closed() {
         let access = identities_access(&purchases(true, None, None));
         assert_eq!(access, (false, false, true));
+    }
+}
+
+#[cfg(test)]
+mod configuration_tests {
+    use super::*;
+
+    fn company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    fn many(count: usize) -> BTreeSet<CompanyId> {
+        (0..count)
+            .map(|i| company(&format!("local-co-{i}")))
+            .collect()
+    }
+
+    fn selected_headers(company: &str) -> HeaderMap {
+        use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "1"),
+        ] {
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                value.parse::<HeaderValue>().unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn allows_selected_company_in_same_holding_only() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other = HoldingId::new("h002").unwrap();
+        let configuration = CrmConfiguration::with_companies(holding.clone(), many(257));
+        assert!(configuration.allows(&holding, &company("local-co-0")));
+        assert!(configuration.allows(&holding, &company("local-co-256")));
+        assert!(!configuration.allows(&holding, &company("local-co-257")));
+        assert!(!configuration.allows(&other, &company("local-co-0")));
+        let empty = CrmConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert!(!empty.allows(&holding, &company("local-co-0")));
+        assert_eq!(configuration.company(), None);
+        let sole = CrmConfiguration::new(holding.clone(), company("local-co-0"));
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("local-co-0"));
+        assert_eq!(sole.companies().len(), 1);
+        assert_eq!(sole.holding(), &holding);
+    }
+
+    #[test]
+    fn resolve_read_uses_selected_actor_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = CrmConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_read(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = CrmConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-999");
+        let error = configuration
+            .resolve_read(&headers, None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "CRM_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn resolve_read_without_selection_fails_closed_on_multiple_companies() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = CrmConfiguration::with_companies(holding, many(2));
+        let error = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "CRM_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[test]
+    fn resolve_read_without_selection_uses_sole_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = CrmConfiguration::new(holding, company("local-co-0"));
+        let request = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-0");
+        assert!(request.expected.is_none());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_partial_selection() {
+        use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = CrmConfiguration::new(holding, company("local-co-0"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company".parse::<HeaderName>().unwrap(),
+            "local-co-0".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration
+            .resolve_read(&headers, None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn verify_request_keeps_scope_error_contract() {
+        fn request(company: &str) -> HoldingWorkspaceRequest {
+            HoldingWorkspaceRequest {
+                company_id: CompanyId::new(company).unwrap(),
+                branch_slug: None,
+                department_slug: None,
+                expected: None,
+                mutation: true,
+            }
+        }
+        let holding = HoldingId::new("h001").unwrap();
+        let multi = CrmConfiguration::with_companies(
+            holding.clone(),
+            BTreeSet::from([company("company-1"), company("company-2")]),
+        );
+        let error = multi
+            .verify_request(&request("company-1"))
+            .unwrap_err();
+        assert_eq!(error.code, "CRM_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let sole = CrmConfiguration::new(holding.clone(), company("company-1"));
+        assert!(sole.verify_request(&request("company-1")).is_ok());
+        let error = sole.verify_request(&request("company-2")).unwrap_err();
+        assert_eq!(error.code, "CRM_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
     }
 }

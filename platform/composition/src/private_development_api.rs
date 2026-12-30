@@ -17858,360 +17858,360 @@ async fn assemble_checked(
                 )
                 .map_err(|_| "PRIVATE_API_CRM_AUTHORITY_INVALID")?,
             );
-            for company in companies {
-                let crm_backend = Arc::new(crate::crm::CrmBackend::new(
+            let crm_backend = Arc::new(crate::crm::CrmBackend::new(
+                config.policy.clone(),
+                Arc::new(FinanceJournalReadScopeHeaders),
+                Arc::new(crate::crm::CrmService::new(
+                    authorizer.clone(),
+                    crate::crm::CrmConfiguration::with_companies(
+                        holding.registration.holding_id.clone(),
+                        companies.clone(),
+                    ),
+                    Arc::new(SharedClock(clock.clone())),
+                )),
+            ));
+            crm_targets.push(
+                erpx_crm_server::public::pipeline_http::CrmPipelineHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: crm_backend.clone(),
+                },
+            );
+            crm_sales_report_targets.push(
+                erpx_crm_server::public::sales_report_http::CrmSalesReportHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: crm_backend.clone(),
+                },
+            );
+            crm_marketing_report_targets.push(
+                erpx_crm_server::public::crm_marketing_report_http::CrmMarketingReportTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: crm_backend.clone(),
+                },
+            );
+            crm_history_targets.push(
+                erpx_crm_server::public::crm_case_event_history::CrmCaseEventHistoryHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: crm_backend.clone(),
+                },
+            );
+            crm_workspace_detail_targets.push(
+                erpx_crm_server::public::workspace_detail::CrmWorkspaceDetailHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: crm_backend.clone(),
+                },
+            );
+            crm_identities_targets.push(
+                erpx_crm_server::public::identities::CrmIdentitiesHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: crm_backend.clone(),
+                },
+            );
+            crm_route_targets.push(
+                erpx_crm_server::public::crm_route_http::CrmRouteHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    guest_backend: crm_backend.clone(),
+                    workspace_backend: crm_backend.clone(),
+                },
+            );
+            crm_command_targets.push(
+                erpx_crm_server::public::leads_http::CrmLeadCommandHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(crate::crm::CrmCommandBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(crate::crm::CrmCommandService::new(
+                            authorizer.clone(),
+                            crate::crm::CrmConfiguration::with_companies(
+                                holding.registration.holding_id.clone(),
+                                companies.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    )),
+                },
+            );
+            crm_activity_targets.push(
+                erpx_crm_server::public::activities_http::CrmActivityCommandHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(crate::crm::CrmActivityCommandBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(crate::crm::CrmActivityCommandService::new(
+                            authorizer.clone(),
+                            crate::crm::CrmConfiguration::with_companies(
+                                holding.registration.holding_id.clone(),
+                                companies.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    )),
+                },
+            );
+            crm_activity_workspace_targets.push(
+                erpx_crm_server::public::activity_workspace_http::CrmActivityWorkspaceHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        crate::crm_activity_workspace::CrmActivityWorkspaceBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::crm_activity_workspace::CrmActivityWorkspaceService::new(
+                                    authorizer.clone(),
+                                    crate::crm_activity_workspace::CrmActivityWorkspaceConfiguration::with_companies(
+                                        holding.registration.holding_id.clone(),
+                                        companies.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                ),
+                            ),
+                        ),
+                    ),
+                },
+            );
+            crm_sales_projection_targets.push(
+                erpx_crm_server::public::sales_projection::SalesProjectionHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        crate::crm_sales_projection::CrmSalesProjectionBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::crm_sales_projection::CrmSalesProjectionService::new(
+                                    authorizer.clone(),
+                                    crate::crm_sales_projection::CrmSalesProjectionConfiguration::with_companies(
+                                        holding.registration.holding_id.clone(),
+                                        companies.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                ),
+                            ),
+                        ),
+                    ),
+                },
+            );
+            crm_calendar_lead_facts_targets.push(
+                erpx_crm_server::public::calendar_lead_facts::CalendarLeadFactsHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        crate::crm_calendar_lead_facts::CrmCalendarLeadFactsBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::crm_calendar_lead_facts::CrmCalendarLeadFactsService::new(
+                                    authorizer.clone(),
+                                    crate::crm_calendar_lead_facts::CrmCalendarLeadFactsConfiguration::with_companies(
+                                        holding.registration.holding_id.clone(),
+                                        companies.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                ),
+                            ),
+                        ),
+                    ),
+                },
+            );
+            crm_collaboration_lead_targets.push(
+                erpx_crm_server::public::collaboration_lead::CollaborationLeadHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        crate::crm_collaboration_lead::CrmCollaborationLeadBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::crm_collaboration_lead::CrmCollaborationLeadService::new(
+                                    authorizer.clone(),
+                                    crate::crm_collaboration_lead::CrmCollaborationLeadConfiguration::with_companies(
+                                        holding.registration.holding_id.clone(),
+                                        companies.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                ),
+                            ),
+                        ),
+                    ),
+                },
+            );
+            crm_attachment_policy_targets.push(
+                erpx_crm_server::public::attachment_policy::AttachmentPolicyHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(
+                        crate::crm_attachment_policy::CrmAttachmentPolicyBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::crm_attachment_policy::CrmAttachmentPolicyService::new(
+                                    authorizer.clone(),
+                                    crate::crm_attachment_policy::CrmAttachmentPolicyConfiguration::with_companies(
+                                        holding.registration.holding_id.clone(),
+                                        companies.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                ),
+                            ),
+                        ),
+                    ),
+                },
+            );
+            crm_work_targets.push(erpx_crm_server::public::crm_work_http::CrmWorkHttpTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+                origin: format!("https://{}", holding.host),
+                backend: Arc::new(crate::crm_work::CrmWorkBackend::new(
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
-                    Arc::new(crate::crm::CrmService::new(
+                    Arc::new(crate::crm_work::CrmWorkService::new(
                         authorizer.clone(),
-                        crate::crm::CrmConfiguration::new(
+                        crate::crm_work::CrmWorkConfiguration::with_companies(
                             holding.registration.holding_id.clone(),
-                            company.clone(),
+                            companies.clone(),
+                        ),
+                        Arc::new(SharedClock(clock.clone())),
+                    )),
+                )),
+            });
+            let crm_intake_backend = Arc::new(
+                crate::crm_intake::CrmIntakeBackend::new(
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                    Arc::new(
+                        crate::crm_intake::CrmIntakeService::new(
+                            authorizer.clone(),
+                            crate::crm_intake::CrmIntakeConfiguration::with_companies(
+                                holding.registration.holding_id.clone(),
+                                companies.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )
+                        .with_pool(pools[i + 1].clone()),
+                    ),
+                )
+                .with_development(matches!(
+                    config.profile,
+                    Profile::Test | Profile::Development
+                )),
+            );
+            crm_identity_targets.push(
+                erpx_crm_server::public::accounts_http::CrmAccountCommandHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: crm_intake_backend.clone(),
+                },
+            );
+            crm_intake_targets.push(
+                erpx_crm_server::public::leads_intake_http::CrmLeadIntakeHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: crm_intake_backend.clone(),
+                },
+            );
+            crm_route_command_targets.push(
+                erpx_crm_server::public::crm_route_command_http::CrmRouteCommandHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    identity_backend: crm_intake_backend.clone(),
+                    intake_backend: crm_intake_backend.clone(),
+                    lead_backend: Arc::new(crate::crm::CrmCommandBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(crate::crm::CrmCommandService::new(
+                            authorizer.clone(),
+                            crate::crm::CrmConfiguration::with_companies(
+                                holding.registration.holding_id.clone(),
+                                companies.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
+                        )),
+                    )),
+                },
+            );
+            #[cfg(feature = "existing-business")]
+            {
+                let marketing_backend = Arc::new(crate::marketing::MarketingBackend::new(
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                    Arc::new(crate::marketing::MarketingService::new(
+                        authorizer.clone(),
+                        crate::marketing::MarketingConfiguration::with_companies(
+                            holding.registration.holding_id.clone(),
+                            companies.clone(),
                         ),
                         Arc::new(SharedClock(clock.clone())),
                     )),
                 ));
-                crm_targets.push(
-                    erpx_crm_server::public::pipeline_http::CrmPipelineHttpTarget {
+                marketing_targets.push(
+                    erpx_marketing_server::public::campaign_attribution_http::MarketingCampaignHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: crm_backend.clone(),
+                        backend: marketing_backend.clone(),
                     },
                 );
-                crm_sales_report_targets.push(
-                    erpx_crm_server::public::sales_report_http::CrmSalesReportHttpTarget {
+                marketing_lead_targets.push(
+                    erpx_marketing_server::public::lead_candidate_http::MarketingLeadHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: crm_backend.clone(),
+                        backend: marketing_backend.clone(),
                     },
                 );
-                crm_marketing_report_targets.push(
-                    erpx_crm_server::public::crm_marketing_report_http::CrmMarketingReportTarget {
+                marketing_engagement_timeline_targets.push(
+                    erpx_marketing_server::public::feature_engagement::EngagementTimelineHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: crm_backend.clone(),
+                        backend: marketing_backend.clone(),
                     },
                 );
-                crm_history_targets.push(
-                    erpx_crm_server::public::crm_case_event_history::CrmCaseEventHistoryHttpTarget {
+                marketing_lead_command_targets.push(
+                    erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: crm_backend.clone(),
+                        backend: Arc::new(MarketingSessionBackend {
+                            session: marketing_backend.clone(),
+                        }),
                     },
                 );
-                crm_workspace_detail_targets.push(
-                    erpx_crm_server::public::workspace_detail::CrmWorkspaceDetailHttpTarget {
+                marketing_route_command_targets.push(
+                    erpx_marketing_server::public::marketing_route_command_http::MarketingRouteCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: crm_backend.clone(),
+                        backend: marketing_backend.clone(),
                     },
                 );
-                crm_identities_targets.push(
-                    erpx_crm_server::public::identities::CrmIdentitiesHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: crm_backend.clone(),
-                    },
-                );
-                crm_route_targets.push(
-                    erpx_crm_server::public::crm_route_http::CrmRouteHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        guest_backend: crm_backend.clone(),
-                        workspace_backend: crm_backend.clone(),
-                    },
-                );
-                crm_command_targets.push(
-                    erpx_crm_server::public::leads_http::CrmLeadCommandHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::crm::CrmCommandBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(crate::crm::CrmCommandService::new(
-                                authorizer.clone(),
-                                crate::crm::CrmConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
-                        )),
-                    },
-                );
-                crm_activity_targets.push(
-                    erpx_crm_server::public::activities_http::CrmActivityCommandHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::crm::CrmActivityCommandBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(crate::crm::CrmActivityCommandService::new(
-                                authorizer.clone(),
-                                crate::crm::CrmConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
-                        )),
-                    },
-                );
-                crm_activity_workspace_targets.push(
-                    erpx_crm_server::public::activity_workspace_http::CrmActivityWorkspaceHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(
-                            crate::crm_activity_workspace::CrmActivityWorkspaceBackend::new(
-                                config.policy.clone(),
-                                Arc::new(FinanceJournalReadScopeHeaders),
-                                Arc::new(
-                                    crate::crm_activity_workspace::CrmActivityWorkspaceService::new(
-                                        authorizer.clone(),
-                                        crate::crm_activity_workspace::CrmActivityWorkspaceConfiguration::new(
-                                            holding.registration.holding_id.clone(),
-                                            company.clone(),
-                                        ),
-                                        Arc::new(SharedClock(clock.clone())),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    },
-                );
-                crm_sales_projection_targets.push(
-                    erpx_crm_server::public::sales_projection::SalesProjectionHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(
-                            crate::crm_sales_projection::CrmSalesProjectionBackend::new(
-                                config.policy.clone(),
-                                Arc::new(FinanceJournalReadScopeHeaders),
-                                Arc::new(
-                                    crate::crm_sales_projection::CrmSalesProjectionService::new(
-                                        authorizer.clone(),
-                                        crate::crm_sales_projection::CrmSalesProjectionConfiguration::new(
-                                            holding.registration.holding_id.clone(),
-                                            company.clone(),
-                                        ),
-                                        Arc::new(SharedClock(clock.clone())),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    },
-                );
-                crm_calendar_lead_facts_targets.push(
-                    erpx_crm_server::public::calendar_lead_facts::CalendarLeadFactsHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(
-                            crate::crm_calendar_lead_facts::CrmCalendarLeadFactsBackend::new(
-                                config.policy.clone(),
-                                Arc::new(FinanceJournalReadScopeHeaders),
-                                Arc::new(
-                                    crate::crm_calendar_lead_facts::CrmCalendarLeadFactsService::new(
-                                        authorizer.clone(),
-                                        crate::crm_calendar_lead_facts::CrmCalendarLeadFactsConfiguration::new(
-                                            holding.registration.holding_id.clone(),
-                                            company.clone(),
-                                        ),
-                                        Arc::new(SharedClock(clock.clone())),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    },
-                );
-                crm_collaboration_lead_targets.push(
-                    erpx_crm_server::public::collaboration_lead::CollaborationLeadHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(
-                            crate::crm_collaboration_lead::CrmCollaborationLeadBackend::new(
-                                config.policy.clone(),
-                                Arc::new(FinanceJournalReadScopeHeaders),
-                                Arc::new(
-                                    crate::crm_collaboration_lead::CrmCollaborationLeadService::new(
-                                        authorizer.clone(),
-                                        crate::crm_collaboration_lead::CrmCollaborationLeadConfiguration::new(
-                                            holding.registration.holding_id.clone(),
-                                            company.clone(),
-                                        ),
-                                        Arc::new(SharedClock(clock.clone())),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    },
-                );
-                crm_attachment_policy_targets.push(
-                    erpx_crm_server::public::attachment_policy::AttachmentPolicyHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(
-                            crate::crm_attachment_policy::CrmAttachmentPolicyBackend::new(
-                                config.policy.clone(),
-                                Arc::new(FinanceJournalReadScopeHeaders),
-                                Arc::new(
-                                    crate::crm_attachment_policy::CrmAttachmentPolicyService::new(
-                                        authorizer.clone(),
-                                        crate::crm_attachment_policy::CrmAttachmentPolicyConfiguration::new(
-                                            holding.registration.holding_id.clone(),
-                                            company.clone(),
-                                        ),
-                                        Arc::new(SharedClock(clock.clone())),
-                                    ),
-                                ),
-                            ),
-                        ),
-                    },
-                );
-                crm_work_targets.push(erpx_crm_server::public::crm_work_http::CrmWorkHttpTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                    origin: format!("https://{}", holding.host),
-                    backend: Arc::new(crate::crm_work::CrmWorkBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::crm_work::CrmWorkService::new(
-                            authorizer.clone(),
-                            crate::crm_work::CrmWorkConfiguration::new(
-                                holding.registration.holding_id.clone(),
-                                company.clone(),
-                            ),
-                            Arc::new(SharedClock(clock.clone())),
-                        )),
-                    )),
-                });
-                let crm_intake_backend = Arc::new(
-                    crate::crm_intake::CrmIntakeBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(
-                            crate::crm_intake::CrmIntakeService::new(
-                                authorizer.clone(),
-                                crate::crm_intake::CrmIntakeConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )
-                            .with_pool(pools[i + 1].clone()),
-                        ),
-                    )
-                    .with_development(matches!(
-                        config.profile,
-                        Profile::Test | Profile::Development
-                    )),
-                );
-                crm_identity_targets.push(
-                    erpx_crm_server::public::accounts_http::CrmAccountCommandHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: crm_intake_backend.clone(),
-                    },
-                );
-                crm_intake_targets.push(
-                    erpx_crm_server::public::leads_intake_http::CrmLeadIntakeHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: crm_intake_backend.clone(),
-                    },
-                );
-                crm_route_command_targets.push(
-                    erpx_crm_server::public::crm_route_command_http::CrmRouteCommandHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        identity_backend: crm_intake_backend.clone(),
-                        intake_backend: crm_intake_backend.clone(),
-                        lead_backend: Arc::new(crate::crm::CrmCommandBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(crate::crm::CrmCommandService::new(
-                                authorizer.clone(),
-                                crate::crm::CrmConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
-                        )),
-                    },
-                );
-                #[cfg(feature = "existing-business")]
-                {
-                    let marketing_backend = Arc::new(crate::marketing::MarketingBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::marketing::MarketingService::new(
-                            authorizer.clone(),
-                            crate::marketing::MarketingConfiguration::new(
-                                holding.registration.holding_id.clone(),
-                                company.clone(),
-                            ),
-                            Arc::new(SharedClock(clock.clone())),
-                        )),
-                    ));
-                    marketing_targets.push(
-                        erpx_marketing_server::public::campaign_attribution_http::MarketingCampaignHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: marketing_backend.clone(),
-                        },
-                    );
-                    marketing_lead_targets.push(
-                        erpx_marketing_server::public::lead_candidate_http::MarketingLeadHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: marketing_backend.clone(),
-                        },
-                    );
-                    marketing_engagement_timeline_targets.push(
-                        erpx_marketing_server::public::feature_engagement::EngagementTimelineHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: marketing_backend.clone(),
-                        },
-                    );
-                    marketing_lead_command_targets.push(
-                        erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: Arc::new(MarketingSessionBackend {
-                                session: marketing_backend.clone(),
-                            }),
-                        },
-                    );
-                    marketing_route_command_targets.push(
-                        erpx_marketing_server::public::marketing_route_command_http::MarketingRouteCommandHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: marketing_backend.clone(),
-                        },
-                    );
+                for company in companies {
                     marketing_route_targets.push(
                         erpx_marketing_server::public::marketing_route_http::MarketingRouteHttpTarget {
                             host: holding.host.clone(),

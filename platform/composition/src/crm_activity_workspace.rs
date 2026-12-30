@@ -7,6 +7,7 @@
 //! or business rule lives here. The owner GET router is mounted by the lead on
 //! the private gateway with the exact registered Holding targets.
 use crate::business_http::BusinessScopeSlugs;
+use crate::crm::CrmConfiguration;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, PackageEnforcementMode, PgCompanyPurchaseReader, PurchaseInspection,
     PurchaseRequest, current_package_catalogue, lock_commercial_authority_sources,
@@ -20,9 +21,7 @@ use erpx_crm_server::public::activity_workspace_http::{
     CrmActivityWorkspaceHttpResponse, CrmActivityWorkspaceHttpTarget,
     CrmActivityWorkspaceReadKind, CrmActivityWorkspaceReadRequest,
 };
-use erpx_identity_access_server::public::account_inbound_http::{
-    parse_inbound_account_request, unique_request_header,
-};
+use erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request;
 use erpx_identity_access_server::public::effective_authority::{
     AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
     WorkAuthorizationRequest,
@@ -35,7 +34,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -47,16 +46,6 @@ fn scope() -> BusinessError {
         "CRM_SCOPE_REQUIRED",
         "Choose the current authorized Company workspace.",
     )
-}
-
-fn require_selected_company(
-    headers: &HeaderMap,
-    company: &CompanyId,
-) -> Result<(), BusinessError> {
-    match unique_request_header(headers, "x-erpx-context-company")? {
-        Some(selected) if selected != company.as_str() => Err(scope()),
-        _ => Ok(()),
-    }
 }
 
 fn not_found() -> BusinessError {
@@ -303,13 +292,45 @@ fn context(current: &AuthorizedWorkContext) -> Value {
 
 #[derive(Clone)]
 pub struct CrmActivityWorkspaceConfiguration {
-    holding: HoldingId,
-    company: CompanyId,
+    registration: CrmConfiguration,
 }
 
 impl CrmActivityWorkspaceConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            registration: CrmConfiguration::new(holding, company),
+        }
+    }
+
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            registration: CrmConfiguration::with_companies(holding, companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        self.registration.holding()
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        self.registration.companies()
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        self.registration.company()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        self.registration.allows(holding, company)
+    }
+
+    fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        self.registration.resolve_read(headers, branch, department)
     }
 }
 
@@ -348,10 +369,10 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let registration = self.configuration.registration.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !registration.companies().contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = false;
@@ -369,8 +390,8 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let holding = self.configuration.holding().clone();
+        let registration = self.configuration.registration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -381,15 +402,14 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceService<C> {
                 CrmActivitySources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let registration = registration.clone();
                     let clock = clock.clone();
                     let kind = kind.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if registration.resolve(current).is_err() {
                             return Err(scope().into());
                         }
+                        let company = current.selection().workspace().company_id.clone();
                         current.require_permission("commerce.read")?;
                         let now = clock.now();
                         let purchase =
@@ -526,17 +546,12 @@ impl<C: Clock + Send + Sync + 'static> CrmActivityWorkspaceBackend<C> {
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
         }
-        require_selected_company(headers, &self.service.configuration.company)?;
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.configuration.company.clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
 }
@@ -584,23 +599,31 @@ mod tests {
         assert!(!history_denied(None));
     }
 
+    fn company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
     #[test]
-    fn mismatched_company_header_denies_after_switch() {
-        use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
-        let company = CompanyId::new("co-1").expect("company");
-        let headers = |values: &[&str]| {
-            let mut headers = HeaderMap::new();
-            let name = HeaderName::from_static("x-erpx-context-company");
-            for value in values {
-                headers.append(name.clone(), HeaderValue::from_str(value).expect("header"));
-            }
-            headers
-        };
-        assert!(require_selected_company(&headers(&[]), &company).is_ok());
-        assert!(require_selected_company(&headers(&["co-1"]), &company).is_ok());
-        let denied = require_selected_company(&headers(&["co-2"]), &company).unwrap_err();
-        assert_eq!(denied.kind, FailureKind::Forbidden);
-        assert_eq!(denied.code, "CRM_SCOPE_REQUIRED");
-        assert!(require_selected_company(&headers(&["co-1", "co-2"]), &company).is_err());
+    fn configuration_delegates_registration() {
+        let holding = HoldingId::new("h001").unwrap();
+        let sole = CrmActivityWorkspaceConfiguration::new(holding.clone(), company("company-1"));
+        assert_eq!(sole.holding(), &holding);
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("company-1"));
+        assert_eq!(sole.companies().len(), 1);
+        assert!(sole.allows(&holding, &company("company-1")));
+        assert!(!sole.allows(&holding, &company("company-2")));
+        assert!(!sole.allows(&HoldingId::new("h002").unwrap(), &company("company-1")));
+        let multi = CrmActivityWorkspaceConfiguration::with_companies(
+            holding.clone(),
+            BTreeSet::from([company("company-1"), company("company-2")]),
+        );
+        assert_eq!(multi.company(), None);
+        assert_eq!(multi.companies().len(), 2);
+        assert!(multi.allows(&holding, &company("company-2")));
+        assert!(!multi.allows(&holding, &company("company-3")));
+        let empty =
+            CrmActivityWorkspaceConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert_eq!(empty.company(), None);
+        assert!(!empty.allows(&holding, &company("company-1")));
     }
 }

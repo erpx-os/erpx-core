@@ -7,6 +7,7 @@
 //! admission, the retained owner transaction and the ledger call, exactly
 //! like the mounted lead/activity commands in `crm.rs`.
 use crate::business_http::BusinessScopeSlugs;
+use crate::crm::CrmConfiguration;
 use erpx_collaboration_server::public::crm_activity_notification::{
     CrmLeadNotificationFacts, PgCrmLeadNotificationSource, RetainedCrmLeadNotification,
     lock_crm_activity_notifications, prepare_crm_lead_notification,
@@ -81,6 +82,7 @@ use erpx_workflow_server::public::commands::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -337,17 +339,47 @@ fn qualified_lead_notification_facts(facts: &QualifiedCrmLeadFacts) -> CrmLeadNo
 
 #[derive(Clone)]
 pub struct CrmIntakeConfiguration {
-    holding: HoldingId,
-    company: CompanyId,
+    registration: CrmConfiguration,
 }
 
 impl CrmIntakeConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            registration: CrmConfiguration::new(holding, company),
+        }
     }
 
-    pub fn company(&self) -> &CompanyId {
-        &self.company
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            registration: CrmConfiguration::with_companies(holding, companies),
+        }
+    }
+
+    pub fn holding(&self) -> &HoldingId {
+        self.registration.holding()
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        self.registration.companies()
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        self.registration.company()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        self.registration.allows(holding, company)
+    }
+
+    fn verify_request(
+        &self,
+        request: &HoldingWorkspaceRequest,
+    ) -> Result<(), BusinessError> {
+        self.registration.verify_request(request)
+    }
+
+    fn resolve(&self, current: &AuthorizedWorkContext) -> Result<CompanyId, BusinessError> {
+        self.registration.resolve(current)
     }
 }
 
@@ -548,6 +580,27 @@ fn session_required() -> BusinessError {
     )
 }
 
+fn has_product_session_cookie(headers: &HeaderMap) -> bool {
+    const NAME: &str = "__Host-erpx-product";
+    headers.get_all("cookie").iter().any(|value| {
+        let Ok(cookie) = value.to_str() else {
+            return true;
+        };
+        cookie.split(';').any(|part| {
+            let part = part.trim();
+            part.trim_matches('"') == NAME
+                || part
+                    .split_once('=')
+                    .is_some_and(|(name, _)| name.trim().trim_matches('"').trim() == NAME)
+                || part.strip_prefix(NAME).is_some_and(|rest| {
+                    rest.chars().next().is_some_and(|c| {
+                        !c.is_ascii_alphanumeric() && !"!#$%&'*+-.^_`|~".contains(c)
+                    })
+                })
+        })
+    })
+}
+
 fn seeded_header(headers: &HeaderMap, name: HeaderName) -> Result<String, BusinessError> {
     let mut values = headers.get_all(name).iter();
     let value = values
@@ -565,6 +618,7 @@ fn development_intake_facts(
     enabled: bool,
     headers: &HeaderMap,
     holding: &HoldingId,
+    companies: &BTreeSet<CompanyId>,
     branch_slug: Option<String>,
     department_slug: Option<String>,
     now: i64,
@@ -591,10 +645,14 @@ fn development_intake_facts(
     } else {
         WorkScopeKind::Holding
     };
+    let company_id = CompanyId::new(&company).map_err(|_| session_required())?;
+    if !companies.contains(&company_id) {
+        return Err(session_required());
+    }
     Ok(IntakeFacts {
         user_id: UserId::new(&user).map_err(|_| session_required())?,
         holding_id: holding.clone(),
-        company_id: CompanyId::new(&company).map_err(|_| session_required())?,
+        company_id,
         branch_id: None,
         department_id: None,
         branch_slug,
@@ -1507,12 +1565,12 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
         self
     }
 
-    pub fn company(&self) -> &CompanyId {
+    pub fn company(&self) -> Option<&CompanyId> {
         self.configuration.company()
     }
 
     pub fn holding_id(&self) -> &HoldingId {
-        &self.configuration.holding
+        self.configuration.holding()
     }
 
     pub fn now(&self) -> i64 {
@@ -1529,10 +1587,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
     }
 
     fn verify(&self, selection: &HoldingWorkspaceRequest) -> Result<(), BusinessError> {
-        if selection.company_id != self.configuration.company {
-            return Err(scope());
-        }
-        Ok(())
+        self.configuration.verify_request(selection)
     }
 
     async fn execute(
@@ -1544,8 +1599,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
     ) -> Result<CrmCommandHttpReply, Error> {
         self.verify(&selection)?;
         selection.mutation = true;
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let recipient_port = self.recipient_port.clone();
         self.authorizer
@@ -1556,17 +1610,12 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
                 Self::access(),
                 CrmIntakeSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let recipient_port = recipient_port.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
-                            return Err(scope().into());
-                        }
+                        configuration.resolve(current)?;
                         current.require_permission("commerce.read")?;
                         let facts =
                             IntakeFacts::from_authorized(current).map_err(Error::from)?;
@@ -1605,6 +1654,11 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeService<C> {
         facts: IntakeFacts,
         command: CrmIntakeCommand,
     ) -> Result<CrmCommandHttpReply, Error> {
+        if facts.holding_id != *self.configuration.holding()
+            || !self.configuration.companies().contains(&facts.company_id)
+        {
+            return Err(Error::from(scope()));
+        }
         let pool = self
             .pool
             .clone()
@@ -1795,12 +1849,17 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeBackend<C> {
         self
     }
 
+    fn use_development(&self, headers: &HeaderMap) -> bool {
+        self.development && !has_product_session_cookie(headers)
+    }
+
     fn development_facts(&self, headers: &HeaderMap) -> Result<IntakeFacts, BusinessError> {
         let (branch, department) = self.scopes.slugs(headers)?;
         development_intake_facts(
             self.development,
             headers,
             self.service.holding_id(),
+            self.service.configuration.companies(),
             branch,
             department,
             self.service.now(),
@@ -1814,7 +1873,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeBackend<C> {
         command_context(
             self.policy.as_ref(),
             self.scopes.as_ref(),
-            self.service.company(),
+            &self.service.configuration,
             headers,
         )
     }
@@ -1823,7 +1882,7 @@ impl<C: Clock + Send + Sync + 'static> CrmIntakeBackend<C> {
 fn command_context(
     policy: &AccountPolicy,
     scopes: &dyn BusinessScopeSlugs,
-    company: &CompanyId,
+    configuration: &CrmIntakeConfiguration,
     headers: &HeaderMap,
 ) -> Result<(DeviceProof, HoldingWorkspaceRequest), BusinessError> {
     let inbound = parse_inbound_account_request(policy, headers)?;
@@ -1876,10 +1935,25 @@ fn command_context(
             "Use the current assignment version.",
         ));
     }
+    let company_id = match configuration.company() {
+        Some(company) => company.clone(),
+        None => {
+            let company = CompanyId::new(field("x-erpx-context-company")?).map_err(|_| {
+                BusinessError::invalid(
+                    "CRM_CONTEXT_REQUIRED",
+                    "Use the current work company.",
+                )
+            })?;
+            if !configuration.companies().contains(&company) {
+                return Err(scope());
+            }
+            company
+        }
+    };
     Ok((
         inbound.into_proof(),
         HoldingWorkspaceRequest {
-            company_id: company.clone(),
+            company_id,
             branch_slug: branch,
             department_slug: department,
             expected: Some(ExpectedWorkSelection {
@@ -1898,7 +1972,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
-            if self.development {
+            if self.use_development(request.headers) {
                 let facts = self.development_facts(request.headers)?;
                 let input: AccountCreateInput = serde_json::from_value(request.body.clone())
                     .map_err(|_| command_request_invalid())?;
@@ -1923,7 +1997,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
-            if self.development {
+            if self.use_development(request.headers) {
                 let facts = self.development_facts(request.headers)?;
                 let input: AccountLinkFinanceInput = serde_json::from_value(request.body.clone())
                     .map_err(|_| command_request_invalid())?;
@@ -1948,7 +2022,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
-            if self.development {
+            if self.use_development(request.headers) {
                 let facts = self.development_facts(request.headers)?;
                 let input: ContactCreateInput = serde_json::from_value(request.body.clone())
                     .map_err(|_| command_request_invalid())?;
@@ -1973,7 +2047,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
-            if self.development {
+            if self.use_development(request.headers) {
                 let facts = self.development_facts(request.headers)?;
                 let input: GuestLinkInput = serde_json::from_value(request.body.clone())
                     .map_err(|_| command_request_invalid())?;
@@ -1998,7 +2072,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
         request: CrmAccountCommandHttpRequest<'a>,
     ) -> CommandHttpFuture<'a> {
         Box::pin(async move {
-            if self.development {
+            if self.use_development(request.headers) {
                 let facts = self.development_facts(request.headers)?;
                 let input: GuestSharingInput = serde_json::from_value(request.body.clone())
                     .map_err(|_| command_request_invalid())?;
@@ -2022,7 +2096,7 @@ impl<C: Clock + Send + Sync + 'static> CrmAccountCommandHttpBackend for CrmIntak
 impl<C: Clock + Send + Sync + 'static> CrmLeadIntakeHttpBackend for CrmIntakeBackend<C> {
     fn create_lead<'a>(&'a self, request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
         Box::pin(async move {
-            if self.development {
+            if self.use_development(request.headers) {
                 let facts = self.development_facts(request.headers)?;
                 let input: LeadCreateInput = serde_json::from_value(request.body.clone())
                     .map_err(|_| command_request_invalid())?;
@@ -2044,7 +2118,7 @@ impl<C: Clock + Send + Sync + 'static> CrmLeadIntakeHttpBackend for CrmIntakeBac
 
     fn qualify_lead<'a>(&'a self, request: CrmLeadIntakeHttpRequest<'a>) -> CommandHttpFuture<'a> {
         Box::pin(async move {
-            if self.development {
+            if self.use_development(request.headers) {
                 let facts = self.development_facts(request.headers)?;
                 let input: LeadChangeInput = serde_json::from_value(request.body.clone())
                     .map_err(|_| command_request_invalid())?;
@@ -2207,12 +2281,29 @@ mod tests {
 
     #[test]
     fn configuration_keeps_holding_and_company() {
+        let holding = HoldingId::new("holding-1").unwrap();
         let configuration = CrmIntakeConfiguration::new(
-            HoldingId::new("holding-1").unwrap(),
+            holding.clone(),
             CompanyId::new("company-1").unwrap(),
         );
-        assert_eq!(configuration.holding.as_str(), "holding-1");
-        assert_eq!(configuration.company().as_str(), "company-1");
+        assert_eq!(configuration.holding().as_str(), "holding-1");
+        assert_eq!(
+            configuration.company().map(CompanyId::as_str),
+            Some("company-1")
+        );
+        assert!(configuration.allows(&holding, &CompanyId::new("company-1").unwrap()));
+        assert!(!configuration.allows(&holding, &CompanyId::new("company-2").unwrap()));
+        let multi = CrmIntakeConfiguration::with_companies(
+            holding.clone(),
+            BTreeSet::from([
+                CompanyId::new("company-1").unwrap(),
+                CompanyId::new("company-2").unwrap(),
+            ]),
+        );
+        assert_eq!(multi.company(), None);
+        assert_eq!(multi.companies().len(), 2);
+        assert!(multi.allows(&holding, &CompanyId::new("company-2").unwrap()));
+        assert!(!multi.allows(&holding, &CompanyId::new("company-3").unwrap()));
     }
 
     #[test]
@@ -2280,12 +2371,17 @@ mod tests {
         headers
     }
 
+    fn seeded_companies() -> BTreeSet<CompanyId> {
+        BTreeSet::from([CompanyId::new("company-1").unwrap()])
+    }
+
     #[test]
     fn development_intake_facts_resolve_seeded_context() {
         let facts = development_intake_facts(
             true,
             &seeded_headers(),
             &HoldingId::new("holding-1").unwrap(),
+            &seeded_companies(),
             Some("branch-1".into()),
             None,
             1_700_000_000_000,
@@ -2308,7 +2404,7 @@ mod tests {
         let mut missing = seeded_headers();
         missing.remove(CONTEXT_USER);
         assert_eq!(
-            development_intake_facts(true, &missing, &holding, None, None, 1).unwrap_err().code,
+            development_intake_facts(true, &missing, &holding, &seeded_companies(), None, None, 1).unwrap_err().code,
             "CRM_SESSION_REQUIRED"
         );
         let mut duplicate = seeded_headers();
@@ -2319,7 +2415,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            development_intake_facts(true, &duplicate, &holding, None, None, 1).unwrap_err().code,
+            development_intake_facts(true, &duplicate, &holding, &seeded_companies(), None, None, 1).unwrap_err().code,
             "CRM_SESSION_REQUIRED"
         );
         let mut stale = seeded_headers();
@@ -2328,7 +2424,7 @@ mod tests {
             erpx_platform_runtime_server::public::http_support::HeaderValue::from_static("0"),
         );
         assert_eq!(
-            development_intake_facts(true, &stale, &holding, None, None, 1).unwrap_err().code,
+            development_intake_facts(true, &stale, &holding, &seeded_companies(), None, None, 1).unwrap_err().code,
             "CRM_SESSION_REQUIRED"
         );
     }
@@ -2339,12 +2435,145 @@ mod tests {
             false,
             &seeded_headers(),
             &HoldingId::new("holding-1").unwrap(),
+            &seeded_companies(),
             None,
             None,
             1,
         )
         .unwrap_err();
         assert_eq!(denied.code, "CRM_SESSION_REQUIRED");
+    }
+
+    #[test]
+    fn development_intake_facts_reject_unregistered_company() {
+        let denied = development_intake_facts(
+            true,
+            &seeded_headers(),
+            &HoldingId::new("holding-1").unwrap(),
+            &BTreeSet::from([CompanyId::new("company-2").unwrap()]),
+            None,
+            None,
+            1,
+        )
+        .unwrap_err();
+        assert_eq!(denied.code, "CRM_SESSION_REQUIRED");
+    }
+
+    #[test]
+    fn product_session_cookie_presence_blocks_development_route() {
+        assert!(!has_product_session_cookie(&seeded_headers()));
+        let mut other = seeded_headers();
+        other.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "theme=dark",
+            ),
+        );
+        assert!(!has_product_session_cookie(&other));
+        let mut similar = seeded_headers();
+        similar.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "__Host-erpx-productx=abc",
+            ),
+        );
+        assert!(!has_product_session_cookie(&similar));
+        let mut present = seeded_headers();
+        present.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "theme=dark; __Host-erpx-product=abc",
+            ),
+        );
+        assert!(has_product_session_cookie(&present));
+        let mut empty = seeded_headers();
+        empty.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "__Host-erpx-product=",
+            ),
+        );
+        assert!(has_product_session_cookie(&empty));
+        let mut duplicated = seeded_headers();
+        duplicated.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "__Host-erpx-product=abc; __Host-erpx-product=def",
+            ),
+        );
+        assert!(has_product_session_cookie(&duplicated));
+        let mut bare = seeded_headers();
+        bare.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "__Host-erpx-product",
+            ),
+        );
+        assert!(has_product_session_cookie(&bare));
+        let mut bare_mixed = seeded_headers();
+        bare_mixed.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "theme=dark; __Host-erpx-product",
+            ),
+        );
+        assert!(has_product_session_cookie(&bare_mixed));
+        let mut malformed_field = seeded_headers();
+        malformed_field.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "__Host-erpx-product abc",
+            ),
+        );
+        assert!(has_product_session_cookie(&malformed_field));
+        let mut quoted = seeded_headers();
+        quoted.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "\"__Host-erpx-product\"=abc",
+            ),
+        );
+        assert!(has_product_session_cookie(&quoted));
+        let mut non_utf8 = seeded_headers();
+        non_utf8.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_bytes(
+                b"__Host-erpx-product=\xc3\xa9",
+            )
+            .unwrap(),
+        );
+        assert!(has_product_session_cookie(&non_utf8));
+        let mut non_utf8_bare = seeded_headers();
+        non_utf8_bare.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_bytes(
+                b"__Host-erpx-product\xff",
+            )
+            .unwrap(),
+        );
+        assert!(has_product_session_cookie(&non_utf8_bare));
+        let mut duplicated_headers = seeded_headers();
+        duplicated_headers.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "__Host-erpx-product=abc",
+            ),
+        );
+        duplicated_headers.append(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "__Host-erpx-product=def",
+            ),
+        );
+        assert!(has_product_session_cookie(&duplicated_headers));
+        let mut hyphen_similar = seeded_headers();
+        hyphen_similar.insert(
+            "cookie",
+            erpx_platform_runtime_server::public::http_support::HeaderValue::from_static(
+                "__Host-erpx-product-foo=abc",
+            ),
+        );
+        assert!(!has_product_session_cookie(&hyphen_similar));
     }
 
     #[cfg(feature = "existing-business")]

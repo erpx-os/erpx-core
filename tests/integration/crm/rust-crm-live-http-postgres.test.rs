@@ -177,6 +177,80 @@ async fn crm_live_round_trip_over_private_api_http() {
             assert_eq!(counts(db, &format!("lead-{key}"), key).await, (0, 0, 0, 0));
         }
 
+        let invalid_raw = request(
+            "POST",
+            "/api/v1/holdings/acme/crm/leads",
+            "invalid-session",
+            "crm-fixture-a",
+            Some("crm-invalid-cookie"),
+            Some(LEAD),
+        )
+        .replacen("\r\n\r\n", "\r\nx-erpx-context-user: fixture-a\r\n\r\n", 1);
+        let (status, invalid) = call(addr, invalid_raw).await;
+        assert_eq!(status, 401, "{invalid}");
+        assert_eq!(invalid["error"]["code"], "UNAUTHENTICATED");
+        assert_eq!(
+            counts(db, "lead-crm-invalid-cookie", "crm-invalid-cookie").await,
+            (0, 0, 0, 0)
+        );
+
+        for (label, cookie, key, expected, code) in [
+            (
+                "bare",
+                "cookie: __Host-erpx-product",
+                "crm-bare-cookie",
+                422,
+                "INVALID_COOKIE_HEADER",
+            ),
+            (
+                "empty",
+                "cookie: __Host-erpx-product=",
+                "crm-empty-cookie",
+                401,
+                "UNAUTHENTICATED",
+            ),
+            (
+                "duplicate",
+                "cookie: __Host-erpx-product=abc; __Host-erpx-product=def",
+                "crm-duplicate-cookie",
+                422,
+                "AMBIGUOUS_COOKIE_HEADER",
+            ),
+            (
+                "non-utf8",
+                "cookie: __Host-erpx-product=\u{e9}",
+                "crm-nonutf8-cookie",
+                422,
+                "INVALID_COOKIE_HEADER",
+            ),
+            (
+                "malformed-field",
+                "cookie: __Host-erpx-product abc",
+                "crm-malformed-cookie",
+                422,
+                "INVALID_COOKIE_HEADER",
+            ),
+        ] {
+            let raw = request(
+                "POST",
+                "/api/v1/holdings/acme/crm/leads",
+                "invalid-session",
+                "crm-fixture-a",
+                Some(key),
+                Some(LEAD),
+            )
+            .replacen("cookie: __Host-erpx-product=invalid-session", cookie, 1)
+            .replacen("\r\n\r\n", "\r\nx-erpx-context-user: fixture-a\r\n\r\n", 1);
+            let (status, denied) = call(addr, raw).await;
+            assert_eq!(status, expected, "{label}: {denied}");
+            assert_eq!(denied["error"]["code"], code, "{label}: {denied}");
+            assert_eq!(
+                counts(db, &format!("lead-{key}"), key).await,
+                (0, 0, 0, 0),
+                "{label}"
+            );
+        }
+
         let (status, created) = call(
             addr,
             request(
