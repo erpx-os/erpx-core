@@ -77,7 +77,9 @@ use super::company_money_read::company_currency_scales;
 use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
 use super::money_snapshot::money_snapshot_scale;
 use crate::application::finance_owner_write::{OwnerWriteRepository, execute_command};
-use crate::domain::money::{decimal_to_units, js_trim, units_to_decimal};
+use crate::domain::money::{
+    decimal_to_units, decimal_units_with_max, half_away, js_trim, units_to_decimal,
+};
 use erpx_platform_runtime_server::public::postgres::{
     PersistenceError, PgTransactionError,
 };
@@ -2002,7 +2004,7 @@ struct ParentBillRow {
     original_invoice_status: Option<String>,
     original_invoice_version: Option<i64>,
     original_journal_id: Option<String>,
-    original_posted_at: Option<String>,
+    original_posted_at: Option<i64>,
 }
 
 async fn get_parent_bill(
@@ -2063,6 +2065,32 @@ fn minor_of(decimal: &str) -> Result<i64, Error> {
         .map_err(|_| unavailable())?
         .to_i64()
         .ok_or_else(unavailable)
+}
+
+fn posted_invoice_matches(
+    invoice: &InvoiceRow,
+    content: &PreparedBusinessContract,
+    expected_invoice_version: i64,
+    old_subtotal: &str,
+    old_tax: &str,
+) -> Result<bool, Error> {
+    Ok(matches!(
+        invoice.status.as_str(),
+        "posted" | "partially_paid" | "paid"
+    ) && invoice.journal_status == "posted"
+        && invoice.version == expected_invoice_version
+        && invoice.kind == "receivable"
+        && invoice.party_id == content.party_id
+        && invoice.currency == content.currency
+        && invoice.chart_id == content.chart_id
+        && invoice.debit_account_id == content.receivable_account_id
+        && invoice.credit_account_id == content.deferred_account_id
+        && invoice.line_revision == 1
+        && invoice.subtotal_minor == minor_of(old_subtotal)?
+        && invoice.tax_minor == minor_of(old_tax)?
+        && invoice.base_total_minor == invoice.total_minor
+        && invoice.base_outstanding_minor == invoice.outstanding_minor
+        && invoice.fx_rate_micros == 1_000_000)
 }
 
 /// TS correction `source()`: current posted bill edition without
@@ -2132,22 +2160,13 @@ async fn correction_source(
         .get("tax")
         .and_then(Value::as_str)
         .ok_or_else(unavailable)?;
-    let invoice_ok = matches!(
-        invoice.status.as_str(),
-        "posted" | "partially_paid" | "paid"
-    ) && invoice.journal_status == "posted"
-        && invoice.version == i64::try_from(input.invoice_expected_version).map_err(|_| unavailable())?
-        && invoice.kind == "receivable"
-        && invoice.currency == content.currency
-        && invoice.chart_id == content.chart_id
-        && invoice.debit_account_id == content.receivable_account_id
-        && invoice.credit_account_id == content.deferred_account_id
-        && invoice.line_revision == 1
-        && invoice.subtotal_minor == minor_of(old_subtotal)?
-        && invoice.tax_minor == minor_of(old_tax)?
-        && invoice.base_total_minor == invoice.total_minor
-        && invoice.base_outstanding_minor == invoice.outstanding_minor
-        && invoice.fx_rate_micros == 1_000_000;
+    let invoice_ok = posted_invoice_matches(
+        &invoice,
+        &content,
+        i64::try_from(input.invoice_expected_version).map_err(|_| unavailable())?,
+        old_subtotal,
+        old_tax,
+    )?;
     if !invoice_ok {
         return Err(conflict(
             "BILLING_POSTED_SOURCE_CHANGED",
@@ -2302,6 +2321,34 @@ struct FxQuote {
     used_latest_fallback: bool,
 }
 
+fn fx_usd_units(amount_minor: i64, rate: &str) -> Result<i128, Error> {
+    let source = decimal_units_with_max(rate, 18, 18).map_err(|_| {
+        invalid(
+            "MANUAL_RATE_REQUIRED",
+            "A confirmed manual currency rate is required.",
+        )
+    })?;
+    if source.is_zero() || source.is_negative() {
+        return Err(invalid(
+            "MANUAL_RATE_REQUIRED",
+            "A confirmed manual currency rate is required.",
+        ));
+    }
+    let numerator = BigInt::from(amount_minor) * BigInt::from(10_u8).pow(18);
+    let usd = half_away(&numerator, &source).map_err(|_| {
+        invalid(
+            "MANUAL_RATE_REQUIRED",
+            "A confirmed manual currency rate is required.",
+        )
+    })?;
+    usd.to_i128().ok_or_else(|| {
+        invalid(
+            "MONEY_OVERFLOW",
+            "Money conversion exceeds its exact bounds.",
+        )
+    })
+}
+
 /// Manual-rate FX quote for money snapshots (landed
 /// sales-invoice shape: dated rate preferred, latest confirmed
 /// fallback, USD identity).
@@ -2354,22 +2401,7 @@ async fn fx_quote(
             )
         })?,
     };
-    let source = decimal_to_units(&rate, 18).map_err(|_| {
-        invalid(
-            "MANUAL_RATE_REQUIRED",
-            "A confirmed manual currency rate is required.",
-        )
-    })?;
-    if source.is_zero() || source.is_negative() {
-        return Err(invalid(
-            "MANUAL_RATE_REQUIRED",
-            "A confirmed manual currency rate is required.",
-        ));
-    }
-    let scale: i128 = 1_000_000_000_000_000_000;
-    let numerator = i128::from(amount_minor) * scale * 100;
-    let denominator: i128 = source.to_i128().ok_or_else(unavailable)? * 100;
-    let usd = (numerator + denominator / 2) / denominator;
+    let usd = fx_usd_units(amount_minor, &rate)?;
     Ok(FxQuote {
         usd_units: usd,
         rate_id: Some(rate_id),
@@ -2742,7 +2774,7 @@ async fn insert_money_reversal(
         ));
     }
     let currency: String = row.try_get("currency")?;
-    let currency_scale: i64 = row.try_get("currency_scale")?;
+    let currency_scale = i64::from(row.try_get::<i16, _>("currency_scale")?);
     let rate_id: Option<String> = row.try_get("fx_rate_id")?;
     let fallback: bool = row.try_get("used_latest_fallback")?;
     let result = sqlx::query(
@@ -2769,6 +2801,16 @@ async fn insert_money_reversal(
         return Err(unavailable());
     }
     Ok(())
+}
+
+fn carry_usd(source_usd: i128, total_minor: i64, source_amount: i128) -> Result<BigInt, Error> {
+    let numerator = BigInt::from(source_usd) * BigInt::from(total_minor);
+    crate::domain::money::half_away(&numerator, &BigInt::from(source_amount)).map_err(|_| {
+        invalid(
+            "MONEY_CARRY_SOURCE_INVALID",
+            "Choose a positive immutable monetary source in this Company for the handoff.",
+        )
+    })
 }
 
 /// Posted-money carry for the replacement invoice: when the
@@ -2842,8 +2884,8 @@ async fn insert_posted_money_carry(
             "Choose a positive immutable monetary source in this Company for the handoff.",
         ));
     }
-    let usd = (source_usd * i128::from(total_minor) + source_amount / 2) / source_amount;
-    let currency_scale: i64 = row.try_get("currency_scale")?;
+    let usd = carry_usd(source_usd, total_minor, source_amount)?;
+    let currency_scale = i64::from(row.try_get::<i16, _>("currency_scale")?);
     let rate_id: Option<String> = row.try_get("fx_rate_id")?;
     let fallback: bool = row.try_get("used_latest_fallback")?;
     let result = sqlx::query(
@@ -3498,7 +3540,7 @@ pub async fn prepare_billing_correction(
         ));
     }
     let source_json = format!(
-        "{{\"bill\":{},\"contract\":{},\"invoice\":{},\"runs\":{},\"journals\":{},\"allocations\":{},\"config\":{},\"content\":{},\"result\":{},\"sourceHash\":{}}}",
+        "{{\"bill\":{},\"contract\":{},\"invoice\":{},\"runs\":[{}],\"journals\":[{}],\"allocations\":{},\"config\":{},\"content\":{},\"result\":{},\"sourceHash\":{}}}",
         json_string(&source.bill.id),
         json_string(&source.contract.id),
         json_string(&source.invoice.id),
@@ -3964,21 +4006,6 @@ pub async fn post_billing_correction(
         )
         .await?;
     }
-    let decision_id = fresh_id(c).await?;
-    let decision_hash = sha256_hex(&input_json);
-    decision_evidence_insert(
-        c,
-        &decision_id,
-        command.as_str(),
-        correction_id,
-        operation,
-        &actor.user_id,
-        &actor.assignment_id,
-        expected,
-        &decision_hash,
-        now,
-    )
-    .await?;
     let response = PostedBillingCorrectionResult {
         id: correction_id.to_owned(),
         status: "posted".to_owned(),
@@ -4004,6 +4031,21 @@ pub async fn post_billing_correction(
         },
     )
         .await?;
+    let decision_id = fresh_id(c).await?;
+    let decision_hash = sha256_hex(&input_json);
+    decision_evidence_insert(
+        c,
+        &decision_id,
+        command.as_str(),
+        correction_id,
+        operation,
+        &actor.user_id,
+        &actor.assignment_id,
+        expected,
+        &decision_hash,
+        now,
+    )
+    .await?;
     let replacement_command =
         CommandKey::new(replacement_key_text.clone()).map_err(|_| unavailable())?;
     let replacement_billing = PreparedBusinessBilling {
@@ -4265,5 +4307,222 @@ mod tests {
             json,
             "{\"billId\":\"bill\",\"expectedVersion\":2,\"invoiceExpectedVersion\":2,\"billing\":{\"invoiceDate\":\"2026-09-05\",\"dueDate\":\"2026-09-30\",\"usageUnits\":0,\"usageEvidence\":\"\"},\"reason\":\"Reviewed correction\",\"number\":\"CREDIT-1\",\"periodId\":\"period\",\"entryDate\":\"2026-09-05\"}"
         );
+    }
+
+    fn posted_invoice() -> InvoiceRow {
+        InvoiceRow {
+            id: "invoice".to_owned(),
+            version: 2,
+            status: "posted".to_owned(),
+            journal_status: "posted".to_owned(),
+            journal_id: Some("journal".to_owned()),
+            kind: "receivable".to_owned(),
+            currency: "THB".to_owned(),
+            chart_id: "chart".to_owned(),
+            debit_account_id: "receivable-account".to_owned(),
+            credit_account_id: "deferred-account".to_owned(),
+            line_revision: 1,
+            subtotal_minor: 10000,
+            tax_minor: 700,
+            total_minor: 10700,
+            base_total_minor: 10700,
+            outstanding_minor: 10700,
+            base_outstanding_minor: 10700,
+            fx_rate_micros: 1_000_000,
+            posted_date: "2026-09-01".to_owned(),
+            party_id: "customer".to_owned(),
+            invoice_number: "INV-1".to_owned(),
+        }
+    }
+
+    fn posted_content() -> PreparedBusinessContract {
+        PreparedBusinessContract {
+            chart_id: "chart".to_owned(),
+            party_id: "customer".to_owned(),
+            number: "CONTRACT-1".to_owned(),
+            name: "Contract".to_owned(),
+            currency: "THB".to_owned(),
+            start_date: "2026-09-01".to_owned(),
+            end_date: "2027-08-31".to_owned(),
+            parent_id: None,
+            expected_version: None,
+            reason: "Reason".to_owned(),
+            cycle: "monthly".to_owned(),
+            pricing_kind: "flat".to_owned(),
+            flat_amount: Some("100.00".to_owned()),
+            tiers: Vec::new(),
+            receivable_account_id: "receivable-account".to_owned(),
+            deferred_account_id: "deferred-account".to_owned(),
+            tax_bps: 700,
+            tax_code: None,
+            tax_account_id: None,
+            dimensions: BTreeMap::new(),
+            obligations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn posted_invoice_matches_matching_party() {
+        assert_eq!(
+            posted_invoice_matches(&posted_invoice(), &posted_content(), 2, "100.00", "7.00")
+                .unwrap(),
+            true
+        );
+    }
+
+    #[test]
+    fn posted_invoice_rejects_divergent_party() {
+        let mut invoice = posted_invoice();
+        invoice.party_id = "other-customer".to_owned();
+        assert_eq!(
+            posted_invoice_matches(&invoice, &posted_content(), 2, "100.00", "7.00").unwrap(),
+            false
+        );
+    }
+
+    #[test]
+    fn carry_usd_matches_positive_rounding_parity() {
+        for (source_usd, source_amount, total_minor, expected) in [
+            (100_i128, 3_i128, 0_i64, 0_i128),
+            (100, 3, 1, 33),
+            (100, 3, 2, 67),
+            (100, 3, 3, 100),
+            (1, 2, 1, 1),
+            (5, 10, 1, 1),
+            (5, 10, 3, 2),
+            (5, 10, 10, 5),
+        ] {
+            assert_eq!(
+                carry_usd(source_usd, total_minor, source_amount).ok(),
+                Some(BigInt::from(expected))
+            );
+        }
+    }
+
+    #[test]
+    fn carry_usd_rounds_negative_half_away() {
+        assert_eq!(carry_usd(-100, 1, 3).ok(), Some(BigInt::from(-33)));
+        assert_eq!(carry_usd(-100, 2, 3).ok(), Some(BigInt::from(-67)));
+        assert_eq!(carry_usd(-1, 1, 2).ok(), Some(BigInt::from(-1)));
+        assert_eq!(carry_usd(-5, 1, 10).ok(), Some(BigInt::from(-1)));
+    }
+
+    #[test]
+    fn carry_usd_handles_tiny_rate_draft_without_overflow() {
+        let source_amount = i128::from(MAX_SAFE);
+        let source_usd = source_amount * 1_000_000_000_000_000_000_i128;
+        assert_eq!(
+            carry_usd(source_usd, MAX_SAFE, source_amount).ok(),
+            Some(BigInt::from(source_usd))
+        );
+        let half_total = MAX_SAFE / 2;
+        assert_eq!(
+            carry_usd(source_usd, half_total, source_amount).ok(),
+            Some(BigInt::from(half_total) * BigInt::from(10_u8).pow(18))
+        );
+        assert_eq!(
+            carry_usd(source_usd, 0, source_amount).ok(),
+            Some(BigInt::zero())
+        );
+    }
+
+    #[test]
+    fn carry_usd_rejects_non_positive_source_amount() {
+        assert_eq!(
+            business_code(
+                &carry_usd(100, 1, 0)
+                    .err()
+                    .expect("zero source must be rejected")
+            ),
+            "MONEY_CARRY_SOURCE_INVALID"
+        );
+    }
+
+    fn rate_units(rate: &str) -> String {
+        decimal_units_with_max(rate, 18, 18).unwrap().to_string()
+    }
+
+    #[test]
+    fn parser_accepts_exact_schema_bounds() {
+        assert_eq!(rate_units("36"), "36000000000000000000");
+        assert_eq!(rate_units("0.000000000000000001"), "1");
+        assert_eq!(
+            rate_units("99999999999999999999.999999999999999999"),
+            "9".repeat(38)
+        );
+        assert_eq!(rate_units("35.5000000000000000000"), "35500000000000000000");
+        assert_eq!(rate_units("0"), "0");
+        assert_eq!(rate_units("-35.5"), "-35500000000000000000");
+    }
+
+    #[test]
+    fn parser_rejects_beyond_precision_and_invalid() {
+        for rate in [
+            "0.0000000000000000001",
+            "35.5000000000000000001",
+            "abc",
+            "",
+            "1.2.3",
+            ".5",
+            "5.",
+        ] {
+            assert!(
+                decimal_units_with_max(rate, 18, 18).is_err(),
+                "should reject rate {rate:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quote_matches_canonical_conversion_values() {
+        assert_eq!(fx_usd_units(10_000, "36").ok(), Some(278));
+        assert_eq!(fx_usd_units(12_345, "35.5").ok(), Some(348));
+        assert_eq!(fx_usd_units(1, "2").ok(), Some(1));
+        assert_eq!(fx_usd_units(-1, "2").ok(), Some(-1));
+        assert_eq!(fx_usd_units(1, "6").ok(), Some(0));
+        assert_eq!(fx_usd_units(100, "0.01").ok(), Some(10_000));
+        assert_eq!(
+            fx_usd_units(10_000, "36.123456789012345678").ok(),
+            Some(277)
+        );
+        assert_eq!(
+            fx_usd_units(1, "0.000000000000000001").ok(),
+            Some(1_000_000_000_000_000_000)
+        );
+        assert_eq!(
+            fx_usd_units(9_007_199_254_740_991, "0.000000000000000001").ok(),
+            Some(9_007_199_254_740_991_i128 * 1_000_000_000_000_000_000_i128)
+        );
+    }
+
+    #[test]
+    fn quote_handles_schema_valid_extremes_without_overflow() {
+        assert_eq!(fx_usd_units(10_000, "2000000000000000000").ok(), Some(0));
+        assert_eq!(
+            fx_usd_units(2_000_000_000_000_000_000, "2").ok(),
+            Some(1_000_000_000_000_000_000)
+        );
+    }
+
+    #[test]
+    fn quote_rejects_zero_negative_invalid_and_imprecise_rates() {
+        for rate in [
+            "0",
+            "0.000000000000000000",
+            "-35.5",
+            "abc",
+            "",
+            "1.2.3",
+            ".5",
+            "5.",
+            "0.0000000000000000001",
+            "35.5000000000000000001",
+        ] {
+            assert_eq!(
+                business_code(&fx_usd_units(1, rate).err().expect("rate must be rejected")),
+                "MANUAL_RATE_REQUIRED",
+                "should reject rate {rate:?}"
+            );
+        }
     }
 }
