@@ -9,6 +9,7 @@ pub mod offers;
 pub mod pipeline;
 pub mod privacy;
 pub mod proposals;
+mod proposals_port;
 pub mod requisitions;
 pub mod shared;
 

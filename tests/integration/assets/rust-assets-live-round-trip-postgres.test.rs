@@ -12,13 +12,14 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 use erpx_maintenance_server::public::preventive_plan::*;
+use erpx_maintenance_server::public::work_commands::MaintenanceCommandInputJson;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, HoldingId, IdentifierSource,
     RecordId, TimestampMillis, UserId,
 };
 use erpx_workflow_server::public::commands::{
-    CommandActor, CommandDisposition, CommandField, CommandJson, CommandOutcome,
+    CommandActor, CommandDisposition, CommandField, CommandOutcome,
     PgCommandAuthority, WorkflowRequest,
 };
 
@@ -1712,8 +1713,8 @@ fn plan_actor(user: &str, branch: &str) -> CommandActor {
     }
 }
 
-fn plan_receipt(value: serde_json::Value) -> CommandJson {
-    CommandJson::parse(&value.to_string()).unwrap()
+fn plan_receipt(value: serde_json::Value) -> MaintenanceCommandInputJson {
+    MaintenanceCommandInputJson::from_owned(value.to_string())
 }
 
 fn plan_definition(owner: &str, first_due_at: i64) -> PreventivePlanDefinition {

@@ -51,6 +51,26 @@ impl PortalItemWire {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct QuickAccessHeaders(pub Vec<(String, Vec<u8>)>);
+
+impl QuickAccessHeaders {
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        self.0
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_slice())
+    }
+
+    pub fn get_all(&self, name: &str) -> Vec<&[u8]> {
+        self.0
+            .iter()
+            .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_slice())
+            .collect()
+    }
+}
+
 /// Strict retired `{pinnedIds, expectedVersion}` body. Unknown fields, a
 /// negative version, more than six pins, empty or overlong pins and duplicate
 /// pins are all rejected before any store runs.
@@ -189,5 +209,19 @@ mod tests {
         };
         assert_eq!(item.pin_id(), "order:b-1");
         assert_eq!(QUICK_ACCESS_SURFACE, "customer_portal");
+    }
+
+    #[test]
+    fn headers_snapshot_preserves_duplicates_and_non_utf8_values() {
+        let headers = QuickAccessHeaders(vec![
+            ("X-Test".into(), vec![0xff, 0xfe]),
+            ("x-test".into(), b"second".to_vec()),
+        ]);
+        assert_eq!(headers.get("X-TEST"), Some(&[0xff, 0xfe][..]));
+        assert_eq!(
+            headers.get_all("x-test"),
+            vec![&[0xff, 0xfe][..], &b"second"[..]]
+        );
+        assert_eq!(headers.get("missing"), None);
     }
 }

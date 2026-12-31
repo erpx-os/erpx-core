@@ -1051,9 +1051,7 @@ fn decode_plan_command(
             let id = RecordId::new(id).map_err(|_| plan_not_found())?;
             let normalized = normalize_maintenance_preventive_action(body)
                 .map_err(plan_wire_error)?;
-            let receipt = erpx_workflow_server::public::commands::CommandJson::parse(
-                normalized.receipt_input().as_str(),
-            )?;
+            let receipt = normalized.receipt_input().clone();
             Ok(PreventivePlanCommand::action(
                 key,
                 id,
@@ -2242,12 +2240,31 @@ mod tests {
         let error = backend
             .plan_execute(plan_request(
                 &headers,
+                "maintenance_wr_attachment_work_version",
+                vec![
+                    serde_json::json!(11),
+                    serde_json::json!("work-1"),
+                    serde_json::json!(3),
+                ],
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "MAINTENANCE_PLAN_QUERY_INVALID");
+    }
+
+    #[tokio::test]
+    async fn plan_backend_work_history_fails_unavailable_when_db_unreachable() {
+        let (backend, _) = plan_backend(AllowResolver);
+        let headers = HeaderMap::new();
+        let error = backend
+            .plan_execute(plan_request(
+                &headers,
                 "maintenance_rd_work_history",
                 vec![serde_json::json!("work-1")],
             ))
             .await
             .unwrap_err();
-        assert_eq!(error.code, "MAINTENANCE_PLAN_QUERY_INVALID");
+        assert_eq!(error.code, "NATIVE_MAINTENANCE_PLAN_UNAVAILABLE");
     }
 
     #[tokio::test]

@@ -1153,7 +1153,8 @@ where
         key: command.key().as_str().to_owned(),
         operation: command.operation_name().to_owned(),
         record_id: command.id().as_str().to_owned(),
-        input: command.receipt_input().clone(),
+        input: CommandJson::parse(command.receipt_input().as_str())
+            .map_err(|error: BusinessError| -> Error { error.into() })?,
     };
     let mut effects = PreventivePlanEffects {
         access: access.clone(),

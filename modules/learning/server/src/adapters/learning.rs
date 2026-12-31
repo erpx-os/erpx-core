@@ -12,7 +12,7 @@ use crate::adapters::native_plan_sql::{
     LEARNING_RD_CURRENT_ASSIGNMENT_RECORDS_READ, bind_count, statement,
 };
 use crate::application::learning::{
-    LearningCommandRepository, LearningEvidencePort, LearningFuture, LearningReadRepository,
+    LearningCommandRepository, LearningFuture, LearningReadRepository,
 };
 use crate::domain::learning::{
     AssignmentQueueQuery, AssignmentAction, AssignmentChangePlan, AssignmentCreatePlan,
@@ -39,6 +39,23 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::collections::BTreeMap;
 
 type Error = PgTransactionError<BusinessError>;
+
+/// Current Files/Records business-evidence port bound to the same serializable
+/// owner unit. The exact Files binding implementation is assembled by
+/// composition; this layer only states the Learning target/policy context.
+pub trait LearningEvidencePort: Send {
+    fn prepare<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        request: LearningEvidenceRequest,
+    ) -> LearningFuture<'a, Option<PreparedLearningEvidence>, BusinessError>;
+
+    fn require_current<'a>(
+        &'a mut self,
+        connection: &'a mut PgConnection,
+        prepared: &'a PreparedLearningEvidence,
+    ) -> LearningFuture<'a, (), BusinessError>;
+}
 
 /// Retained TS `developmentPackageEnforcementMode` for Learning: unset or
 /// `disabled` is `None` (no probe, no purchase facts, omitted projection);

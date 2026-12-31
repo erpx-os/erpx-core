@@ -1,9 +1,9 @@
 //! Portable Learning owner contract.
-pub use crate::adapters::learning::PgLearning;
+pub use crate::adapters::learning::{LearningEvidencePort, PgLearning};
 pub use crate::application::learning::{
-    LearningCommandRepository, LearningEvidencePort, LearningFuture, LearningReadRepository,
-    change_assignment, change_course, create_assignment, create_course, learning_course,
-    learning_assignment_queue, learning_detail, learning_workspace, revoke_certificate,
+    LearningCommandRepository, LearningFuture, LearningReadRepository, change_assignment,
+    change_course, create_assignment, create_course, learning_assignment_queue, learning_course,
+    learning_detail, learning_workspace, revoke_certificate,
 };
 pub use crate::domain::purchase_controls::{
     LEARNING_CAPABILITIES, LearningPurchaseControl, LearningPurchaseControls,

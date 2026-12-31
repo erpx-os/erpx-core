@@ -653,6 +653,6 @@ pub fn normalize_preventive_plan_save(
             expected_version,
             reason: text(&json, "reason")?,
         },
-        json,
+        json.as_str().to_owned(),
     ))
 }

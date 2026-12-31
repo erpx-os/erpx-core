@@ -8,6 +8,7 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_maintenance_server::public::preventive_plan::*;
+use erpx_maintenance_server::public::work_commands::MaintenanceCommandInputJson;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
@@ -16,7 +17,7 @@ use erpx_platform_shared_server::public::{
     RecordId, TimestampMillis, UserId,
 };
 use erpx_workflow_server::public::commands::{
-    CommandActor, CommandDisposition, CommandField, CommandJson, CommandOutcome, PgCommandAuthority,
+    CommandActor, CommandDisposition, CommandField, CommandOutcome, PgCommandAuthority,
     WorkflowRequest,
 };
 use std::path::Path;
@@ -94,8 +95,8 @@ fn actor(user: &str, branch: &str) -> CommandActor {
     }
 }
 
-fn receipt(value: serde_json::Value) -> CommandJson {
-    CommandJson::parse(&value.to_string()).unwrap()
+fn receipt(value: serde_json::Value) -> MaintenanceCommandInputJson {
+    MaintenanceCommandInputJson::from_owned(value.to_string())
 }
 
 fn definition(owner: &str, first_due_at: i64) -> PreventivePlanDefinition {

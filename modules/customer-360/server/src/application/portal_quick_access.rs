@@ -7,10 +7,9 @@
 //! items the customer sees and handed to the existing quick-access save
 //! owner unchanged, exactly like the retired TS transport.
 use crate::domain::portal_quick_access::{
-    BODY_LIMIT, PortalItemWire, QUICK_ACCESS_SURFACE, QuickAccessBody, QuickAccessPreferenceWire,
-    valid_body, valid_key, valid_reply, valid_slug,
+    BODY_LIMIT, PortalItemWire, QUICK_ACCESS_SURFACE, QuickAccessBody, QuickAccessHeaders,
+    QuickAccessPreferenceWire, valid_body, valid_key, valid_reply, valid_slug,
 };
-use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{future::Future, pin::Pin};
 
@@ -64,7 +63,7 @@ pub struct PortalQuickAccessVerified {
 pub struct PortalQuickAccessVerifyRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
-    pub headers: &'a HeaderMap,
+    pub headers: &'a QuickAccessHeaders,
 }
 
 pub trait PortalQuickAccessAuthority: Send + Sync {
@@ -117,13 +116,13 @@ pub trait PortalQuickAccessPreferences: Send + Sync {
 pub struct PortalQuickAccessReadRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
-    pub headers: &'a HeaderMap,
+    pub headers: &'a QuickAccessHeaders,
 }
 
 pub struct PortalQuickAccessSaveRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
-    pub headers: &'a HeaderMap,
+    pub headers: &'a QuickAccessHeaders,
     pub body: &'a [u8],
     pub key: &'a str,
 }
@@ -315,8 +314,8 @@ mod tests {
         }
     }
 
-    fn headers() -> HeaderMap {
-        HeaderMap::new()
+    fn headers() -> QuickAccessHeaders {
+        QuickAccessHeaders::default()
     }
 
     #[tokio::test]
@@ -353,7 +352,7 @@ mod tests {
         let preferences = Preferences::default();
         let hdrs = headers();
         fn request<'a>(
-            hdrs: &'a HeaderMap,
+            hdrs: &'a QuickAccessHeaders,
             body: &'a [u8],
             key: &'a str,
         ) -> PortalQuickAccessSaveRequest<'a> {

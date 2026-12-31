@@ -31,9 +31,11 @@ use erpx_customer_360_server::public::customer_portal_quick_access::{
     PortalItemWire, PortalQuickAccessActor, PortalQuickAccessAuthority, PortalQuickAccessFuture,
     PortalQuickAccessPreferenceStore, PortalQuickAccessSaveInput, PortalQuickAccessSource,
     PortalQuickAccessVerified, PortalQuickAccessVerifyRequest, QUICK_ACCESS_SURFACE,
-    QuickAccessPreferenceWire,
+    QuickAccessHeaders, QuickAccessPreferenceWire,
 };
-use erpx_customer_360_server::public::customer_portal_quick_access_http::holding_binding_id;
+use erpx_customer_360_server::public::customer_portal_quick_access_http::{
+    holding_binding_id, portal_quick_access_header_map, portal_quick_access_headers,
+};
 use erpx_work_projection_server::public::quick_access_preferences::{
     SaveQuickAccessInput, read_quick_access, save_quick_access,
 };
@@ -965,8 +967,9 @@ impl<C: Clock + Send + Sync + 'static> PortalQuickAccessAuthority
                 .get(&(request.host.to_owned(), request.holding_slug.to_owned()))
                 .ok_or_else(quick_access_not_found)?;
             let now = backend.clock.now().get();
+            let headers = portal_quick_access_header_map(request.headers);
             let verified = backend
-                .actor(request.host, request.headers, now)
+                .actor(request.host, &headers, now)
                 .await
                 .map_err(UnitError::business)?;
             let mut tx = backend
@@ -1235,6 +1238,77 @@ mod tests {
             assert_eq!(error.code, "CUSTOMER_PORTAL_SESSION_REQUIRED");
             assert_eq!(error.kind, FailureKind::Unauthenticated);
         }
+    }
+
+    fn header_values(headers: &HeaderMap, name: &str) -> Vec<Vec<u8>> {
+        headers
+            .get_all(name)
+            .iter()
+            .map(|value| value.as_bytes().to_vec())
+            .collect()
+    }
+
+    #[test]
+    fn quick_access_header_map_round_trips_snapshot_duplicates_and_binary() {
+        let mut original = HeaderMap::new();
+        original.append(
+            HeaderName::from_static("cookie"),
+            HeaderValue::from_str("__Host-erpx-product=tok-1").unwrap(),
+        );
+        original.append(
+            HeaderName::from_static("cookie"),
+            HeaderValue::from_str("__Host-erpx-product=tok-2").unwrap(),
+        );
+        original.append(
+            HeaderName::from_static("x-test"),
+            HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap(),
+        );
+        let rebuilt = portal_quick_access_header_map(&portal_quick_access_headers(&original));
+        assert_eq!(
+            header_values(&rebuilt, "cookie"),
+            vec![
+                b"__Host-erpx-product=tok-1".to_vec(),
+                b"__Host-erpx-product=tok-2".to_vec(),
+            ]
+        );
+        assert_eq!(header_values(&rebuilt, "x-test"), vec![vec![0xff, 0xfe]]);
+        let error = cookie_token(&rebuilt).unwrap_err();
+        assert_eq!(error.code, "CUSTOMER_PORTAL_SESSION_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+    }
+
+    #[test]
+    fn quick_access_header_map_case_insensitive_first_value_is_binary() {
+        let rebuilt = portal_quick_access_header_map(&QuickAccessHeaders(vec![
+            ("X-Test".into(), vec![0xff, 0xfe]),
+            ("x-test".into(), b"second".to_vec()),
+        ]));
+        assert_eq!(rebuilt.get("X-TEST").unwrap().as_bytes(), &[0xff, 0xfe][..]);
+        assert_eq!(
+            header_values(&rebuilt, "x-test"),
+            vec![vec![0xff, 0xfe], b"second".to_vec()]
+        );
+    }
+
+    #[test]
+    fn quick_access_header_map_drops_malformed_handbuilt_entries() {
+        let rebuilt = portal_quick_access_header_map(&QuickAccessHeaders(vec![
+            ("good".into(), b"one".to_vec()),
+            ("bad name".into(), b"dropped".to_vec()),
+            ("".into(), b"dropped".to_vec()),
+            ("bad:name".into(), b"dropped".to_vec()),
+            ("badvalue".into(), b"bad\nvalue".to_vec()),
+            ("nulvalue".into(), b"bad\0value".to_vec()),
+            ("good".into(), b"two".to_vec()),
+        ]));
+        assert_eq!(
+            header_values(&rebuilt, "good"),
+            vec![b"one".to_vec(), b"two".to_vec()]
+        );
+        assert!(!rebuilt.contains_key("badvalue"));
+        assert!(!rebuilt.contains_key("nulvalue"));
+        assert_eq!(rebuilt.keys().count(), 1);
+        assert!(portal_quick_access_header_map(&QuickAccessHeaders::default()).is_empty());
     }
 }
 

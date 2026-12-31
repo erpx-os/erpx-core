@@ -34,23 +34,6 @@ use std::pin::Pin;
 
 pub type LearningFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
 
-/// Current Files/Records business-evidence port bound to the same serializable
-/// owner unit. The exact Files binding implementation is assembled by
-/// composition; this layer only states the Learning target/policy context.
-pub trait LearningEvidencePort: Send {
-    fn prepare<'a>(
-        &'a mut self,
-        connection: &'a mut sqlx::PgConnection,
-        request: LearningEvidenceRequest,
-    ) -> LearningFuture<'a, Option<PreparedLearningEvidence>, BusinessError>;
-
-    fn require_current<'a>(
-        &'a mut self,
-        connection: &'a mut sqlx::PgConnection,
-        prepared: &'a PreparedLearningEvidence,
-    ) -> LearningFuture<'a, (), BusinessError>;
-}
-
 fn valid_hash(hash: &str) -> bool {
     hash.chars().count() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
 }

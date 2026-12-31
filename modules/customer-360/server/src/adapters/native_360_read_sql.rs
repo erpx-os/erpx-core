@@ -235,11 +235,21 @@ mod tests {
     }
 
     #[test]
-    fn portal_package_obligations_is_byte_identical_to_the_retired_typescript_render() {
+    fn portal_package_obligations_is_retired_render_plus_request_cancellation_clause() {
         // Retired render: SHA-256 815cc026b794298425fd2e4ef6b96f91647e6399fbe484b10223308c710ec5e5.
         let planned = plan_for(RD_PORTAL_PACKAGE_OBLIGATIONS, 1).expect("registered kind");
-        assert_eq!(planned.sql.len(), 9783);
-        assert_eq!(fnv1a(planned.sql), 0xad8869199a92384d);
+        const CANCELLATION_CLAUSE: &str = " OR request.action='request_cancellation'";
+        assert_eq!(planned.sql.matches(CANCELLATION_CLAUSE).count(), 1);
+        assert!(
+            planned
+                .sql
+                .contains(" OR request.action='request_cancellation' OR request.action='request_support' AND EXISTS(")
+        );
+        let retired = planned.sql.replacen(CANCELLATION_CLAUSE, "", 1);
+        assert_eq!(retired.len(), 9783);
+        assert_eq!(fnv1a(&retired), 0xad8869199a92384d);
+        assert_eq!(planned.sql.len(), 9824);
+        assert_eq!(fnv1a(planned.sql), 0xbcbb1062355680ef);
         assert_eq!(planned.sql.matches('?').count(), 1);
         assert!(
             planned
