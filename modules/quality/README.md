@@ -4,11 +4,11 @@ Inspection holds, specs, measurements, dispositions/releases/cancellation, alert
 ## Business owner
 Quality bounded context, `modules/quality/server/`; composition callers e.g. `platform/composition/src/quality_alert_worker.rs`, `platform/composition/src/native_lane_mounts.rs`.
 ## Feature map
-Reads/cancel: `modules/quality/server/src/application/quality.rs`. Commands/normalizers: `application/quality_commands.rs`, `application/quality_alerts.rs`, `application/quality_alert_queue.rs`. Evidence: `evidence/{domain,read}.rs` (integrated, see Purpose); rules: `domain/quality.rs`.
+Reads/cancel: `modules/quality/server/src/application/quality.rs`. Commands/effects (primary): normalizers `application/quality_commands.rs` (`normalize_quality_{hold,spec_save,spec_action,inspection,release,disposition}`) paired with `adapters/quality_commands.rs` effects (`prepare_quality_{spec_save,spec_transition,inspection,release,hold}`, `plan_quality_scrap`, `lock_quality_{command_sources,hold_create_sources,scrap_writes}`) behind facade `public/quality_commands.rs`; also `application/quality_alerts.rs`, `application/quality_alert_queue.rs`. Evidence: `evidence/{domain,read}.rs` (integrated, see Purpose); rules: `domain/quality.rs`.
 ## Public interfaces
-`modules/quality/server/src/public/mod.rs` re-exports `quality_http`, `quality_commands`, `quality_read`, `quality_work`, `quality_evidence`, `native_quality_read`, `goods_receipt_hold`, `portal_commerce_locks`; retained TS beside Rust in `public/*.ts`.
+`modules/quality/server/src/public/mod.rs` declares 23 Rust facades (incl. primary `quality_commands`, plus `quality_http`, `quality_read`, `quality_work`, `quality_evidence`, `native_quality_read`, `goods_receipt_hold`, `portal_commerce_locks`); use the per-feature facade file for its exact re-exports. Retained TS beside Rust in `public/*.ts`.
 ## Dependencies
-`erpx-platform-shared-server`, `erpx-platform-runtime-server`, `erpx-files-server`, `sqlx`, `serde`, `sha2`, `time` (`modules/quality/server/Cargo.toml`).
+`erpx-platform-shared-server`, `erpx-platform-runtime-server`, `erpx-files-server`, `sqlx`, `serde`, `serde_json`, `futures-util`, `hex`, `sha2`, `time`, `url` (`modules/quality/server/Cargo.toml`).
 ## Business invariants
 Reads require `quality.read` and Company/Branch scope, department scope denied (`application/quality.rs:require_read`); cancel needs per-action `quality.hold`/`quality.release` (`domain/quality.rs:CancellationAction::permission`); terminal holds not inspectable; measurement pass, disposition scaling and reason rules in `domain/quality.rs`.
 ## Transaction boundaries
