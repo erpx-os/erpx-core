@@ -42,6 +42,13 @@ describe('explicit native worker compiler lane',()=>{
   for(const key of Object.keys(compactProfile).filter(key=>key!=='ERPX_CI_CARGO_PROFILE')){
    for(const value of [undefined,'1','false',''])expect(()=>qualifiedCargoBuildProfile({...compactProfile,[key]:value})).toThrow(`CI_CARGO_PROFILE_MISMATCH:${key}`);
   }
+  for(const [key,value] of Object.entries({SCCACHE_CACHE_SIZE:'10G',CARGO_PROFILE_DEV_INCREMENTAL:'false',CARGO_PROFILE_TEST_INCREMENTAL:'false'})){
+   expect(qualifiedCargoBuildProfile({...compactProfile,[key]:value})).toEqual(compactProfile);
+   expect(qualifiedCargoBuildProfile({...compactProfile,[key]:undefined})).toEqual(compactProfile);
+   for(const wrong of [value==='10G'?'5G':'0',value==='10G'?'':'1',''])expect(()=>qualifiedCargoBuildProfile({...compactProfile,[key]:wrong})).toThrow(`CI_CARGO_PROFILE_MISMATCH:${key}`);
+   expect(()=>nativeBuildEnvironment({NODE_ENV:'test',...compactProfile,[key]:value==='10G'?'5G':'0'},'/opt/vips')).toThrow(`CI_CARGO_PROFILE_MISMATCH:${key}`);
+  }
+  expect(nativeBuildEnvironment({NODE_ENV:'test',...compactProfile,SCCACHE_CACHE_SIZE:'10G',CARGO_PROFILE_DEV_INCREMENTAL:'false',CARGO_PROFILE_TEST_INCREMENTAL:'false'},'/opt/vips')).toMatchObject(compactProfile);
   const native=nativeBuildEnvironment({NODE_ENV:'test',...compactProfile,CARGO_PROFILE_DEV_DEBUG_ASSERTIONS:'false',CARGO_REGISTRIES_PRIVATE_TOKEN:'private'},'/opt/vips');
   expect(native).toMatchObject({...compactProfile,CARGO_BUILD_JOBS:'2'});expect(native.CARGO_PROFILE_DEV_DEBUG_ASSERTIONS).toBeUndefined();expect(native.CARGO_REGISTRIES_PRIVATE_TOKEN).toBeUndefined();
   expect(nativeBuildEnvironment({NODE_ENV:'test',CARGO_INCREMENTAL:'1',CARGO_PROFILE_DEV_DEBUG:'2'},'/opt/vips').CARGO_INCREMENTAL).toBeUndefined();

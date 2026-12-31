@@ -55,7 +55,7 @@ class WorkspaceBuild(unittest.TestCase):
         self.env_patch = mock.patch.dict(os.environ, {}, clear=False)
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
-        for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
+        for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "ERPX_VERIFICATION_LEASE", "ERPX_BUILD_PURPOSE", "ERPX_BUILD_ACCEPTANCE", "ERPX_VERIFICATION_RESOURCE", "ERPX_WORKER_ID", "ERPX_COORDINATION_DIR", "ERPX_CI_CARGO_PROFILE"):
             os.environ.pop(key, None)
         self.calls = []
         self.ensure_calls = []
@@ -337,6 +337,34 @@ class WorkspaceBuild(unittest.TestCase):
     def run_batch(self, entries, rc=0):
         return self.run_main(["--batch", json.dumps(entries)], rc=rc)
 
+    def coord_env(self, task="testfix1207", token=1207, lease_token=None, resource="cargo", purpose="focused-cargo-check", acceptance="cargo-check-a", resources=("cargo",), criteria=None):
+        coord = self.ws / ".scratch/dev/coordination"
+        (coord / "assignments").mkdir(parents=True, exist_ok=True)
+        (coord / "lead.json").write_text(json.dumps({"state": "active", "holder": "lead-testfix1207", "fencing_token": token}))
+        record = {"task_id": task, "worker_id": task, "base_sha": self.mod.PINNED_BASE_SHA, "fencing_token": token, "lead_holder": "lead-testfix1207", "status": "active", "workflow": purpose, "purpose": purpose, "acceptance": acceptance, "resource_leases": list(resources)}
+        if criteria is not None:
+            record["acceptance_criteria"] = list(criteria)
+        (coord / "assignments" / f"{task}.json").write_text(json.dumps(record))
+        return {"ERPX_COORDINATION_DIR": str(coord), "ERPX_VERIFICATION_LEASE": f"{task}:{token if lease_token is None else lease_token}", "ERPX_BUILD_PURPOSE": purpose, "ERPX_BUILD_ACCEPTANCE": acceptance, "ERPX_VERIFICATION_RESOURCE": resource}
+
+    def prompt_setup(self, task="promptfix1224", batch="drain23", purpose="prompt-check", acceptance=None, criteria=("cargo-check-a",), include_purpose=True):
+        coord = self.ws / ".scratch/dev/coordination"
+        prompt_dir = coord / batch if batch else coord
+        prompt_dir.mkdir(parents=True, exist_ok=True)
+        data = {"task_id": task, "worker_id": task, "base_sha": self.mod.PINNED_BASE_SHA, "resource_leases": ["cargo"]}
+        if include_purpose:
+            data["workflow"] = purpose
+        if acceptance is not None:
+            data["acceptance"] = acceptance
+        if criteria is not None:
+            data["acceptance_criteria"] = list(criteria)
+        path = prompt_dir / f"{task}.prompt"
+        path.write_text("lease\n" + json.dumps(data) + "\n")
+        path.chmod(0o600)
+        ancestor = f"muse exec --prompt-file {path}"
+        env = {"ERPX_COORDINATION_DIR": str(coord), "ERPX_WORKER_ID": task, "ERPX_BUILD_PURPOSE": purpose, "ERPX_BUILD_ACCEPTANCE": "cargo-check-a"}
+        return path, ancestor, env
+
     def test_batch_help(self):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -382,14 +410,14 @@ class WorkspaceBuild(unittest.TestCase):
             self.assertEqual(self.mod.main(["--batch", json.dumps(entries)]), 7)
         self.assertEqual([c[0] for c in self.calls], entries[:2])
 
-    def test_batch_dedup_consecutive_check_test_only(self):
+    def test_batch_dedup_consecutive_check_build_clippy_never_test(self):
         a = ["cargo", "check", "--locked", "-p", "a"]
         b = ["cargo", "test", "--locked", "-p", "b"]
         c = ["cargo", "build", "--locked", "-p", "c"]
         d = ["cargo", "clippy", "--locked", "-p", "d"]
         entries = [a, a, b, b, c, c, a, d, d]
         self.assertEqual(self.run_batch(entries), 0)
-        self.assertEqual([x[0] for x in self.calls], [a, b, c, c, a, d, d])
+        self.assertEqual([x[0] for x in self.calls], [a, b, b, c, a, d])
 
     def test_batch_dedup_after_target_dir_canonicalization(self):
         first = ["cargo", "check", "--locked", "--target-dir=target/td"]
@@ -562,6 +590,410 @@ class WorkspaceBuild(unittest.TestCase):
         self.assertTrue(any(e["args"] == ["--show-stats"] for e in entries), entries)
         self.assertTrue(all(e["start"] is None for e in entries), entries)
         self.assertTrue(all(e["lock"] == "locked" for e in entries), entries)
+
+    def install_fake_storage(self):
+        log = Path(self.tmp.name) / "storage.jsonl"
+        src = (
+            "import fcntl,json,os\n"
+            "from pathlib import Path\n"
+            "def _rec(d):\n"
+            "    open(os.environ['FAKE_STORAGE_LOG'],'a').write(json.dumps(d)+'\\n')\n"
+            "def _probe():\n"
+            "    p = Path(os.environ.get('SCCACHE_DIR','')).parent / '.workspace-build.lock'\n"
+            "    try:\n"
+            "        fd = os.open(p, os.O_RDWR)\n"
+            "    except OSError:\n"
+            "        return 'absent'\n"
+            "    try:\n"
+            "        try:\n"
+            "            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "            fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "            return 'free'\n"
+            "        except OSError:\n"
+            "            return 'locked'\n"
+            "    finally:\n"
+            "        os.close(fd)\n"
+            "def main(argv):\n"
+            "    _rec({'main': list(argv), 'lock': _probe(), 'sccache_dir': os.environ.get('SCCACHE_DIR'), 'size': os.environ.get('SCCACHE_CACHE_SIZE'), 'fd': os.environ.get('ERPX_CACHE_LOCK_FD')})\n"
+            "    return 0\n"
+            "def guard_build(root, argv):\n"
+            "    _rec({'guard': list(argv), 'root': str(root)})\n"
+            "    if '--locked' not in argv and '--frozen' not in argv:\n"
+            "        raise RuntimeError('denied: locked or frozen build required')\n"
+        )
+        (self.ws / "scripts/local/storage_budget.py").write_text(src)
+        self.mod.storage_budget = None
+        self.addCleanup(sys.modules.pop, "erpx_storage_budget", None)
+        self.addCleanup(sys.modules.pop, "storage_budget", None)
+        return log
+
+    def storage_entries(self, log):
+        if not log.is_file():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+
+    def test_lease_lock_held_during_single_child(self):
+        lock = self.target_root() / ".workspace-build.lock"
+        states = []
+        def fake(cmd, **kw):
+            self.calls.append((list(cmd), dict(kw.get("env", {}))))
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                try:
+                    self.mod.fcntl.flock(fd, self.mod.fcntl.LOCK_EX | self.mod.fcntl.LOCK_NB)
+                    states.append("free")
+                    self.mod.fcntl.flock(fd, self.mod.fcntl.LOCK_UN)
+                except OSError:
+                    states.append("locked")
+            finally:
+                os.close(fd)
+            return FakeProc(0)
+        with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: None):
+            self.assertEqual(self.mod.main(["--", "cargo", "check", "--locked"]), 0)
+        self.assertEqual(states, ["locked"])
+
+    def test_worker_lease_requires_purpose_and_acceptance(self):
+        env = self.coord_env()
+        env["ERPX_BUILD_PURPOSE"] = ""
+        env["ERPX_BUILD_ACCEPTANCE"] = ""
+        with mock.patch.dict(os.environ, env):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "cargo", "check", "--locked", "-p", "a"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_coordination_lease_task_token_cargo_resource_accepted_and_recorded(self):
+        with mock.patch.dict(os.environ, self.coord_env()):
+            self.assertEqual(self.run_main(["--", "cargo", "check", "--locked", "-p", "a"]), 0)
+        self.assertEqual([c[0] for c in self.calls], [["cargo", "check", "--locked", "-p", "a"]])
+        metrics = (self.target_root() / ".workspace-build/metrics.jsonl").read_text().splitlines()
+        last = json.loads(metrics[-1])
+        self.assertEqual(last["lease_kind"], "coordination")
+        self.assertEqual(last["lease_task"], "testfix1207")
+        self.assertEqual(last["purpose"], "focused-cargo-check")
+        self.assertEqual(last["acceptance"], "cargo-check-a")
+        self.assertEqual(last["requests"], 1)
+        self.assertEqual(last["executed"], 1)
+        self.assertEqual(last["deduped"], 0)
+
+    def test_coordination_lease_invalid_token_missing_grant_and_wrong_resource_refused(self):
+        cases = [self.coord_env(lease_token=9999), self.coord_env(resource="postgres"), {**self.coord_env(), "ERPX_VERIFICATION_LEASE": "missing1207:1207"}]
+        for env in cases:
+            with self.subTest(lease=env["ERPX_VERIFICATION_LEASE"], resource=env["ERPX_VERIFICATION_RESOURCE"]):
+                self.calls.clear()
+                with mock.patch.dict(os.environ, env), self.assertRaises(SystemExit) as cm:
+                    self.run_main(["--", "cargo", "check", "--locked", "-p", "a"])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+
+    def test_coordination_lease_unscoped_cargo_refused(self):
+        with mock.patch.dict(os.environ, self.coord_env()):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "cargo", "check", "--locked"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_purpose_acceptance_carried_not_leaked_to_markers(self):
+        entries = [["cargo", "check", "--locked", "-p", "a"]]
+        env = {"ERPX_BUILD_PURPOSE": "qtests1185-focused", "ERPX_BUILD_ACCEPTANCE": "cargo-check-a"}
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(buf):
+            self.assertEqual(self.run_main(["--batch", "--markers", json.dumps(entries)]), 0)
+        self.assertEqual(buf.getvalue().splitlines(), ["ERPX_WORKSPACE_BUILD_BATCH_START:0", "ERPX_WORKSPACE_BUILD_BATCH_END:0"])
+        self.assertEqual(self.calls[0][1].get("ERPX_BUILD_PURPOSE"), "qtests1185-focused")
+        self.assertEqual(self.calls[0][1].get("ERPX_BUILD_ACCEPTANCE"), "cargo-check-a")
+
+    def test_profile_override_drift_refused_and_compact_pinned(self):
+        refused = [
+            {"ERPX_CI_CARGO_PROFILE": "bogus-profile", "CARGO_INCREMENTAL": "1", "CARGO_PROFILE_DEV_DEBUG": "2"},
+            {"ERPX_CI_CARGO_PROFILE": "compact-v1", "CARGO_INCREMENTAL": "1"},
+            {"ERPX_CI_CARGO_PROFILE": "compact-v1", "CARGO_PROFILE_DEV_DEBUG": "2"},
+            {"ERPX_CI_CARGO_PROFILE": "compact-v1", "CARGO_PROFILE_DEV_INCREMENTAL": "1"},
+            {"ERPX_CI_CARGO_PROFILE": "compact-v1", "CARGO_PROFILE_TEST_INCREMENTAL": "true"},
+            {"ERPX_CI_CARGO_PROFILE": "compact-v1", "CARGO_PROFILE_DEV_INCREMENTAL": "bogus"},
+            {"CARGO_INCREMENTAL": "1"},
+            {"CARGO_PROFILE_DEV_INCREMENTAL": "1"},
+            {"CARGO_PROFILE_RELEASE_INCREMENTAL": "true"},
+            {"SCCACHE_CACHE_SIZE": "20G"},
+        ]
+        for env in refused:
+            with self.subTest(env=env):
+                self.calls.clear()
+                with mock.patch.dict(os.environ, env), self.assertRaises(SystemExit) as cm:
+                    self.run_main(["--", "echo"])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+        with mock.patch.dict(os.environ, {"ERPX_CI_CARGO_PROFILE": "compact-v1"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        child_env = self.calls[-1][1]
+        self.assertEqual(child_env["CARGO_INCREMENTAL"], "0")
+        self.assertEqual(child_env["CARGO_PROFILE_DEV_DEBUG"], "0")
+        self.assertEqual(child_env["CARGO_PROFILE_TEST_DEBUG"], "0")
+        self.assertNotIn("CARGO_PROFILE_DEV_INCREMENTAL", child_env)
+        self.assertNotIn("CARGO_PROFILE_TEST_INCREMENTAL", child_env)
+        self.assertEqual(child_env["SCCACHE_CACHE_SIZE"], "10G")
+        metrics = (self.target_root() / ".workspace-build/metrics.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(metrics[-1])["profile"], "compact-v1")
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {"ERPX_CI_CARGO_PROFILE": "compact-v1", "CARGO_PROFILE_DEV_INCREMENTAL": "0", "CARGO_PROFILE_TEST_INCREMENTAL": "false"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        child_env = self.calls[-1][1]
+        self.assertEqual(child_env["CARGO_PROFILE_DEV_INCREMENTAL"], "false")
+        self.assertEqual(child_env["CARGO_PROFILE_TEST_INCREMENTAL"], "false")
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {"CARGO_PROFILE_RELEASE_INCREMENTAL": "0"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["CARGO_PROFILE_RELEASE_INCREMENTAL"], "false")
+        metrics = (self.target_root() / ".workspace-build/metrics.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(metrics[-1])["profile"], "")
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {"SCCACHE_CACHE_SIZE": "5G"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["SCCACHE_CACHE_SIZE"], "5G")
+
+    def test_post_lock_sccache_symlink_swap_rejected(self):
+        outside = Path(self.tmp.name).resolve() / "outside-cache"
+        outside.mkdir()
+        tr = self.target_root()
+        (tr / "cache-real").mkdir(parents=True)
+        link = tr / "sccache"
+        link.symlink_to(tr / "cache-real", target_is_directory=True)
+        orig_flock = self.mod.fcntl.flock
+        def swapping_flock(fd, op):
+            link.unlink()
+            link.symlink_to(outside, target_is_directory=True)
+            return orig_flock(fd, op)
+        with mock.patch.dict(os.environ, {"SCCACHE_DIR": "target/sccache"}), mock.patch.object(self.mod.fcntl, "flock", side_effect=swapping_flock):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "echo"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_batch_lock_flag_exact_and_before_separator(self):
+        for entries in ([["cargo", "check", "--locked=1", "-p", "a"]], [["cargo", "test", "-p", "a", "--", "--locked"]]):
+            with self.subTest(entries=entries):
+                self.calls.clear()
+                with self.assertRaises(SystemExit) as cm:
+                    self.run_batch(entries)
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+
+    def test_batch_changed_flags_lock_or_target_not_coalesced(self):
+        a = ["cargo", "check", "--locked", "-p", "a"]
+        frozen = ["cargo", "check", "--frozen", "-p", "a"]
+        feat = ["cargo", "check", "--locked", "-p", "a", "--features", "x"]
+        td = ["cargo", "check", "--locked", "-p", "a", "--target-dir=target/td"]
+        canon_td = ["cargo", "check", "--locked", "-p", "a", "--target-dir=" + str(self.target_root() / "td")]
+        self.assertEqual(self.run_batch([a, frozen, feat, td, td]), 0)
+        self.assertEqual([c[0] for c in self.calls], [a, frozen, feat, canon_td])
+
+    def test_batch_coalesces_identical_safe_build_and_clippy(self):
+        b = ["cargo", "build", "--locked", "-p", "a"]
+        c = ["cargo", "clippy", "--locked", "-p", "a"]
+        self.assertEqual(self.run_batch([b, b, c, c]), 0)
+        self.assertEqual([x[0] for x in self.calls], [b, c])
+
+    def test_batch_never_dedup_test_commands(self):
+        t = ["cargo", "test", "--locked", "-p", "a"]
+        self.assertEqual(self.run_batch([t, t]), 0)
+        self.assertEqual([x[0] for x in self.calls], [t, t])
+
+    def test_batch_changed_source_not_coalesced(self):
+        a = ["cargo", "check", "--locked", "-p", "a"]
+        def fake(cmd, **kw):
+            self.calls.append((list(cmd), dict(kw.get("env", {}))))
+            (self.ws / "lib.rs").write_text("v-next\n")
+            return FakeProc(0)
+        with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: None):
+            self.assertEqual(self.mod.main(["--batch", json.dumps([a, a])]), 0)
+        self.assertEqual([x[0] for x in self.calls], [a, a])
+        self.calls.clear()
+        def fake_cfg(cmd, **kw):
+            self.calls.append((list(cmd), dict(kw.get("env", {}))))
+            (self.ws / ".cargo/config.toml").write_text("drift = 1\n")
+            return FakeProc(0)
+        with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake_cfg), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: None):
+            self.assertEqual(self.mod.main(["--batch", json.dumps([a, a])]), 0)
+        self.assertEqual([x[0] for x in self.calls], [a, a])
+
+    def test_fresh_benchmark_mode_is_controlled(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.run_main(["--fresh-benchmark", "--", "echo"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+        with mock.patch.dict(os.environ, self.coord_env()):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--fresh-benchmark", "--", "echo"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+        a = ["cargo", "check", "--locked", "-p", "a"]
+        with mock.patch.dict(os.environ, self.coord_env()):
+            self.assertEqual(self.run_main(["--fresh-benchmark", "--batch", json.dumps([a, a])]), 0)
+        self.assertEqual([c[0] for c in self.calls], [a, a])
+
+    def test_guard_build_denial_blocks_unlocked_and_sees_full_vector(self):
+        log = self.install_fake_storage()
+        with mock.patch.dict(os.environ, {"FAKE_STORAGE_LOG": str(log)}):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "cargo", "check", "-p", "a"])
+            self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(self.calls, [])
+            entries = self.storage_entries(log)
+            self.assertEqual(entries[0]["guard"], ["cargo", "check", "-p", "a"])
+            self.assertEqual(entries[0]["root"], str(self.ws.resolve()))
+            self.assertEqual(self.run_main(["--", "cargo", "check", "--locked", "-p", "a"]), 0)
+        self.assertEqual([c[0] for c in self.calls], [["cargo", "check", "--locked", "-p", "a"]])
+        self.assertEqual(self.storage_entries(log)[1]["guard"], ["cargo", "check", "--locked", "-p", "a"])
+
+    def test_cache_unsafe_tokens_rejected_before_storage(self):
+        log = self.install_fake_storage()
+        with mock.patch.dict(os.environ, {"FAKE_STORAGE_LOG": str(log)}):
+            with self.assertRaises(SystemExit) as cm:
+                self.mod.main(["--cache", "prune", "--target-dir=/tmp/evil"])
+            self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.storage_entries(log), [])
+
+    def test_cache_runs_under_lock_and_pins_sccache(self):
+        log = self.install_fake_storage()
+        with mock.patch.dict(os.environ, {"FAKE_STORAGE_LOG": str(log), "SCCACHE_CACHE_SIZE": ""}):
+            self.assertEqual(self.mod.main(["--cache", "report"]), 0)
+        entries = self.storage_entries(log)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["main"], ["report"])
+        self.assertEqual(entries[0]["lock"], "locked")
+        self.assertEqual(entries[0]["size"], "10G")
+        self.assertEqual(Path(entries[0]["sccache_dir"]), self.target_root() / "sccache")
+        self.assertTrue(str(entries[0]["fd"]).isdigit())
+
+    def test_cache_waits_for_build_lock_no_cleanup_race(self):
+        log = self.install_fake_storage()
+        tr = self.target_root()
+        tr.mkdir(parents=True, exist_ok=True)
+        lock = tr / ".workspace-build.lock"
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+        self.mod.fcntl.flock(fd, self.mod.fcntl.LOCK_EX)
+        env = {k: v for k, v in os.environ.items() if k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "ERPX_CACHE_LOCK_FD")}
+        env["FAKE_STORAGE_LOG"] = str(log)
+        proc = subprocess.Popen([sys.executable, str(self.script), "--cache", "report"], cwd=self.ws, env=env)
+        try:
+            time.sleep(0.6)
+            self.assertIsNone(proc.poll())
+            self.assertEqual(self.storage_entries(log), [])
+        finally:
+            self.mod.fcntl.flock(fd, self.mod.fcntl.LOCK_UN)
+            os.close(fd)
+        self.assertEqual(proc.wait(timeout=15), 0)
+        entries = self.storage_entries(log)
+        self.assertEqual([e["main"] for e in entries], [["report"]])
+        self.assertEqual(entries[0]["lock"], "locked")
+
+    def test_prompt_grant_at_coord_root_and_batch_dirs(self):
+        for batch in ("drain23", "custombatch", ""):
+            with self.subTest(batch=batch):
+                self.calls.clear()
+                _path, ancestor, env = self.prompt_setup(batch=batch)
+                with mock.patch.dict(os.environ, env), mock.patch.object(self.mod, "_ancestors", return_value=[ancestor]):
+                    self.assertEqual(self.run_main(["--", "cargo", "check", "--locked", "-p", "a"]), 0)
+                self.assertEqual([c[0] for c in self.calls], [["cargo", "check", "--locked", "-p", "a"]])
+                metrics = (self.target_root() / ".workspace-build/metrics.jsonl").read_text().splitlines()
+                self.assertEqual(json.loads(metrics[-1])["lease_kind"], "prompt")
+
+    def test_prompt_grant_deep_or_outside_dir_ignored(self):
+        _path, ancestor, env = self.prompt_setup(batch="a/b")
+        with mock.patch.dict(os.environ, env), mock.patch.object(self.mod, "_ancestors", return_value=[ancestor]):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "cargo", "check", "--locked", "-p", "a"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_prompt_acceptance_criteria_element_and_scalar_match(self):
+        _path, ancestor, env = self.prompt_setup(criteria=("other-check", "cargo-check-a"))
+        with mock.patch.dict(os.environ, env), mock.patch.object(self.mod, "_ancestors", return_value=[ancestor]):
+            self.assertEqual(self.run_main(["--", "cargo", "check", "--locked", "-p", "a"]), 0)
+        self.calls.clear()
+        _path, ancestor, env = self.prompt_setup(acceptance="cargo-check-a", criteria=("a much longer detailed acceptance instruction that must not be required verbatim",))
+        with mock.patch.dict(os.environ, env), mock.patch.object(self.mod, "_ancestors", return_value=[ancestor]):
+            self.assertEqual(self.run_main(["--", "cargo", "check", "--locked", "-p", "a"]), 0)
+        self.calls.clear()
+        bad = dict(env)
+        bad["ERPX_BUILD_ACCEPTANCE"] = "not-granted"
+        with mock.patch.dict(os.environ, bad), mock.patch.object(self.mod, "_ancestors", return_value=[ancestor]):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "cargo", "check", "--locked", "-p", "a"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_prompt_and_coord_empty_grant_denied(self):
+        _path, ancestor, env = self.prompt_setup(include_purpose=False, criteria=None)
+        with mock.patch.dict(os.environ, env), mock.patch.object(self.mod, "_ancestors", return_value=[ancestor]):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "cargo", "check", "--locked", "-p", "a"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_coord_absent_worker_or_base_denied(self):
+        for field in ("worker_id", "base_sha"):
+            with self.subTest(field=field):
+                self.calls.clear()
+                env = self.coord_env()
+                record_path = self.ws / ".scratch/dev/coordination/assignments/testfix1207.json"
+                record = json.loads(record_path.read_text())
+                record.pop(field)
+                record_path.write_text(json.dumps(record))
+                with mock.patch.dict(os.environ, env):
+                    with self.assertRaises(SystemExit) as cm:
+                        self.run_main(["--", "cargo", "check", "--locked", "-p", "a"])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+
+    def test_unrelated_ancestor_prompt_not_trapped_on_real_ws(self):
+        (self.ws / "Cargo.lock").write_text("")
+        unrelated = "muse exec --prompt-file /elsewhere/other.prompt"
+        with mock.patch.object(self.mod, "_ancestors", return_value=[unrelated]):
+            info = self.mod.check_lease(self.ws, dict(os.environ))
+        self.assertEqual(info["kind"], "none")
+        _path, ancestor, env = self.prompt_setup()
+        env = {k: v for k, v in env.items() if k not in ("ERPX_BUILD_PURPOSE", "ERPX_BUILD_ACCEPTANCE")}
+        with mock.patch.object(self.mod, "_ancestors", return_value=[ancestor]):
+            with self.assertRaises(RuntimeError):
+                self.mod.check_lease(self.ws, dict(env))
+
+    def test_wasm_scoped_locked_eligible_unscoped_refused(self):
+        wasm = ["cargo", "check", "--locked", "--target", "wasm32-unknown-unknown", "-p", "a"]
+        with mock.patch.dict(os.environ, self.coord_env()):
+            self.assertEqual(self.run_main(["--", *wasm]), 0)
+        self.assertEqual([c[0] for c in self.calls], [wasm])
+        self.calls.clear()
+        with mock.patch.dict(os.environ, self.coord_env()):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "cargo", "check", "--locked", "--target", "wasm32-unknown-unknown"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_metrics_separate_coalesced_from_reused(self):
+        a = ["cargo", "check", "--locked", "-p", "a"]
+        self.assertEqual(self.run_batch([a, a]), 0)
+        last = json.loads((self.target_root() / ".workspace-build/metrics.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(last["deduped"], 1)
+        self.assertEqual(last["coalesced"], 1)
+        self.assertEqual(last["coalesced_waiting"], 0)
+        self.assertEqual(last["reused"], 0)
+        self.assertEqual(last["executed"], 1)
+
+    def test_waiting_identical_check_coalesced_cross_process(self):
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        log = Path(self.tmp.name) / "cargo-exec.log"
+        shim = bin_dir / "cargo"
+        shim.write_text("#!" + sys.executable + "\nimport os,time\nopen(os.environ['FAKE_CARGO_LOG'],'a').write('X\\n')\ntime.sleep(1.0)\n")
+        shim.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "ERPX_VERIFICATION_LEASE", "ERPX_WORKER_ID", "ERPX_BUILD_PURPOSE", "ERPX_BUILD_ACCEPTANCE", "ERPX_COORDINATION_DIR")}
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        env["FAKE_CARGO_LOG"] = str(log)
+        argv = [sys.executable, str(self.script), "--", "cargo", "check", "--locked", "-p", "a"]
+        procs = [subprocess.Popen(argv, cwd=self.ws, env=env) for _ in range(2)]
+        self.assertEqual([p.wait(timeout=20) for p in procs], [0, 0])
+        self.assertEqual(log.read_text().splitlines(), ["X"])
 
 
 if __name__ == "__main__":

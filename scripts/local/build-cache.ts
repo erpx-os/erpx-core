@@ -1,5 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { appDefinition, appDefinitions } from '@erpx/platform-contracts/apps';
 import { hasPortListener } from './port-listeners';
@@ -22,43 +24,6 @@ function allocatedKiB(directories: string[]): Map<string, number> {
 
 function gibibytes(kibibytes: number) {
   return (kibibytes / 1024 ** 2).toFixed(2) + ' GiB';
-}
-
-function printSizes(root: string, sizes: Map<string, number>) {
-  for (const [directory, size] of [...sizes].sort((a, b) => b[1] - a[1])) {
-    console.log(`  ${gibibytes(size)}  ${relative(root, directory)}`);
-  }
-}
-
-function report(root: string) {
-  const filesystem = statfsSync(root, { bigint: true });
-  console.log(`Disk available  ${gibibytes(Number(filesystem.bavail * filesystem.bsize) / 1024)}`);
-
-  const target = join(root, 'target');
-  const debug = join(target, 'debug');
-  const incremental = join(debug, 'incremental');
-  const scratch = join(root, '.scratch/dev');
-  const legacyTargets = directoryExists(scratch) ? readdirSync(scratch, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && /^(?:target-.+|.+-target)$/.test(entry.name))
-    .map(entry => join(scratch, entry.name))
-    .filter(directory => lstatSync(join(directory, 'CACHEDIR.TAG'), { throwIfNoEntry: false })?.isFile()) : [];
-  const rustTargets = [target, ...legacyTargets].filter(directoryExists);
-
-  console.log('Rust');
-  printSizes(root, allocatedKiB(rustTargets));
-  if (directoryExists(incremental)) {
-    // Count all other entries first so du attributes shared inodes to them.
-    const siblings = readdirSync(target).filter(name => name !== 'debug').map(name => join(target, name));
-    const debugSiblings = readdirSync(debug).filter(name => name !== 'incremental').map(name => join(debug, name));
-    const incrementalSize = allocatedKiB([...siblings, ...debugSiblings, incremental]).get(incremental)!;
-    console.log(`  ${gibibytes(incrementalSize)}  target/debug/incremental (excluding hard links elsewhere in target)`);
-  }
-
-  console.log('Next.js');
-  const appDirectories = appDefinitions.map(app => app.directory);
-  const nextSizes = allocatedKiB(appDirectories.map(directory => join(root, directory, '.next')).filter(directoryExists));
-  printSizes(root, nextSizes);
-  console.log(`  ${gibibytes([...nextSizes.values()].reduce((total, size) => total + size, 0))}  Next.js total`);
 }
 
 function assertNextIdle(root: string, app: ReturnType<typeof appDefinition>) {
@@ -86,33 +51,151 @@ function assertNextIdle(root: string, app: ReturnType<typeof appDefinition>) {
   }
 }
 
-function prune(root: string, args: string[]) {
-  const [selection, ...options] = args;
-  if (!selection?.startsWith('--next=') || options.length > 1 || options.some(arg => arg !== '--apply')) {
-    throw new Error('Usage: bun run cache:prune --next=<app> [--apply]');
+function python() {
+  for (const exe of ['/usr/bin/python3', '/opt/homebrew/bin/python3', '/usr/local/bin/python3']) {
+    if (statSync(exe, { throwIfNoEntry: false })?.isFile()) return exe;
   }
-  const app = appDefinition(selection.slice('--next='.length));
+  throw new Error('Trusted python3 is unavailable.');
+}
+
+function assertQueueLock(root: string) {
+  const raw = process.env.ERPX_CACHE_LOCK_FD;
+  if (raw === undefined || !/^\d+$/.test(raw)) throw new Error('Queue lock fd is missing.');
+  const fd = Number(raw);
+  if (fd < 3) throw new Error('Queue lock fd is missing.');
+  const lock = join(root, 'target', '.workspace-build.lock');
+  const listed = lstatSync(lock, { throwIfNoEntry: false });
+  if (!listed?.isFile() || listed.isSymbolicLink()) throw new Error('Queue lock file is missing.');
+  const pathFd = openSync(lock, 'r');
+  try {
+    const viaFd = fstatSync(fd);
+    const viaPath = fstatSync(pathFd);
+    if (!viaFd.isFile() || viaFd.dev !== viaPath.dev || viaFd.ino !== viaPath.ino) throw new Error('Queue lock fd does not match the workspace lock.');
+  } finally {
+    closeSync(pathFd);
+  }
+  const script = [
+    'import fcntl, os, sys',
+    'lock, fd = sys.argv[1], int(sys.argv[2])',
+    'a = os.fstat(fd)',
+    'probe = os.open(lock, os.O_RDWR)',
+    'try:',
+    '    b = os.fstat(probe)',
+    '    if (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino): sys.exit(5)',
+    '    try: fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)',
+    '    except OSError: pass',
+    '    else: sys.exit(3)',
+    'finally: os.close(probe)',
+    'try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)',
+    'except OSError: sys.exit(4)',
+  ].join('\n');
+  const stdio: Array<'ignore' | 'pipe' | number> = Array.from({ length: fd + 1 }, (): 'ignore' | 'pipe' | number => 'ignore');
+  stdio[1] = 'pipe';
+  stdio[2] = 'pipe';
+  stdio[fd] = fd;
+  const checked = spawnSync(python(), ['-c', script, lock, String(fd)], { cwd: root, timeout: 5000, maxBuffer: 4096, stdio });
+  if (checked.error || checked.status !== 0) throw new Error('Queue lock fd is not held under flock by the workspace queue.');
+}
+
+function runFixed(root: string, argv: string[]) {
+  const result = spawnSync(argv[0], argv.slice(1), { cwd: root, stdio: 'inherit' });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`Command failed (${result.status ?? 'signal'}): ${argv.join(' ')}`);
+}
+
+function forwardCache(root: string, mode: string, scope: string, apply: boolean) {
+  runFixed(root, [python(), join(root, 'scripts/local/workspace_build.py'), '--cache', mode, scope, ...(apply ? ['--apply'] : [])]);
+}
+
+function dispatchNext(root: string, id: string, apply: boolean) {
+  runFixed(root, [python(), join(root, 'scripts/local/workspace_build.py'), '--cache', 'next-prune', id, ...(apply ? ['--apply'] : [])]);
+}
+
+function asideVerified(lock: string, token: string) {
+  const aside = `${lock}.aside-${process.pid}-${randomBytes(8).toString('hex')}`;
+  try {
+    renameSync(lock, aside);
+  } catch {
+    return false;
+  }
+  let held = '';
+  try {
+    held = readFileSync(aside, 'utf8');
+  } catch { }
+  if (held === token) {
+    try { unlinkSync(aside); } catch { }
+    return true;
+  }
+  try {
+    linkSync(aside, lock);
+    unlinkSync(aside);
+  } catch { }
+  return false;
+}
+
+function acquireStartLock(lock: string): string {
+  const token = `${process.pid}:${randomBytes(8).toString('hex')}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(lock, token, { flag: 'wx', mode: 0o600 });
+      return token;
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') throw error;
+      if (attempt === 1) break;
+      let owner = '';
+      try { owner = readFileSync(lock, 'utf8'); } catch { break; }
+      const pid = Number(owner.split(':')[0]);
+      let alive = false;
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 0); alive = true; } catch (killError) {
+          if ((killError as { code?: string }).code !== 'ESRCH') alive = true;
+        }
+      }
+      if (alive || !Number.isInteger(pid)) break;
+      if (!asideVerified(lock, owner)) break;
+    }
+  }
+  throw new Error('Development startup lock exists. Stop the ERPX gateway before applying cache pruning.');
+}
+
+function releaseStartLock(lock: string, token: string) {
+  try {
+    if (readFileSync(lock, 'utf8') === token) asideVerified(lock, token);
+  } catch { }
+}
+
+function ensureScratch(root: string) {
+  let dir = root;
+  for (const name of ['.scratch', 'dev']) {
+    dir = join(dir, name);
+    if (!lstatSync(dir, { throwIfNoEntry: false })) {
+      try {
+        mkdirSync(dir, { mode: 0o700 });
+      } catch (error) {
+        if ((error as { code?: string }).code !== 'EEXIST') throw error;
+      }
+    }
+    if (!directoryExists(dir)) throw new Error('Unsafe cache path: ' + dir);
+  }
+  return dir;
+}
+
+function pruneNext(root: string, id: string, apply: boolean) {
+  const app = appDefinition(id);
   const cache = join(root, app.directory, '.next');
   if (!directoryExists(cache)) {
     console.log(`No cache at ${relative(root, cache)}.`);
     return;
   }
-  if (options.length === 0) {
+  if (!apply) {
     const size = allocatedKiB([cache]).get(cache)!;
     console.log(`Would remove ${relative(root, cache)} (${gibibytes(size)}). Add --apply to remove it.`);
     return;
   }
 
-  const scratch = join(root, '.scratch/dev');
-  mkdirSync(scratch, { recursive: true, mode: 0o700 });
-  directoryExists(scratch);
+  const scratch = ensureScratch(root);
   const lock = join(scratch, 'gateway-start.lock');
-  try {
-    writeFileSync(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
-  } catch (error) {
-    if ((error as { code?: string }).code !== 'EEXIST') throw error;
-    throw new Error('Development startup lock exists. Stop the ERPX gateway before applying cache pruning.');
-  }
+  const token = acquireStartLock(lock);
   try {
     assertNextIdle(root, app);
     if (!directoryExists(cache)) {
@@ -129,17 +212,31 @@ function prune(root: string, args: string[]) {
     rmSync(discarded, { recursive: true });
     console.log(`Removed ${relative(root, cache)}.`);
   } finally {
-    unlinkSync(lock);
+    releaseStartLock(lock, token);
   }
 }
 
 if (import.meta.main) {
   const root = realpathSync(join(import.meta.dirname, '../..'));
-  const [command, ...args] = process.argv.slice(2).filter(arg => arg !== '--');
+  const [command, ...args] = process.argv.slice(2);
+  const usage = 'Usage: bun run cache:report [--rust|--scratch|--all] or bun run cache:prune (--next=<app>|--rust|--scratch|--all) [--apply]';
+  const scopes = ['--rust', '--scratch', '--all'];
   try {
-    if (command === 'report' && args.length === 0) report(root);
-    else if (command === 'prune') prune(root, args);
-    else throw new Error('Usage: bun run cache:report or bun run cache:prune --next=<app> [--apply]');
+    if (command === 'report' && (args.length === 0 || (args.length === 1 && scopes.includes(args[0])))) forwardCache(root, 'report', args[0] ?? '--all', false);
+    else if (command === 'prune' && args.length >= 1 && args.length <= 2 && args.filter(arg => arg === '--apply').length <= 1 && args.filter(arg => scopes.includes(arg)).length === 1 && args.every(arg => scopes.includes(arg) || arg === '--apply')) {
+      const scope = args.find(arg => scopes.includes(arg))!;
+      const apply = args.includes('--apply');
+      forwardCache(root, 'prune', scope, apply);
+      if (scope === '--all') for (const app of appDefinitions) dispatchNext(root, app.id, apply);
+    } else if (command === 'prune' && args.length >= 1 && args.length <= 2 && args[0].startsWith('--next=') && (args.length === 1 || args[1] === '--apply')) {
+      const id = args[0].slice('--next='.length);
+      const apply = args.length === 2;
+      if (apply) dispatchNext(root, appDefinition(id).id, true);
+      else pruneNext(root, id, false);
+    } else if (command === '__next-locked' && args.length >= 1 && args.length <= 2 && (args.length === 1 || args[1] === '--apply')) {
+      assertQueueLock(root);
+      pruneNext(root, args[0], args.length === 2);
+    } else throw new Error(usage);
   } catch (error) {
     console.error(error instanceof Error ? error.message : 'Build cache command failed.');
     process.exitCode = 1;

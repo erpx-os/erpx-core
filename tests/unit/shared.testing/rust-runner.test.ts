@@ -43,12 +43,20 @@ describe('Rust catalogue and source selection', () => {
       const actual=execFileSync(process.execPath,['-e',`process.stdout.write(JSON.stringify(Object.fromEntries(${JSON.stringify(Object.keys(compact))}.map(key=>[key,process.env[key]]))))`],{env:{...selected,NODE_ENV:'test'},encoding:'utf8'});
       expect(JSON.parse(actual)).toEqual(compact);
       expect(()=>cargoChildEnvironment(suite,{...compact,ERPX_PROFILE_FIXTURE:'owned',CARGO_PROFILE_TEST_DEBUG:undefined})).toThrow('CI_CARGO_PROFILE_MISMATCH:CARGO_PROFILE_TEST_DEBUG');
+      for(const [key,value] of Object.entries({SCCACHE_CACHE_SIZE:'10G',CARGO_PROFILE_DEV_INCREMENTAL:'false',CARGO_PROFILE_TEST_INCREMENTAL:'false'})){
+        expect(cargoChildEnvironment(suite,{...compact,ERPX_PROFILE_FIXTURE:'owned',[key]:value})).toMatchObject(compact);
+        expect(cargoChildEnvironment(suite,{...compact,ERPX_PROFILE_FIXTURE:'owned',[key]:undefined})).toMatchObject(compact);
+        for(const wrong of [value==='10G'?'5G':'0',value==='10G'?'':'1',''])expect(()=>cargoChildEnvironment(suite,{...compact,ERPX_PROFILE_FIXTURE:'owned',[key]:wrong})).toThrow(`CI_CARGO_PROFILE_MISMATCH:${key}`);
+      }
       if(suite.lane==='provider'){expect(selected.CARGO_REGISTRIES_PRIVATE_TOKEN).toBeUndefined();expect(selected.STRIPE_SECRET_KEY).toBeUndefined();}
     }
     const original={...compact,ERPX_PROFILE_FIXTURE:'owned'};
-    const overrides:Record<string,string>[]=[{CARGO_INCREMENTAL:'1'},{CARGO_PROFILE_DEV_DEBUG:'2'},{CARGO_PROFILE_TEST_DEBUG:''},{ERPX_CI_CARGO_PROFILE:'unknown'}];
+    const overrides:Record<string,string>[]=[{CARGO_INCREMENTAL:'1'},{CARGO_PROFILE_DEV_DEBUG:'2'},{CARGO_PROFILE_TEST_DEBUG:''},{ERPX_CI_CARGO_PROFILE:'unknown'},{SCCACHE_CACHE_SIZE:'5G'},{SCCACHE_CACHE_SIZE:''},{CARGO_PROFILE_DEV_INCREMENTAL:'0'},{CARGO_PROFILE_DEV_INCREMENTAL:'1'},{CARGO_PROFILE_DEV_INCREMENTAL:''},{CARGO_PROFILE_TEST_INCREMENTAL:'0'},{CARGO_PROFILE_TEST_INCREMENTAL:'1'},{CARGO_PROFILE_TEST_INCREMENTAL:''}];
     for(const environment of overrides){
       expect(()=>cargoChildEnvironment({...provider,provider:{...provider.provider!,environment}},original)).toThrow('CI_CARGO_PROFILE');
+    }
+    for(const environment of [{SCCACHE_CACHE_SIZE:'10G'},{CARGO_PROFILE_DEV_INCREMENTAL:'false'},{CARGO_PROFILE_TEST_INCREMENTAL:'false'}]){
+      expect(()=>cargoChildEnvironment({...provider,provider:{...provider.provider!,environment}},original)).not.toThrow();
     }
     expect(cargoChildEnvironment(nativeSuite(),{CARGO_INCREMENTAL:'1',CARGO_PROFILE_DEV_DEBUG:'2'})).toMatchObject({CARGO_INCREMENTAL:'1',CARGO_PROFILE_DEV_DEBUG:'2'});
     expect(cargoChildEnvironment(provider,{ERPX_PROFILE_FIXTURE:'owned',CARGO_INCREMENTAL:'1'}).CARGO_INCREMENTAL).toBeUndefined();

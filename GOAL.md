@@ -402,6 +402,42 @@ Each vector must invoke `cargo` with `check`, `test`, `build` or `clippy`, and m
 
 Workers may write code, investigate and prepare tests in parallel while compile work queues centrally.
 
+#### Zero Unnecessary Build and Cache Generation (PAR-03/PAR-04)
+
+Owner mandate, permanent: **ZERO UNNECESSARY BUILD AND CACHE GENERATION**. Every Cargo verification build runs only under a dedicated Cargo verification lease through the existing central queue (`scripts/local/workspace_build.py` via `rust:batch`/`rust:check`), or it does not run; Dioxus builds route through the same queue, and Next build output counts against the budget table below. Extend the existing queue and cache-reporting tools; add no new framework, scheduler, daemon or dependency, and keep their consumer interfaces stable.
+
+- **Lease admission.** The lease records purpose and acceptance before queueing. Central enforcement must validate profile, features, target, flags, toolchain and relevant environment, check free disk, compute the scope fingerprint (below) and refuse unauthorized target/cache/profile overrides outside the root `target/`. Until a tool change is integrated and verified, no worker may claim an automatic check the tool does not perform; record the manual check in the receipt instead.
+- **Forbidden generation.** No arbitrary builds, full-workspace builds for small tasks, per-worker targets or caches, whole-source copies, `cargo clean`, redundant dependency downloads or large binaries. Full debug, incremental compilation and full-workspace scope are opt-in only, named with a reason in the lease purpose/acceptance; they are never the small-task default.
+- **Reuse first.** Reuse valid immutable artifacts and results and healthy running services only on an exact fingerprint match: source including uncommitted changes, dependency and lockfile state, features, profile, target, toolchain, relevant environment and scope. Coalesce duplicate requests in one queued batch; never rebuild unchanged input.
+- **Never skipped for budget or reuse.** Runtime, database, fresh security, authorization and data-integrity gates run for real on their change type. Reuse and budgets never weaken diagnostic assertions, overflow checks, security checks, required isolation, or the Runtime/DB and final-CI policy in section 8.2.
+- **Mutable-test isolation.** Isolate mutable tests on their own leases; reuse immutable schema/fixtures where valid and avoid unnecessary seeding or re-creation.
+- **Worker lifecycle.** Before building, record purpose, acceptance, fingerprint and free disk. After building, the owning worker bounds, recovers and cleans its disposable artifacts and preserves credentials, recovery material, evidence and WIP. On interruption, preserve WIP, receipt and evidence; do not delete locks or caches blindly. Resume only through the resume procedure in section 1: re-inspect lease/process owners, disk and fingerprint, then requeue under a fresh lease check, reusing a prior artifact only if its fingerprint still matches exactly.
+- **Measurement.** Each batch receipt reports: requests, executed, deduped, reused, cache hits, disk growth, reclaimed temporary space, queue wait, rebuild frequency and build-variant key. Report cold/warm time, cache hit and disk size before and after any cache or profile change.
+
+Trial budgets in GiB. Soft means signal, report stale candidates and schedule cleanup. Hard/critical restricts large new builds until an exclusive drain and an approved, path-allowlisted safe prune recheck free disk; deletion is never automatic and never concurrent with builds. No blanket `target` deletion and no global caches.
+
+| Budget | Soft | Hard |
+| --- | --- | --- |
+| Rust root `target/` including sccache | 150 | 200 |
+| sccache (`SCCACHE_CACHE_SIZE=10G`) | — | 10 |
+| Disposable scratch (`.scratch/dev/`) | 15 | 30 |
+| Next build output | 5 | 10 |
+
+SSD free-space floors: warning below 150 GiB, critical below 80 GiB, emergency below 40 GiB. At critical/emergency, restrict large new builds as above and report the blocker; security and integrity gates still run.
+
+Profiles. Development: line-tables-only debug info, `incremental = false`. Test: `debug = 0`, `incremental = false`. Use the Compact-v1 central environment when suitable: `ERPX_CI_CARGO_PROFILE=compact-v1`, `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`. Pin `SCCACHE_DIR="$WORKSPACE_ROOT/target/sccache"` and `SCCACHE_CACHE_SIZE=10G`. A profile or manifest change is a serialized root-manifest grant measured before and after (section 2.5, first list); this policy changes no manifest by itself.
+
+Scope verification. Build scope follows change blast radius, not habit:
+
+| Scope | Verification |
+| --- | --- |
+| Docs or static-only change | Diff and caller/static checks only; no Cargo lease, no build |
+| One crate or feature | Focused `cargo check`/`cargo test` for changed crates plus affected callers, in one queued batch |
+| Shared contract, profile or build tooling | Focused checks plus every affected consumer; full workspace only with a lease-named reason |
+| Real Dioxus UI change | Focused build/check plus browser interaction (section 8.1) |
+| Runtime, database, auth, security or integrity-affecting change | The actual gate on a disposable lease; never skipped, never replaced by artifact reuse |
+| Release or final candidate | Section 8.2 final-CI policy only |
+
 <a id="architecture-gate"></a>
 
 ### 2.6 Architecture Gate
@@ -830,8 +866,8 @@ Update these existing acceptance criteria in place. Preserve prior evidence and 
 | --- | --- |
 | PAR-01 | Map owners, features, use cases, dependencies, callers, transaction boundaries and collision hotspots from actual code and WIP, including the naming inventory in [ERPX Naming Convention and Unified CLI Architecture](#feature-first) |
 | PAR-02 | Apply single-lead handoff and exclusive worker ownership to features, use cases and shared resources |
-| PAR-03 | Enforce and measure workspace-local build caches, preserving workspace, cache and lock resolution under package and binary names |
-| PAR-04 | Serialize focused Cargo verification batches on the root target; target `erpx` commands (`--help`, `--version`, read-only `status` and `doctor`) run through existing public interfaces with no duplicate supervisor or placeholders |
+| PAR-03 | Enforce and measure workspace-local build caches under **Zero Unnecessary Build and Cache Generation** (section 2.5): leased central-queue admission, exact-fingerprint reuse, trial GiB budgets and SSD floors, no per-worker/external caches; preserving workspace, cache and lock resolution under package and binary names |
+| PAR-04 | Serialize focused Cargo verification batches on the root target under **Zero Unnecessary Build and Cache Generation** (section 2.5): one dedicated verification lease per batch with recorded purpose/acceptance, coalesced duplicates and full build metrics in receipts; target `erpx` commands (`--help`, `--version`, read-only `status` and `doctor`) run through existing public interfaces with no duplicate supervisor or placeholders |
 | PAR-05 | **Backend Vertical Slice Decomposition** — Group backend responsibilities by business feature with inward dependencies and preserved transactions, using short internal business names and `erpx-<owner>` packages |
 | PAR-06 | **Dioxus Feature and Use Case Decomposition** — Group Dioxus screens, state and interactions by matching business feature, with the same short use-case names as the backend |
 | PAR-07 | **Feature-owned Ports and Adapters** — Keep capability-specific ports and adapters with the owning feature and verify callers; explicit namespaces only at real external boundaries |
@@ -899,6 +935,8 @@ Preserve evidence of the original one-time decision. Updating the architecture d
 10. Verify development services are working again to specification.
 
 **Never delete every directory named `target` by blanket search:** the project contains real Next.js business routes named `target`. Never delete databases, credentials, `.env` files, pending work, the machine's dependency cache, or another project's cache.
+
+**Additional special reset (owner-authorized, this round only).** The owner authorized one additional special reset under PAR-03 (#358), overriding the one-time limit above for this round only; the historical one-time limit and its procedure remain in force as written. Any future reset defaults to dry-run first (sized, canonical-path list, lease/process/WIP inspection) and proceeds only under a separate serialized grant. This policy text authorizes no deletion, automation, build or service change by itself, and grants no automatic or concurrent prune: section 2.5 budgets, exclusive drain and recheck govern every prune.
 
 ## 8. Verification and Definition of Done
 

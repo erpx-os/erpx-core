@@ -120,6 +120,15 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.debug-full]
+inherits = "dev"
+debug = 2
+incremental = false
+
 [profile.test]
 debug = 0
 incremental = false
