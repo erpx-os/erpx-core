@@ -20,7 +20,7 @@ use erpx_platform_composition::finance_journal_detail::*;
 use erpx_platform_composition::finance_journal_detail_http::*;
 use erpx_platform_composition::finance_journal_review::FinanceJournalEnvironment;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::{CommandKey, CompanyId, HoldingId};
+use erpx_platform_shared_server::public::{Clock, CommandKey, CompanyId, HoldingId};
 use facts::{Prepared, account, setup};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -991,11 +991,51 @@ async fn sales_invoice_void_corrupt_receipt_and_forced_receipt_failure_roll_back
     .await;
 }
 
+async fn fin638_viewer_cookie(p: &Prepared) -> String {
+    let pool = &p.system.holdings[0];
+    let now = p.system.scenario.clock.now().get();
+    let expires = now
+        .checked_add(3_600_000)
+        .expect("synthetic authority expiry overflow");
+    sqlx::raw_sql(
+        "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES\
+         ('*','custom_finance_viewer','Current finance viewer',false,1,'active') ON CONFLICT DO NOTHING;\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES\
+         ('*','custom_finance_viewer',1,'[\"finance.read\",\"module.finance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic-fixture',0) ON CONFLICT DO NOTHING;",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    let central = account::login(&p.system, "a@example.test", None).await;
+    let viewer = account::child(&p.system, &central, account::ACME).await;
+    sqlx::query(
+        "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)VALUES\
+         ('finance-fixture-viewer','fixture-a','custom_finance_viewer','[\"finance\"]','company',$1,$2,3,'holding')",
+    )
+    .bind(now - 1000)
+    .bind(expires)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at)VALUES\
+         ($1,'fixture-a','company','finance-fixture-viewer',3,7,$2,$3)",
+    )
+    .bind(&viewer.result.session_id)
+    .bind(expires)
+    .bind(now)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    format!("__Host-erpx-product={}", viewer.token.expose())
+}
+
 fn fin638_void_request(
     id: &str,
     cookie: Option<String>,
     key: Option<&str>,
     company: &str,
+    assignment: &str,
 ) -> Request<Body> {
     let mut builder = Request::builder()
         .method("POST")
@@ -1013,7 +1053,7 @@ fn fin638_void_request(
         .header("origin", "https://acme.example.test")
         .header("content-type", "application/json")
         .header("x-erpx-context-company", company)
-        .header("x-erpx-context-assignment", "finance-fixture-a")
+        .header("x-erpx-context-assignment", assignment)
         .header("x-erpx-context-revision", "7")
         .header("x-erpx-context-assignment-version", "3")
         .body(Body::from(r#"{"expectedVersion":1}"#))
@@ -1057,6 +1097,7 @@ async fn sales_invoice_void_http_rejects_missing_auth_company_and_key() {
                 None,
                 Some("fin638-http-nocookie-01"),
                 "company",
+                "finance-fixture-a",
             ))
             .await
             .unwrap();
@@ -1069,6 +1110,7 @@ async fn sales_invoice_void_http_rejects_missing_auth_company_and_key() {
                 Some("__Host-erpx-product=fin638-invalid-token".into()),
                 Some("fin638-http-badcookie-01"),
                 "company",
+                "finance-fixture-a",
             ))
             .await
             .unwrap();
@@ -1081,6 +1123,7 @@ async fn sales_invoice_void_http_rejects_missing_auth_company_and_key() {
                 Some(maker_cookie.clone()),
                 Some("fin638-http-company-01"),
                 "company-foreign",
+                "finance-fixture-a",
             ))
             .await
             .unwrap();
@@ -1090,12 +1133,57 @@ async fn sales_invoice_void_http_rejects_missing_auth_company_and_key() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
         assert_eq!(value["error"]["code"], "JOURNAL_NOT_FOUND", "{value}");
 
+        let viewer_cookie = fin638_viewer_cookie(&p).await;
+        let viewer_read = Request::builder()
+            .method("GET")
+            .uri(format!(
+                "/api/v1/holdings/acme/finance/invoices/{}",
+                created.data.id
+            ))
+            .header("host", "acme.example.test")
+            .header("cookie", viewer_cookie.clone())
+            .header("origin", "https://acme.example.test")
+            .header("x-erpx-context-company", "company")
+            .header("x-erpx-context-assignment", "finance-fixture-viewer")
+            .header("x-erpx-context-revision", "7")
+            .header("x-erpx-context-assignment-version", "3")
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(viewer_read).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(
+            value["data"]["id"].as_str(),
+            Some(created.data.id.as_str()),
+            "{value}"
+        );
+
+        let viewer_void = app
+            .clone()
+            .oneshot(fin638_void_request(
+                &created.data.id,
+                Some(viewer_cookie),
+                Some("fin638-http-viewer-001"),
+                "company",
+                "finance-fixture-viewer",
+            ))
+            .await
+            .unwrap();
+        let status = viewer_void.status();
+        let body = to_bytes(viewer_void.into_body(), 128 * 1024).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+        assert_eq!(value["error"]["code"], "PERMISSION_REQUIRED", "{value}");
+
         let missing_key = app
             .oneshot(fin638_void_request(
                 &created.data.id,
                 Some(maker_cookie),
                 None,
                 "company",
+                "finance-fixture-a",
             ))
             .await
             .unwrap();
@@ -1106,6 +1194,7 @@ async fn sales_invoice_void_http_rejects_missing_auth_company_and_key() {
             "fin638-http-nocookie-01",
             "fin638-http-badcookie-01",
             "fin638-http-company-01",
+            "fin638-http-viewer-001",
         ] {
             assert_eq!(fin638_receipts(pool, key).await, 0, "{key}");
         }

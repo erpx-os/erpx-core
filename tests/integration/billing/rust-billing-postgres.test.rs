@@ -3502,5 +3502,108 @@ fn revise_plan_rejects_stale_revision_and_replays_receipt_without_duplicate_effe
             count(&pool, "billing_receipts", "id='billing:revise-plan:pg-ok'").await,
             1
         );
+
+        let expired = BillingActor {
+            expires_at: Some(NOW.get() - 1),
+            ..actor()
+        };
+        let expired_command = revise_plan("billing:revise-plan:pg-expired", 2);
+        let error = run_revise(&pool, &expired, &target(), &expired_command, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(business(error).code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(
+            count(&pool, "billing_plans", "id='standard' AND revision=2").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_plans", "id='standard' AND revision=3").await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "holding_id='h001' AND action='revise-plan'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_receipts",
+                "id='billing:revise-plan:pg-expired'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='billing:revise-plan:pg-ok'").await,
+            1
+        );
+
+        let not_customer = revise_plan("billing:revise-plan:pg-h003", 2);
+        let error = run_revise(
+            &pool,
+            &actor(),
+            &HoldingId::new("h003").unwrap(),
+            &not_customer,
+            NOW,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(error).code, "ERPX_NOT_CUSTOMER");
+        assert_eq!(
+            count(&pool, "billing_plans", "id='standard' AND revision=2").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_plans", "id='standard' AND revision=3").await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h003'").await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "holding_id='h001' AND action='revise-plan'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "holding_id='h003' AND action='revise-plan'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_receipts",
+                "id='billing:revise-plan:pg-h003'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='billing:revise-plan:pg-ok'").await,
+            1
+        );
     });
 }

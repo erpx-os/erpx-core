@@ -4,16 +4,26 @@ mod auth;
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use auth::{MutableClock, NOW, setup_with_permissions};
+use axum::body::{Body, to_bytes};
+use axum::http::{HeaderMap, Request, Response, StatusCode};
 use erpx_billing_server::public::admin_command::RevisePlan;
 use erpx_billing_server::public::admin_command_http::{
-    BillingAdminCommand, BillingAdminCommandHttpResponse,
+    BillingAdminCommand, BillingAdminCommandHttpBackend, BillingAdminCommandHttpResponse,
+    BillingAdminCommandHttpTarget, billing_admin_command_router,
 };
 use erpx_billing_server::public::billing_http::BillingHttpResponse;
-use erpx_platform_composition::billing::{BillingConfiguration, BillingService};
+use erpx_identity_access_server::public::{
+    AuthenticationSecrets, OpaqueSecret, SecretPurpose, SystemAuthenticationSecrets,
+};
+use erpx_platform_composition::billing::{
+    BillingAdminBackend, BillingConfiguration, BillingService,
+};
+use erpx_platform_composition::http_scope::BusinessScopeSlugs;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, HoldingId};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use tower::ServiceExt;
 
 fn business(error: PgTransactionError<BusinessError>) -> BusinessError {
     match error {
@@ -62,6 +72,21 @@ async fn setup_billing(
     holding: &DatabasePool,
     permissions: &[&str],
 ) -> (BillingService<MutableClock>, Arc<MutableClock>) {
+    setup_billing_for(
+        control,
+        holding,
+        permissions,
+        HoldingId::new("h001").unwrap(),
+    )
+    .await
+}
+
+async fn setup_billing_for(
+    control: &DatabasePool,
+    holding: &DatabasePool,
+    permissions: &[&str],
+    configured: HoldingId,
+) -> (BillingService<MutableClock>, Arc<MutableClock>) {
     let (authorizer, clock) = setup_with_permissions(control, holding, permissions).await;
     sqlx::raw_sql(
         "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) \
@@ -88,10 +113,7 @@ async fn setup_billing(
     (
         BillingService::new(
             authorizer,
-            BillingConfiguration::new(
-                HoldingId::new("h001").unwrap(),
-                CompanyId::new("company").unwrap(),
-            ),
+            BillingConfiguration::new(configured, CompanyId::new("company").unwrap()),
             clock.clone(),
             control.clone(),
         ),
@@ -651,7 +673,12 @@ async fn suspended_holding_principal_denies_despite_platform() {
     .await;
 }
 
-fn revise_at(key: &str, expected_version: i64, plan_revision: i64, support_satang: i64) -> RevisePlan {
+fn revise_at(
+    key: &str,
+    expected_version: i64,
+    plan_revision: i64,
+    support_satang: i64,
+) -> RevisePlan {
     RevisePlan {
         key: CommandKey::new(key).unwrap(),
         expected_version,
@@ -791,6 +818,135 @@ async fn revise_denies_unknown_host_without_effects() {
                 .await
                 .unwrap_err();
             let _ = business(denied);
+            assert_counts(&control, 0, 4, 0, 0).await;
+        })
+        .await;
+    })
+    .await;
+}
+
+struct NoSlugs;
+
+impl BusinessScopeSlugs for NoSlugs {
+    fn slugs(
+        &self,
+        _headers: &HeaderMap,
+    ) -> Result<(Option<String>, Option<String>), BusinessError> {
+        Ok((None, None))
+    }
+}
+
+fn revise_http_request(key: &str, cookie: Option<String>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/api/v1/holdings/acme/billing/plans/revise")
+        .header("host", "acme.example.test")
+        .header("origin", "https://acme.example.test")
+        .header("content-type", "application/json")
+        .header("idempotency-key", key);
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", cookie);
+    }
+    builder
+        .body(Body::from(
+            r#"{"version":4,"reason":"Revised support price","planId":"standard","supportSatang":51000,"planRevision":1}"#,
+        ))
+        .unwrap()
+}
+
+async fn http_denied(response: Response<Body>) -> (StatusCode, String) {
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    (status, body["error"]["code"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revise_http_rejects_missing_auth_and_nonplatform_without_effects() {
+    fixture::with_database(3, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let (service, _) = setup_billing(&control, &holding, &["records.read"]).await;
+            let wire = OpaqueSecret::new("a".repeat(64)).unwrap();
+            let digest = SystemAuthenticationSecrets.digest(SecretPurpose::Session, &wire);
+            sqlx::query("UPDATE session SET token=$1 WHERE id='session'")
+                .bind(digest.as_str())
+                .execute(control.raw())
+                .await
+                .unwrap();
+            let cookie = format!("__Host-erpx-product={}", wire.expose());
+            let service = Arc::new(service);
+            let backend =
+                BillingAdminBackend::new(Arc::new(auth::policy()), Arc::new(NoSlugs), service);
+            let router = billing_admin_command_router(vec![BillingAdminCommandHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                company_id: "company".into(),
+                origin: "https://acme.example.test".into(),
+                backend: Arc::new(backend) as Arc<dyn BillingAdminCommandHttpBackend>,
+            }])
+            .unwrap();
+            seed_owner(&holding).await;
+            let nonplatform = router
+                .clone()
+                .oneshot(revise_http_request(
+                    "billing:revise-plan:split-http-owner",
+                    Some(cookie.clone()),
+                ))
+                .await
+                .unwrap();
+            let (status, code) = http_denied(nonplatform).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(code, "FORBIDDEN");
+            assert_counts(&control, 0, 4, 0, 0).await;
+            let missing = router
+                .clone()
+                .oneshot(revise_http_request(
+                    "billing:revise-plan:split-http-missing",
+                    None,
+                ))
+                .await
+                .unwrap();
+            let (status, code) = http_denied(missing).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(code, "UNAUTHENTICATED");
+            assert_counts(&control, 0, 4, 0, 0).await;
+            seed_platform(&control, "platform_admin").await;
+            let created = router
+                .oneshot(revise_http_request(
+                    "billing:revise-plan:split-http-ok",
+                    Some(cookie),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(created.status(), StatusCode::OK);
+            let bytes = to_bytes(created.into_body(), 64 * 1024).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["data"], serde_json::json!({"ok": true}));
+            assert_counts(&control, 1, 5, 1, 1).await;
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revise_denies_mismatched_holding_selection_without_effects() {
+    fixture::with_database(3, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let (service, _) = setup_billing_for(
+                &control,
+                &holding,
+                &["records.read"],
+                HoldingId::new("h002").unwrap(),
+            )
+            .await;
+            seed_platform(&control, "platform_admin").await;
+            let read = call_workspace(&service).await.unwrap_err();
+            assert_eq!(business(read).code, "BILLING_SCOPE_REQUIRED");
+            let denied = call_revise(&service, "billing:revise-plan:split-h002", 1, 51_000)
+                .await
+                .unwrap_err();
+            assert_eq!(business(denied).code, "BILLING_SCOPE_REQUIRED");
             assert_counts(&control, 0, 4, 0, 0).await;
         })
         .await;

@@ -3,13 +3,13 @@
 //! shared version bump, audit and receipt in the caller's serializable
 //! Control transaction. Never calls Stripe.
 use crate::application::admin_command::{
-    finish, prelude, BillingAdminCommandRepository, FinishFacts,
+    BillingAdminCommandRepository, FinishFacts, finish, prelude,
 };
 use crate::domain::actor::BillingActor;
-use crate::domain::command::{js_trim, CommandReceipt};
+use crate::domain::command::{CommandReceipt, js_trim};
 use crate::domain::forecast_read::billing_month;
 use crate::domain::target_pricing::month_bounds;
-use crate::plans::model::{plan_version_conflict, RevisePlan};
+use crate::plans::model::{RevisePlan, plan_version_conflict};
 use erpx_platform_shared_server::public::{HoldingId, TimestampMillis};
 
 #[derive(Clone, Debug)]
@@ -91,9 +91,9 @@ mod tests {
         assert_eq!(conflict.kind, FailureKind::Conflict);
     }
 
+    use crate::application::BillingFuture;
     use crate::application::admin_command::PriceAssign;
     use crate::application::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
-    use crate::application::BillingFuture;
     use erpx_platform_shared_server::public::{AssignmentId, BusinessError, CommandKey, UserId};
 
     struct FakeRepo {

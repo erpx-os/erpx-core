@@ -56,7 +56,11 @@ struct Attempt {
 }
 
 #[component]
-pub(super) fn InvoiceVoidView(port: VoidPort, detail: InvoiceDetail, done: Callback<()>) -> Element {
+pub(super) fn InvoiceVoidView(
+    port: VoidPort,
+    detail: InvoiceDetail,
+    done: Callback<()>,
+) -> Element {
     InvoiceVoid(port.0, detail, done)
 }
 
