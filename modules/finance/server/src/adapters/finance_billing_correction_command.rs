@@ -78,14 +78,14 @@ use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
 use super::money_snapshot::money_snapshot_scale;
 use crate::application::finance_owner_write::{OwnerWriteRepository, execute_command};
 use crate::domain::money::{
-    decimal_to_units, decimal_units_with_max, half_away, js_trim, units_to_decimal,
+    decimal_to_units, decimal_units_with_max, js_trim, units_to_decimal,
 };
 use erpx_platform_runtime_server::public::postgres::{
     PersistenceError, PgTransactionError,
 };
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, FailureKind};
 use num_bigint::BigInt;
-use num_traits::{Signed, ToPrimitive, Zero};
+use num_traits::{ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -2322,30 +2322,15 @@ struct FxQuote {
 }
 
 fn fx_usd_units(amount_minor: i64, rate: &str) -> Result<i128, Error> {
-    let source = decimal_units_with_max(rate, 18, 18).map_err(|_| {
-        invalid(
+    crate::domain::money::fx_usd_units(amount_minor, rate).map_err(|error| match error {
+        crate::domain::money::FxUsdError::RateRequired => invalid(
             "MANUAL_RATE_REQUIRED",
             "A confirmed manual currency rate is required.",
-        )
-    })?;
-    if source.is_zero() || source.is_negative() {
-        return Err(invalid(
-            "MANUAL_RATE_REQUIRED",
-            "A confirmed manual currency rate is required.",
-        ));
-    }
-    let numerator = BigInt::from(amount_minor) * BigInt::from(10_u8).pow(18);
-    let usd = half_away(&numerator, &source).map_err(|_| {
-        invalid(
-            "MANUAL_RATE_REQUIRED",
-            "A confirmed manual currency rate is required.",
-        )
-    })?;
-    usd.to_i128().ok_or_else(|| {
-        invalid(
+        ),
+        crate::domain::money::FxUsdError::Overflow => invalid(
             "MONEY_OVERFLOW",
             "Money conversion exceeds its exact bounds.",
-        )
+        ),
     })
 }
 

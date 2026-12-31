@@ -8,6 +8,11 @@ use erpx_finance_server::public::finance_billing_correction_command::{
     lock_finance_billing_correction_command_sources, post_billing_correction,
     prepare_billing_correction, reject_billing_correction,
 };
+use erpx_finance_server::public::finance_business_contract_command::{
+    BusinessBillingInput, FinanceBusinessContractCommandActor,
+    FinanceBusinessContractCommandFacts, PreparedBusinessBillingResult,
+    lock_finance_business_contract_command_sources, prepare_business_billing,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
@@ -1020,6 +1025,273 @@ async fn billing_party_mismatch_postgres_legs() {
         .await
         .unwrap();
         assert_eq!(evidence_after_rollback, 0);
+    })
+    .await;
+}
+
+type ContractCounts = (i64, i64, i64, i64, i64);
+type ContractSnapshot = (String, String, Option<String>, bool);
+
+const THB_CONTENT: &str = r#"{"chartId":"ch-1","partyId":"cust-1","number":"SERVICE-1","name":"Signed monthly service","currency":"THB","startDate":"2026-09-16","endDate":"2026-10-31","reason":"Signed independent service evidence","cycle":"monthly","pricing":{"kind":"flat","amount":"100.01"},"receivableAccountId":"acc-rec","deferredAccountId":"acc-def","taxBps":0,"dimensions":{},"obligations":[{"key":"support","name":"Support","standalonePrice":"3.00","revenueAccountId":"acc-rev","mode":"monthly","milestones":[]},{"key":"delivery","name":"Delivery","standalonePrice":"1.00","revenueAccountId":"acc-rev","mode":"point","milestones":[]}]}"#;
+
+const USD_CONTENT: &str = r#"{"chartId":"ch-usd","partyId":"cust-usd","number":"SERVICE-USD","name":"Signed monthly service","currency":"USD","startDate":"2026-09-16","endDate":"2026-10-31","reason":"Signed independent service evidence","cycle":"monthly","pricing":{"kind":"flat","amount":"100.01"},"receivableAccountId":"acc-rec-usd","deferredAccountId":"acc-def-usd","taxBps":0,"dimensions":{},"obligations":[{"key":"support","name":"Support","standalonePrice":"3.00","revenueAccountId":"acc-rev-usd","mode":"monthly","milestones":[]},{"key":"delivery","name":"Delivery","standalonePrice":"1.00","revenueAccountId":"acc-rev-usd","mode":"point","milestones":[]}]}"#;
+
+fn contract_maker() -> FinanceBusinessContractCommandActor {
+    FinanceBusinessContractCommandActor {
+        user_id: "maker-1".to_owned(),
+        assignment_id: "assign-maker".to_owned(),
+        role: "finance_maker".to_owned(),
+        authority: None,
+        iam: None,
+        company_id: "co".to_owned(),
+        branch_id: None,
+        department_id: None,
+        person_user_ids: Vec::new(),
+    }
+}
+
+fn contract_write_facts() -> FinanceBusinessContractCommandFacts {
+    FinanceBusinessContractCommandFacts {
+        has_write_permission: true,
+        has_approve_permission: false,
+        purchased: true,
+        enforcement_disabled: false,
+    }
+}
+
+fn contract_billing_input() -> BusinessBillingInput {
+    BusinessBillingInput {
+        expected_version: 2,
+        month: Some("2026-09".to_owned()),
+        invoice_date: "2026-09-16".to_owned(),
+        due_date: "2026-09-30".to_owned(),
+        usage_units: 0,
+        usage_evidence: String::new(),
+    }
+}
+
+async fn seed_contract(pool: &Pool) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
+    let files = load_migrations(root, MigrationTrack::HoldingWrite)
+        .await
+        .unwrap();
+    migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES \
+         ('co','company','co','Co',NULL,'co',NULL,'active',1); \
+         INSERT INTO finance_company_tools(company_id,tool,enabled,changed_by,reason,updated_at) VALUES \
+         ('co','business_contracts',1,'maker-1','seed',0); \
+         INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) VALUES \
+         ('cust-1','co','customer','C1','Customer','THB',0,0), \
+         ('cust-usd','co','customer','C2','Customer USD','USD',0,0); \
+         INSERT INTO finance_charts(id,company_id,name,base_currency,status,created_by,created_at,updated_at) VALUES \
+         ('ch-1','co','Chart','THB','active','maker-1',0,0), \
+         ('ch-usd','co','Chart USD','USD','active','maker-1',0,0); \
+         INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,control_kind,status,created_at,updated_at) VALUES \
+         ('acc-rec','ch-1','co','110','Receivable','asset','THB','receivable','active',0,0), \
+         ('acc-def','ch-1','co','210','Deferred','liability','THB','none','active',0,0), \
+         ('acc-rev','ch-1','co','400','Revenue','revenue','THB','none','active',0,0), \
+         ('acc-rec-usd','ch-usd','co','110','Receivable','asset','USD','receivable','active',0,0), \
+         ('acc-def-usd','ch-usd','co','210','Deferred','liability','USD','none','active',0,0), \
+         ('acc-rev-usd','ch-usd','co','400','Revenue','revenue','USD','none','active',0,0);",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO finance_business_contracts(id,company_id,root_id,number,name,chart_id,party_id,start_date,end_date,edition,version,status,content_json,source_hash,prepared_by,reason,created_at,updated_at) VALUES \
+         ('contract-1','co','contract-1','SERVICE-1','Signed monthly service','ch-1','cust-1','2026-09-16','2026-10-31',1,2,'active',$1,'contract-hash','maker-1','Seed reason',0,0)",
+    )
+    .bind(THB_CONTENT)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO finance_business_contracts(id,company_id,root_id,number,name,chart_id,party_id,start_date,end_date,edition,version,status,content_json,source_hash,prepared_by,reason,created_at,updated_at) VALUES \
+         ('contract-usd','co','contract-usd','SERVICE-USD','Signed monthly service','ch-usd','cust-usd','2026-09-16','2026-10-31',1,2,'active',$1,'contract-hash-usd','maker-1','Seed reason',0,0)",
+    )
+    .bind(USD_CONTENT)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+const CONTRACT_COUNTS_SQL: &str = "SELECT (SELECT count(*) FROM finance_invoices),(SELECT count(*) FROM finance_invoice_line_versions),(SELECT count(*) FROM money_transaction_snapshots),(SELECT count(*) FROM finance_business_billing_runs),(SELECT count(*) FROM command_receipts)";
+
+async fn contract_baseline_counts(pool: &Pool) -> ContractCounts {
+    sqlx::query_as(CONTRACT_COUNTS_SQL)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+async fn contract_counts_in_tx(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> ContractCounts {
+    sqlx::query_as(CONTRACT_COUNTS_SQL)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+}
+
+async fn contract_run_billing(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    contract_id: &str,
+    key: &str,
+) -> Result<PreparedBusinessBillingResult, Error> {
+    lock_finance_business_contract_command_sources(&mut **tx).await?;
+    prepare_business_billing(
+        &mut **tx,
+        &contract_maker(),
+        &contract_write_facts(),
+        &CommandKey::new(key).unwrap(),
+        contract_id,
+        &contract_billing_input(),
+        10,
+    )
+    .await
+}
+
+async fn contract_snapshot(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, invoice_id: &str) -> ContractSnapshot {
+    sqlx::query_as(
+        "SELECT amount_units::text,usd_units::text,fx_rate_id,used_latest_fallback FROM money_transaction_snapshots WHERE company_id='co' AND source_type='finance_invoice' AND source_id=$1 AND amount_kind='draft:v1'",
+    )
+    .bind(invoice_id)
+    .fetch_one(&mut **tx)
+    .await
+    .unwrap()
+}
+
+fn contract_assert_grew(before: ContractCounts, after: ContractCounts) {
+    assert_eq!(after.0, before.0 + 1);
+    assert_eq!(after.1, before.1 + 1);
+    assert_eq!(after.2, before.2 + 1);
+    assert_eq!(after.3, before.3 + 1);
+    assert_eq!(after.4, before.4 + 2);
+}
+
+#[tokio::test]
+async fn business_contract_prepare_nonusd_postgres_legs() {
+    fixture::with_database(4, |pool| async move {
+        seed_contract(&pool).await;
+        let base = contract_baseline_counts(&pool).await;
+        {
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-fxct0525-dated','co','THB','2026-01-01',36,'maker-1',1,'')",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let prepared = contract_run_billing(&mut tx, "contract-1", "fxct0525-bill-001")
+                .await
+                .unwrap();
+            assert_eq!(prepared.status, "draft");
+            assert_eq!(prepared.result.subtotal, "50.01");
+            assert_eq!(prepared.result.tax, "0.00");
+            assert_eq!(prepared.result.total, "50.01");
+            assert_eq!(
+                prepared.invoice_id.as_deref(),
+                Some("invoice-fxct0525-bill-001-invoice")
+            );
+            let snap = contract_snapshot(&mut tx, "invoice-fxct0525-bill-001-invoice").await;
+            assert_eq!(
+                snap,
+                (
+                    "5001".to_owned(),
+                    "139".to_owned(),
+                    Some("fx-fxct0525-dated".to_owned()),
+                    false
+                )
+            );
+            let grown = contract_counts_in_tx(&mut tx).await;
+            contract_assert_grew(base, grown);
+            let replayed = contract_run_billing(&mut tx, "contract-1", "fxct0525-bill-001")
+                .await
+                .unwrap();
+            assert_eq!(replayed.id, prepared.id);
+            assert_eq!(replayed.invoice_id, prepared.invoice_id);
+            assert_eq!(replayed.source_hash, prepared.source_hash);
+            assert_eq!(contract_counts_in_tx(&mut tx).await, grown);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(contract_baseline_counts(&pool).await, base);
+        {
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-fxct0525-latest','co','THB','2026-12-01',36,'maker-1',1,'')",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let prepared = contract_run_billing(&mut tx, "contract-1", "fxct0525-bill-002")
+                .await
+                .unwrap();
+            assert_eq!(prepared.status, "draft");
+            assert_eq!(
+                prepared.invoice_id.as_deref(),
+                Some("invoice-fxct0525-bill-002-invoice")
+            );
+            let snap = contract_snapshot(&mut tx, "invoice-fxct0525-bill-002-invoice").await;
+            assert_eq!(
+                snap,
+                (
+                    "5001".to_owned(),
+                    "139".to_owned(),
+                    Some("fx-fxct0525-latest".to_owned()),
+                    true
+                )
+            );
+            contract_assert_grew(base, contract_counts_in_tx(&mut tx).await);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(contract_baseline_counts(&pool).await, base);
+        {
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let failed = contract_run_billing(&mut tx, "contract-1", "fxct0525-bill-003")
+                .await
+                .unwrap_err();
+            assert_eq!(error_code(&failed), "MANUAL_RATE_REQUIRED");
+            assert_eq!(contract_counts_in_tx(&mut tx).await, base);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(contract_baseline_counts(&pool).await, base);
+        {
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            let prepared = contract_run_billing(&mut tx, "contract-usd", "fxct0525-bill-004")
+                .await
+                .unwrap();
+            assert_eq!(prepared.status, "draft");
+            assert_eq!(
+                prepared.invoice_id.as_deref(),
+                Some("invoice-fxct0525-bill-004-invoice")
+            );
+            let snap = contract_snapshot(&mut tx, "invoice-fxct0525-bill-004-invoice").await;
+            assert_eq!(
+                snap,
+                ("5001".to_owned(), "5001".to_owned(), None, false)
+            );
+            contract_assert_grew(base, contract_counts_in_tx(&mut tx).await);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(contract_baseline_counts(&pool).await, base);
     })
     .await;
 }

@@ -1928,6 +1928,19 @@ struct FxQuote {
     used_latest_fallback: bool,
 }
 
+fn fx_usd_units(amount_minor: i64, rate: &str) -> Result<i128, Error> {
+    crate::domain::money::fx_usd_units(amount_minor, rate).map_err(|error| match error {
+        crate::domain::money::FxUsdError::RateRequired => invalid(
+            "MANUAL_RATE_REQUIRED",
+            "A confirmed manual currency rate is required.",
+        ),
+        crate::domain::money::FxUsdError::Overflow => invalid(
+            "MONEY_OVERFLOW",
+            "Money conversion exceeds its exact bounds.",
+        ),
+    })
+}
+
 /// Manual-rate FX quote for the draft money snapshot, mirroring
 /// the landed sales-invoice port (`company_fx_rates`, dated
 /// rate preferred, latest confirmed as fallback).
@@ -1980,22 +1993,7 @@ async fn fx_quote(
             )
         })?,
     };
-    let source = decimal_to_units(&rate, 18).map_err(|_| {
-        invalid(
-            "MANUAL_RATE_REQUIRED",
-            "A confirmed manual currency rate is required.",
-        )
-    })?;
-    if source.is_zero() || source.is_negative() {
-        return Err(invalid(
-            "MANUAL_RATE_REQUIRED",
-            "A confirmed manual currency rate is required.",
-        ));
-    }
-    let scale: i128 = 1_000_000_000_000_000_000;
-    let numerator = i128::from(amount_minor) * scale * 100;
-    let denominator: i128 = source.to_i128().ok_or_else(unavailable)? * 100;
-    let usd = (numerator + denominator / 2) / denominator;
+    let usd = fx_usd_units(amount_minor, &rate)?;
     Ok(FxQuote {
         usd_units: usd,
         rate_id: Some(rate_id),
@@ -2861,5 +2859,54 @@ mod tests {
         let rows = allocate_units(&BigInt::from(5001), &weights).expect("allocates");
         assert_eq!(rows[0].1, BigInt::from(3751));
         assert_eq!(rows[1].1, BigInt::from(1250));
+    }
+
+    #[test]
+    fn quote_matches_canonical_conversion_values() {
+        assert_eq!(fx_usd_units(10_000, "36").ok(), Some(278));
+        assert_eq!(fx_usd_units(12_345, "35.5").ok(), Some(348));
+        assert_eq!(fx_usd_units(1, "2").ok(), Some(1));
+        assert_eq!(fx_usd_units(-1, "2").ok(), Some(-1));
+        assert_eq!(fx_usd_units(1, "6").ok(), Some(0));
+        assert_eq!(fx_usd_units(100, "0.01").ok(), Some(10_000));
+        assert_eq!(
+            fx_usd_units(10_000, "36.123456789012345678").ok(),
+            Some(277)
+        );
+        assert_eq!(
+            fx_usd_units(1, "0.000000000000000001").ok(),
+            Some(1_000_000_000_000_000_000)
+        );
+        assert_eq!(
+            fx_usd_units(9_007_199_254_740_991, "0.000000000000000001").ok(),
+            Some(9_007_199_254_740_991_i128 * 1_000_000_000_000_000_000_i128)
+        );
+        assert_eq!(fx_usd_units(10_000, "2000000000000000000").ok(), Some(0));
+        assert_eq!(
+            fx_usd_units(2_000_000_000_000_000_000, "2").ok(),
+            Some(1_000_000_000_000_000_000)
+        );
+    }
+
+    #[test]
+    fn quote_rejects_zero_negative_invalid_and_imprecise_rates() {
+        for rate in [
+            "0",
+            "0.000000000000000000",
+            "-35.5",
+            "abc",
+            "",
+            "1.2.3",
+            ".5",
+            "5.",
+            "0.0000000000000000001",
+            "35.5000000000000000001",
+        ] {
+            assert_eq!(
+                error_code(&fx_usd_units(1, rate).err().expect("rate must be rejected")),
+                "MANUAL_RATE_REQUIRED",
+                "should reject rate {rate:?}"
+            );
+        }
     }
 }
