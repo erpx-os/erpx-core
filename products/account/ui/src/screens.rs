@@ -21,10 +21,15 @@ use crate::port::{
     quick_from_ok, reason_chars, valid_return_path, work_from_ok,
 };
 
-const CSS: &str = include_str!("account.css");
-const SIGN_IN_TEXT: &str =
-    "Sign-in required — your session has expired. Sign in again, then try again.";
-const SECURE_KEY_TEXT: &str = "Secure request key is unavailable. Reload the page, then try again.";
+
+pub use crate::session::sign_in::{
+    SignInRecord, continue_href, continue_label, signed_in_line,
+};
+pub use crate::shared::{
+    clears_attempt, email_issue, error_line, mint_key, retryable,
+    sign_in_error_line, sign_in_issue,
+};
+pub(crate) use crate::shared::{CSS, SECURE_KEY_TEXT, SIGN_IN_TEXT, email_ok, head};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -57,33 +62,6 @@ pub fn live_view<'a, T>(
             .filter(|pair| Arc::ptr_eq(&pair.0, port))
             .map(|pair| &pair.1),
     )
-}
-
-pub fn error_line(error: &AccountError) -> String {
-    match error {
-        AccountError::Unauthorized => SIGN_IN_TEXT.to_owned(),
-        AccountError::NotFound => "That record was not found.".to_owned(),
-        AccountError::Conflict(message) => {
-            if message.trim().is_empty() {
-                "This record changed. Refresh and review again.".to_owned()
-            } else {
-                message.clone()
-            }
-        }
-        AccountError::Unavailable(message) => message.clone(),
-        AccountError::Invalid(message) => message.clone(),
-    }
-}
-
-pub fn retryable(error: &AccountError) -> bool {
-    matches!(
-        error,
-        AccountError::Unauthorized | AccountError::Conflict(_) | AccountError::Unavailable(_)
-    )
-}
-
-pub fn clears_attempt(error: &AccountError) -> bool {
-    !retryable(error) || matches!(error, AccountError::Conflict(_))
 }
 
 pub fn password_issue(existing_account: bool, password: &str, confirm: &str) -> Option<String> {
@@ -249,17 +227,6 @@ pub fn revoked_line(revoked: &Revoked) -> String {
         line.push_str(" Sign in again to continue.");
     }
     line
-}
-
-pub fn mint_key(namespace: &str, parts: &[&str]) -> Option<String> {
-    let nonce = erpx_client::new_intent_nonce()?;
-    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut parts: Vec<&str> = parts.to_vec();
-    parts.push(&nonce);
-    let key = erpx_client::wire::command_key(namespace, &parts);
-    erpx_client::wire::valid_command_key(&key).then_some(key)
 }
 
 fn join_bits(parts: &[&str]) -> String {
@@ -1177,49 +1144,6 @@ pub fn first_admin_created_line(created: &CreatedFirstAdmin) -> String {
     )
 }
 
-fn email_ok(email: &str) -> bool {
-    if !email.is_ascii() {
-        return false;
-    }
-    let value = email.trim().to_lowercase();
-    let mut pieces = value.split('@');
-    let local = pieces.next().unwrap_or_default();
-    let domain = pieces.next().unwrap_or_default();
-    if value.len() > 320
-        || local.is_empty()
-        || local.len() > 64
-        || domain.is_empty()
-        || !domain.contains('.')
-        || pieces.next().is_some()
-        || value.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return false;
-    }
-    let local_allowed =
-        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\'' | b'+' | b'-');
-    let local_valid = local
-        .split('.')
-        .all(|piece| !piece.is_empty() && piece.bytes().all(local_allowed))
-        && local
-            .as_bytes()
-            .last()
-            .is_some_and(|byte| local_allowed(*byte) && *byte != b'\'');
-    let mut labels = domain.rsplit('.');
-    let top = labels.next().unwrap_or_default();
-    let tail = labels.collect::<Vec<_>>();
-    local_valid
-        && top.len() >= 2
-        && top.bytes().all(|byte| byte.is_ascii_alphabetic())
-        && !tail.is_empty()
-        && tail.iter().all(|label| {
-            !label.is_empty()
-                && label.as_bytes()[0].is_ascii_alphanumeric()
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
-}
-
 pub fn first_admin_issue(name: &str, email: &str, password: &str, confirm: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control)
@@ -1239,14 +1163,6 @@ pub fn first_admin_issue(name: &str, email: &str, password: &str, confirm: &str)
         return Some("Use a password of at most 128 characters.".to_owned());
     }
     None
-}
-
-pub fn email_issue(email: &str) -> Option<String> {
-    if email_ok(email) {
-        None
-    } else {
-        Some("Enter a valid email address.".to_owned())
-    }
 }
 
 pub fn reset_token_ok(token: &str) -> bool {
@@ -1376,32 +1292,6 @@ pub fn verify_password_error_line(error: &AccountError) -> String {
     }
 }
 
-pub fn sign_in_issue(email: &str, password: &str) -> Option<String> {
-    if let Some(message) = email_issue(email) {
-        return Some(message);
-    }
-    if password.encode_utf16().count() > 128 {
-        return Some("Use a password of at most 128 characters.".to_owned());
-    }
-    if password.is_empty() || password.len() > 4096 {
-        return Some("Enter your password.".to_owned());
-    }
-    None
-}
-
-pub fn sign_in_error_line(error: &AccountError) -> String {
-    match error {
-        AccountError::Unauthorized => {
-            "Check your email, password or approved Directory sign-in.".to_owned()
-        }
-        other => error_line(other),
-    }
-}
-
-pub fn signed_in_line(user: &SignedUser) -> String {
-    format!("Signed in as {}.", user.name)
-}
-
 pub fn directory_mode_available(mode: &str) -> bool {
     mode == "ldaps"
 }
@@ -1455,21 +1345,6 @@ pub fn directory_error_line(error: &AccountError) -> String {
 
 pub fn directory_signed_line() -> String {
     "Signed in with your directory account.".to_owned()
-}
-
-pub fn continue_href(next: Option<&str>) -> String {
-    match next {
-        Some(value) if valid_return_path(value) => value.to_owned(),
-        _ => "/".to_owned(),
-    }
-}
-
-pub fn continue_label(href: &str) -> &'static str {
-    if href == "/" {
-        "Open workspace"
-    } else {
-        "Continue"
-    }
 }
 
 pub fn sso_authorize_href(transaction: &str, state: &str, challenge: &str) -> Option<String> {
@@ -1615,15 +1490,6 @@ pub fn onboarding_verified(
     session: &Option<Result<Option<SessionInfo>, AccountError>>,
 ) -> bool {
     matches!(session, Some(Ok(Some(info))) if !info.user_id.is_empty() && info.email_verified)
-}
-
-fn head(title: &str) -> Element {
-    rsx! {
-        header { class: "acc-head",
-            p { class: "acc-eyebrow", "Account" }
-            h1 { class: "acc-title", "{title}" }
-        }
-    }
 }
 
 fn fail_block(error: &AccountError, retry: Callback<()>) -> Element {
@@ -8531,244 +8397,6 @@ pub fn VerifyPasswordRecord(port: Arc<dyn AccountPort>) -> Element {
                     }
                 }
                     },
-                }
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SignInAttempt {
-    input: SignInInput,
-}
-
-#[allow(non_snake_case)]
-pub fn SignInRecord(
-    port: Arc<dyn AccountPort>,
-    callback_url: Option<String>,
-    revision: Option<i64>,
-) -> Element {
-    let live = use_signal(|| port.clone());
-    let attempt = use_signal(|| None::<SignInAttempt>);
-    let failed = use_signal(|| None::<AccountError>);
-    let user = use_signal(|| None::<SignedUser>);
-    let email = use_signal(String::new);
-    let password = use_signal(String::new);
-    let remember = use_signal(|| true);
-    if !Arc::ptr_eq(&live.read(), &port) {
-        let mut l = live;
-        l.set(port.clone());
-        let mut a = attempt;
-        a.set(None);
-        let mut f = failed;
-        f.set(None);
-        let mut u = user;
-        u.set(None);
-        let mut m = email;
-        m.set(String::new());
-        let mut pw = password;
-        pw.set(String::new());
-    }
-    let write = use_resource(move || {
-        let p = live.read().clone();
-        async move {
-            let outcome = match attempt.read().clone() {
-                Some(current) => Some((
-                    current.input.key.clone(),
-                    p.sign_in_email(&current.input).await,
-                )),
-                None => None,
-            };
-            (p, outcome)
-        }
-    });
-    use_effect(move || {
-        let Some(current) = attempt.read().clone() else {
-            return;
-        };
-        let outcome = (*write.read())
-            .clone()
-            .filter(|pair| Arc::ptr_eq(&pair.0, &live.read()));
-        let Some((_, Some((came_key, result)))) = outcome else {
-            return;
-        };
-        if came_key != current.input.key {
-            return;
-        }
-        match result {
-            Ok(signed) => {
-                let mut a = attempt;
-                a.set(None);
-                let mut u = user;
-                u.set(Some(signed));
-                let mut f = failed;
-                f.set(None);
-            }
-            Err(error) => {
-                if clears_attempt(&error) || matches!(error, AccountError::Unauthorized) {
-                    let mut a = attempt;
-                    a.set(None);
-                }
-                let mut f = failed;
-                f.set(Some(error));
-            }
-        }
-    });
-    let failed_now = failed.read().clone();
-    let busy = attempt.read().is_some() && failed_now.is_none();
-    let held = attempt.read().is_some() && failed_now.as_ref().is_some_and(retryable);
-    let user_now = user.read().clone();
-    let email_now = email.read().clone();
-    let password_now = password.read().clone();
-    let remember_now = remember.read().clone();
-    let submit_callback = callback_url.clone();
-    let submit = Callback::new(move |_: ()| {
-        if user.read().clone().is_some() || attempt.read().is_some() {
-            return;
-        }
-        let current_email = email.read().clone();
-        let current_password = password.read().clone();
-        if let Some(message) = sign_in_issue(&current_email, &current_password) {
-            let mut f = failed;
-            f.set(Some(AccountError::Invalid(message)));
-            return;
-        }
-        if revision.is_some_and(|value| !(0..=9_007_199_254_740_991).contains(&value)) {
-            let mut f = failed;
-            f.set(Some(AccountError::Invalid(
-                "Review your current saved accounts.".to_owned(),
-            )));
-            return;
-        }
-        let Some(key) = mint_key("account-sign-in", &[&current_email]) else {
-            let mut f = failed;
-            f.set(Some(AccountError::Unavailable(SECURE_KEY_TEXT.to_owned())));
-            return;
-        };
-        let mut a = attempt;
-        a.set(Some(SignInAttempt {
-            input: SignInInput {
-                email: current_email,
-                password: current_password,
-                revision,
-                callback_url: submit_callback.clone(),
-                remember_me: Some(remember.read().clone()),
-                key,
-            },
-        }));
-        let mut f = failed;
-        f.set(None);
-    });
-    let retry_write = Callback::new(move |_: ()| {
-        let mut w = write;
-        w.restart();
-    });
-    let continue_target = continue_href(callback_url.as_deref());
-    let continue_text = continue_label(&continue_target);
-    rsx! {
-        div { class: "acc-root",
-            style { "{CSS}" }
-            {head("Sign in")}
-            section { class: "acc-card", aria_label: "Sign in",
-                if let Some(signed) = &user_now {
-                    p { class: "acc-muted", role: "status", "{signed_in_line(signed)}" }
-                    div { class: "acc-tools",
-                        a { class: "acc-btn acc-btn-ghost", href: "{continue_target}", "{continue_text}" }
-                    }
-                } else {
-                    p { class: "acc-muted",
-                        "Enter your email and password to continue."
-                    }
-                    label { class: "acc-label", r#for: "acc-signin-email", "Email" }
-                    input {
-                        id: "acc-signin-email",
-                        class: "acc-input",
-                        r#type: "email",
-                        autocomplete: "email",
-                        maxlength: "320",
-                        required: true,
-                        disabled: busy || held,
-                        value: "{email_now}",
-                        aria_label: "Email",
-                        oninput: move |e| {
-                            let mut m = email;
-                            m.set(e.value());
-                            let mut f = failed;
-                            f.set(None);
-                        },
-                        onkeydown: move |e| {
-                            if e.key() == Key::Named(NamedKey::Enter) {
-                                e.prevent_default();
-                                submit.call(());
-                            }
-                        },
-                    }
-                    label { class: "acc-label", r#for: "acc-signin-password", "Password" }
-                    input {
-                        id: "acc-signin-password",
-                        class: "acc-input",
-                        r#type: "password",
-                        autocomplete: "current-password",
-                        maxlength: "128",
-                        required: true,
-                        disabled: busy || held,
-                        value: "{password_now}",
-                        aria_label: "Password",
-                        oninput: move |e| {
-                            let mut p = password;
-                            p.set(e.value());
-                            let mut f = failed;
-                            f.set(None);
-                        },
-                        onkeydown: move |e| {
-                            if e.key() == Key::Named(NamedKey::Enter) {
-                                e.prevent_default();
-                                submit.call(());
-                            }
-                        },
-                    }
-                    label { class: "acc-label", r#for: "acc-signin-remember", "Remember me" }
-                    input {
-                        id: "acc-signin-remember",
-                        class: "acc-check",
-                        r#type: "checkbox",
-                        checked: remember_now,
-                        disabled: busy || held,
-                        aria_label: "Remember me",
-                        onchange: move |_| {
-                            let next = !remember.read().clone();
-                            let mut r = remember;
-                            r.set(next);
-                            let mut f = failed;
-                            f.set(None);
-                        },
-                    }
-                    div { class: "acc-tools",
-                        button {
-                            class: "acc-btn",
-                            disabled: busy || held,
-                            onclick: move |_| submit.call(()),
-                            "Sign in"
-                        }
-                        if held {
-                            button {
-                                class: "acc-btn acc-btn-ghost",
-                                onclick: move |_| retry_write.call(()),
-                                "Retry sign-in"
-                            }
-                        }
-                    }
-                    if busy {
-                        p { class: "acc-muted", role: "status", "Working…" }
-                    }
-                    if let Some(error) = &failed_now {
-                        p { class: "acc-error", role: "alert", "{sign_in_error_line(error)}" }
-                    }
-                    div { class: "acc-tools",
-                        a { class: "acc-btn acc-btn-ghost", href: "/forgot-password", "Forgot password" }
-                        a { class: "acc-btn acc-btn-ghost", href: "/verify-email", "Verify email" }
-                        a { class: "acc-btn acc-btn-ghost", href: "/signup", "Create account" }
-                    }
                 }
             }
         }

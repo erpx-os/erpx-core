@@ -15,7 +15,10 @@ use dioxus::html::{
     ScrollData, SelectionData, ToggleData, TouchData, TransitionData, VisibleData, WheelData,
     set_event_converter,
 };
-use dioxus::prelude::{Element, ReadableExt, VirtualDom, WritableExt, use_effect, use_signal};
+use dioxus::prelude::{
+    Element, ReadableExt, VirtualDom, WritableExt, dioxus_signals, dioxus_vdom, html, rsx,
+    use_effect, use_signal,
+};
 use erpx_account_product_ui::port::{
     AccountError, AccountPort, Assignment, CreatedFirstAdmin, Decision, DeviceAccount,
     DeviceAccounts, DeviceInitializeInput, DeviceSelection, EmergencyAccessRow, EmergencyActivated,
@@ -1731,8 +1734,9 @@ struct DetailNavP {
 }
 
 fn detail_nav(p: DetailNavP) -> Element {
+    use dioxus::prelude::*;
     let mut id = use_signal(|| "assignment-1".to_owned());
-    dioxus::prelude::rsx! {
+    rsx! {
         div {
             button {
                 class: "acc-btn",
