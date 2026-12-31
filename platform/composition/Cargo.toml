@@ -1144,3 +1144,8 @@ required-features = ["existing-business"]
 name = "product_install_postgres"
 path = "../../tests/integration/shared.runtime/rust-product-install-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "billing_split_plane_postgres"
+path = "../../tests/integration/billing/rust-billing-split-plane-postgres.test.rs"
+required-features = ["existing-business"]

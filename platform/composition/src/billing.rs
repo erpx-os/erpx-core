@@ -101,7 +101,8 @@ use erpx_platform_runtime_server::public::postgres::{
     PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{
-    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
+    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, RecordId,
+    TimestampMillis, UserId,
 };
 use serde_json::Value;
 use sqlx::{PgConnection, Row};
@@ -406,6 +407,82 @@ async fn billing_actor(
     }
 }
 
+fn holding_actor(current: &AuthorizedWorkContext) -> BillingActor {
+    let selected = current.selection();
+    let assignment = selected.assignment();
+    BillingActor {
+        user_id: current.user_id().clone(),
+        assignment_id: assignment.id.clone(),
+        holding_id: Some(current.holding_id().clone()),
+        platform: false,
+        role: assignment.role.clone(),
+        expires_at: Some(current.expires_at()),
+    }
+}
+
+async fn platform_actor(
+    connection: &mut PgConnection,
+    user_id: &UserId,
+    session_id: &RecordId,
+    session_expires_at: i64,
+    now: TimestampMillis,
+    assignment_id: Option<&AssignmentId>,
+) -> Result<Option<BillingActor>, BusinessError> {
+    let row = match assignment_id {
+        Some(assignment_id) => sqlx::query(
+            "SELECT id, role, valid_until FROM platform_assignments \
+                 WHERE id = $1 AND user_id = $2 \
+                   AND iam_assignment_active(id, $3) \
+                   AND iam_principal_active(user_id, 'platform', $3) \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM iam_revoked_sessions \
+                     WHERE session_id = $4 AND company_id = 'platform' \
+                       AND user_id = $2 \
+                   )",
+        )
+        .bind(assignment_id.as_str())
+        .bind(user_id.as_str())
+        .bind(now.get())
+        .bind(session_id.as_str())
+        .fetch_optional(connection)
+        .await
+        .map_err(|_| unavailable())?,
+        None => sqlx::query(
+            "SELECT id, role, valid_until FROM platform_assignments \
+                 WHERE user_id = $1 AND revoked_at IS NULL \
+                   AND valid_from <= $2 AND valid_until > $2 \
+                   AND iam_assignment_active(id, $2) \
+                   AND iam_principal_active(user_id, 'platform', $2) \
+                   AND NOT EXISTS ( \
+                     SELECT 1 FROM iam_revoked_sessions \
+                     WHERE session_id = $3 AND company_id = 'platform' \
+                       AND user_id = $1 \
+                   ) \
+                 ORDER BY valid_from DESC, id LIMIT 1",
+        )
+        .bind(user_id.as_str())
+        .bind(now.get())
+        .bind(session_id.as_str())
+        .fetch_optional(connection)
+        .await
+        .map_err(|_| unavailable())?,
+    };
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let assignment_id: String = row.try_get("id").map_err(|_| unavailable())?;
+    let role: String = row.try_get("role").map_err(|_| unavailable())?;
+    let valid_until: i64 = row.try_get("valid_until").map_err(|_| unavailable())?;
+    Ok(Some(BillingActor {
+        user_id: user_id.clone(),
+        assignment_id: AssignmentId::new(assignment_id).map_err(|_| unavailable())?,
+        holding_id: None,
+        platform: true,
+        role,
+        expires_at: Some(session_expires_at.min(valid_until)),
+    }))
+}
+
 /// Exact owner context projection for the Billing HTTP routers.
 ///
 /// The retained Next transport validates `{userId, holdingId, platform, role,
@@ -494,6 +571,7 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let control = self.control.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -501,10 +579,11 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                 self.input(input),
                 Self::access(),
                 BillingSources,
-                move |connection, current| {
+                move |_connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
+                    let control = control.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -513,14 +592,39 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                         }
                         current.require_permission("records.read")?;
                         let now = clock.now();
-                        let actor = billing_actor(current, connection, now).await?;
-                        let mut repository = PgBillingWorkspace::new(connection);
-                        let data =
-                            billing_workspace(&actor, &holding, &mut repository, now).await?;
-                        Ok(BillingHttpResponse {
-                            data: serde_json::to_value(data).map_err(|_| unavailable())?,
-                            context: actor_context(&actor, &holding)?,
-                        })
+                        let user_id = current.user_id().clone();
+                        let session_id = current.session_id().clone();
+                        let session_expires_at = current.expires_at();
+                        let fallback = holding_actor(current);
+                        PgUnitOfWork::new(control)
+                            .run_once(TransactionOptions::default(), move |connection| {
+                                let holding = holding.clone();
+                                Box::pin(async move {
+                                    let actor = match platform_actor(
+                                        connection,
+                                        &user_id,
+                                        &session_id,
+                                        session_expires_at,
+                                        now,
+                                        None,
+                                    )
+                                    .await?
+                                    {
+                                        Some(actor) => actor,
+                                        None => fallback,
+                                    };
+                                    let mut repository = PgBillingWorkspace::new(connection);
+                                    let data =
+                                        billing_workspace(&actor, &holding, &mut repository, now)
+                                            .await?;
+                                    Ok(BillingHttpResponse {
+                                        data: serde_json::to_value(data)
+                                            .map_err(|_| unavailable())?,
+                                        context: actor_context(&actor, &holding)?,
+                                    })
+                                })
+                            })
+                            .await
                     })
                 },
             )
@@ -1019,19 +1123,22 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
+        let control = self.control.clone();
         let command = Arc::new(command);
-        self.authorizer
+        let run_holding = holding.clone();
+        let authorized = self
+            .authorizer
             .execute_with_sources_deferred(
                 host,
                 proof,
                 self.input(input),
                 Self::access(),
                 BillingSources,
-                move |connection, current| {
+                move |_connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
                     let clock = clock.clone();
-                    let command = command.clone();
+                    let control = control.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
                             || current.selection().workspace().company_id != company
@@ -1040,31 +1147,78 @@ impl<C: Clock + Send + Sync + 'static> BillingService<C> {
                         }
                         current.require_permission("records.read")?;
                         let now = clock.now();
-                        let actor = billing_actor(current, connection, now).await?;
-                        let mut repository = PgBillingAdminCommand::new(connection);
-                        match &*command {
-                            BillingAdminCommand::RevisePlan(revise) => {
-                                execute_revise_plan(&actor, &holding, revise, &mut repository, now)
-                                    .await?;
-                            }
-                            BillingAdminCommand::AssignTarget(assign) => {
-                                execute_assign_target(
-                                    &actor,
-                                    &holding,
-                                    assign,
-                                    &mut repository,
-                                    now,
-                                )
-                                .await?;
-                            }
-                        }
-                        Ok(BillingAdminCommandHttpResponse {
-                            data: serde_json::json!({"ok": true}),
-                            context: actor_context(&actor, &holding)?,
-                        })
+                        let user_id = current.user_id().clone();
+                        let session_id = current.session_id().clone();
+                        let session_expires_at = current.expires_at();
+                        let fallback = holding_actor(current);
+                        let nested_session_id = session_id.clone();
+                        let actor = PgUnitOfWork::new(control)
+                            .run_once(TransactionOptions::default(), move |connection| {
+                                Box::pin(async move {
+                                    match platform_actor(
+                                        connection,
+                                        &user_id,
+                                        &nested_session_id,
+                                        session_expires_at,
+                                        now,
+                                        None,
+                                    )
+                                    .await?
+                                    {
+                                        Some(actor) => Ok(actor),
+                                        None => Ok(fallback),
+                                    }
+                                })
+                            })
+                            .await?;
+                        Ok((actor, session_id, session_expires_at))
                     })
                 },
             )
+            .await?;
+        let (actor, session_id, session_expires_at) = authorized;
+        let clock = self.clock.clone();
+        PgUnitOfWork::new(self.control.clone())
+            .run_once(TransactionOptions::default(), move |connection| {
+                let holding = run_holding.clone();
+                Box::pin(async move {
+                    let now = clock.now();
+                    let actor = if actor.platform {
+                        let user_id = actor.user_id.clone();
+                        let assignment_id = actor.assignment_id.clone();
+                        match platform_actor(
+                            connection,
+                            &user_id,
+                            &session_id,
+                            session_expires_at,
+                            now,
+                            Some(&assignment_id),
+                        )
+                        .await?
+                        {
+                            Some(actor) => actor,
+                            None => return Err(scope().into()),
+                        }
+                    } else {
+                        actor
+                    };
+                    let mut repository = PgBillingAdminCommand::new(connection);
+                    match &*command {
+                        BillingAdminCommand::RevisePlan(revise) => {
+                            execute_revise_plan(&actor, &holding, revise, &mut repository, now)
+                                .await?;
+                        }
+                        BillingAdminCommand::AssignTarget(assign) => {
+                            execute_assign_target(&actor, &holding, assign, &mut repository, now)
+                                .await?;
+                        }
+                    }
+                    Ok(BillingAdminCommandHttpResponse {
+                        data: serde_json::json!({"ok": true}),
+                        context: actor_context(&actor, &holding)?,
+                    })
+                })
+            })
             .await
     }
 

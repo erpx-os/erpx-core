@@ -353,7 +353,7 @@ async fn run(listen: String, dir: PathBuf, manifest_arg: String) {
                 .begin()
                 .await
                 .expect("native billing platform admin transaction unavailable");
-            let fresh: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM \"user\" WHERE id='fixture-b') AND EXISTS(SELECT 1 FROM account WHERE id='fixture-b') AND NOT EXISTS(SELECT 1 FROM \"user\" WHERE id='fixture-platform-admin') AND NOT EXISTS(SELECT 1 FROM platform_assignments WHERE id='fixture-platform-admin-assignment' OR user_id='fixture-platform-admin')")
+            let fresh: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM \"user\" WHERE id='fixture-b') AND EXISTS(SELECT 1 FROM account WHERE id='fixture-b') AND NOT EXISTS(SELECT 1 FROM \"user\" WHERE id='fixture-platform-admin') AND NOT EXISTS(SELECT 1 FROM platform_assignments WHERE id='fixture-platform-admin-assignment' OR user_id='fixture-platform-admin') AND NOT EXISTS(SELECT 1 FROM iam_members WHERE company_id='platform' AND user_id='fixture-platform-admin')")
                 .fetch_one(&mut *tx)
                 .await
                 .expect("native billing platform admin source unavailable");
@@ -381,19 +381,33 @@ async fn run(listen: String, dir: PathBuf, manifest_arg: String) {
                     .rows_affected(),
                 1
             );
+            assert_eq!(
+                sqlx::raw_sql("INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version)VALUES('platform','fixture-platform-admin','fixture-platform-admin','active','local',1)")
+                    .execute(&mut *tx)
+                    .await
+                    .expect("native billing platform admin member unavailable")
+                    .rows_affected(),
+                1
+            );
             sqlx::query("INSERT INTO platform_assignments(id,user_id,role,modules_json,valid_from,valid_until,parent_id,source,source_id,version) VALUES('fixture-platform-admin-assignment','fixture-platform-admin','platform_admin','[]',$1,$2,NULL,'manual',NULL,1)")
                 .bind(now - 1000)
                 .bind(now + 365 * 86_400_000)
                 .execute(&mut *tx)
                 .await
                 .expect("native billing platform admin assignment unavailable");
+            let active: bool = sqlx::query_scalar("SELECT iam_principal_active('fixture-platform-admin','platform',$1) AND iam_assignment_active('fixture-platform-admin-assignment',$1)")
+                .bind(now)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("native billing platform admin strict predicates unavailable");
+            assert!(active, "native billing platform admin requires an active platform principal and root assignment on an isolated lease");
             tx.commit()
                 .await
                 .expect("native billing platform admin commit unavailable");
             let mut tx = system.holdings[0].raw().begin().await.expect("native billing holding assignment transaction unavailable");
-            let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id='*' AND r.id='holding_owner' AND r.status='active' AND v.permissions_json @> '[\"commerce.read\"]'::jsonb AND v.scopes_json @> '[\"holding\"]'::jsonb) AND NOT EXISTS(SELECT 1 FROM assignments WHERE id='fixture-platform-admin-holding-assignment' OR user_id='fixture-platform-admin')").fetch_one(&mut *tx).await.expect("native billing holding assignment source unavailable");
-            assert!(ready, "native billing revise case requires the published holding_owner revision and a fresh holding assignment on an isolated lease");
-            assert_eq!(sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)VALUES('fixture-platform-admin-holding-assignment','fixture-platform-admin','holding_owner','[\"commercial\"]','company',$1,$2,3,'holding')").bind(now - 1000).bind(now + 365 * 86_400_000).execute(&mut *tx).await.expect("native billing holding assignment unavailable").rows_affected(), 1);
+            let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id='*' AND r.id='holding_owner' AND r.status='active' AND v.permissions_json @> '[\"commerce.read\",\"records.read\"]'::jsonb AND v.scopes_json @> '[\"holding\"]'::jsonb) AND NOT EXISTS(SELECT 1 FROM assignments WHERE id='fixture-platform-admin-holding-assignment' OR user_id='fixture-platform-admin')").fetch_one(&mut *tx).await.expect("native billing holding assignment source unavailable");
+            assert!(ready, "native billing revise case requires the published holding_owner revision with commerce.read and records.read and a fresh holding assignment on an isolated lease");
+            assert_eq!(sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)VALUES('fixture-platform-admin-holding-assignment','fixture-platform-admin','holding_owner','[\"commercial\",\"billing\"]','company',$1,$2,3,'holding')").bind(now - 1000).bind(now + 365 * 86_400_000).execute(&mut *tx).await.expect("native billing holding assignment unavailable").rows_affected(), 1);
             tx.commit().await.expect("native billing holding assignment commit unavailable");
         }
         let control = private_fixture::database(&system.control).await;
