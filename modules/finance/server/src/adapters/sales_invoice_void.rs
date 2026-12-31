@@ -1,9 +1,9 @@
-use super::sales_invoice_create::{authority_json, fingerprint, receipt, SalesInvoiceCommandActor};
+use super::sales_invoice_create::{SalesInvoiceCommandActor, authority_json, fingerprint, receipt};
 use super::sales_invoice_shared::{
     conflict, existing, require_editable, serializable, unavailable,
 };
 use crate::invoices::void::{
-    owns, replay, scoped, voided, Replay, SalesInvoiceVoidInput, SalesInvoiceVoidResult,
+    Replay, SalesInvoiceVoidInput, SalesInvoiceVoidResult, owns, replay, scoped, voided,
 };
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};

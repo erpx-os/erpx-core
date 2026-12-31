@@ -12,8 +12,7 @@ use erpx_finance_server::public::sales_invoice_create::{
     SalesInvoiceCommandActor, SalesInvoiceCreateInput, SalesInvoiceCreateLine,
 };
 use erpx_finance_server::public::sales_invoice_edit::{
-    SalesInvoiceEditInput, SalesInvoiceEditLine, SalesInvoiceVoidInput,
-    void_sales_invoice,
+    SalesInvoiceEditInput, SalesInvoiceEditLine, SalesInvoiceVoidInput, void_sales_invoice,
 };
 use erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest;
 use erpx_platform_composition::finance_journal_detail::*;
@@ -396,13 +395,12 @@ async fn sales_invoice_void_writes_terminal_state_and_rejects_stale_versions() {
             .unwrap()
             .unwrap();
         assert_eq!(replay.data.version, 2);
-        let receipts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
-        )
-        .bind(key)
-        .fetch_one(pool.raw())
-        .await
-        .unwrap();
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(key)
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
         assert_eq!(receipts, 1);
 
         match service(&p)
@@ -425,13 +423,11 @@ async fn sales_invoice_void_writes_terminal_state_and_rejects_stale_versions() {
             }
             other => panic!("changed void request must conflict: {other:?}"),
         }
-        let version: i64 = sqlx::query_scalar(
-            "SELECT version FROM finance_invoices WHERE id=$1",
-        )
-        .bind(&created.data.id)
-        .fetch_one(pool.raw())
-        .await
-        .unwrap();
+        let version: i64 = sqlx::query_scalar("SELECT version FROM finance_invoices WHERE id=$1")
+            .bind(&created.data.id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
         assert_eq!(version, 2);
 
         let foreign_created = service(&p)
@@ -466,13 +462,11 @@ async fn sales_invoice_void_writes_terminal_state_and_rejects_stale_versions() {
             }
             other => panic!("foreign-company void must be rejected: {other:?}"),
         }
-        let foreign_row = sqlx::query(
-            "SELECT status,version FROM finance_invoices WHERE id=$1",
-        )
-        .bind(&foreign_created.data.id)
-        .fetch_one(pool.raw())
-        .await
-        .unwrap();
+        let foreign_row = sqlx::query("SELECT status,version FROM finance_invoices WHERE id=$1")
+            .bind(&foreign_created.data.id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
         assert_eq!(foreign_row.try_get::<String, _>("status").unwrap(), "draft");
         assert_eq!(foreign_row.try_get::<i64, _>("version").unwrap(), 1);
 
@@ -734,13 +728,12 @@ async fn fin638_receipts(pool: &DatabasePool, key: &str) -> i64 {
 }
 
 async fn fin638_invoice(pool: &DatabasePool, id: &str) -> (String, i64, i64) {
-    let row = sqlx::query(
-        "SELECT status,version,outstanding_minor FROM finance_invoices WHERE id=$1",
-    )
-    .bind(id)
-    .fetch_one(pool.raw())
-    .await
-    .unwrap();
+    let row =
+        sqlx::query("SELECT status,version,outstanding_minor FROM finance_invoices WHERE id=$1")
+            .bind(id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
     use sqlx::Row;
     (
         row.try_get::<String, _>("status").unwrap(),
@@ -1039,9 +1032,7 @@ fn fin638_void_request(
 ) -> Request<Body> {
     let mut builder = Request::builder()
         .method("POST")
-        .uri(format!(
-            "/api/v1/holdings/acme/finance/invoices/{id}/void"
-        ))
+        .uri(format!("/api/v1/holdings/acme/finance/invoices/{id}/void"))
         .header("host", "acme.example.test");
     if let Some(cookie) = cookie {
         builder = builder.header("cookie", cookie);

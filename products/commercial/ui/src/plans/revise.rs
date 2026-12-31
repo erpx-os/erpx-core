@@ -2,7 +2,7 @@ use erpx_client::wire::command_key;
 
 use crate::port::{CatalogError, CatalogPlan, CatalogWorkspace, PLAN_IDS};
 
-pub use super::view::{ReviseIntent, ReviseView, amount_satang, revise_view};
+use super::view::amount_satang;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviseInput {
