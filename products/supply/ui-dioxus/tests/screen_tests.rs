@@ -5546,6 +5546,91 @@ fn http_transit_reads_not_found_and_denied_stay_distinct() {
 }
 
 #[test]
+fn http_transit_detail_missing_session_denied_and_stale_stay_distinct() {
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in required."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_transit_detail("transit1")).expect_err("missing session must fail"),
+        SupplyError::Unauthorized
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transit/transit1"
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    let rec = Rec::new(
+        401,
+        r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in required."}}"#,
+    );
+    let port = HttpSupplyPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        Vec::new(),
+        rec.clone(),
+    );
+    assert_eq!(
+        run(port.get_transit_detail("transit1")).expect_err("unstamped detail must fail"),
+        SupplyError::Unauthorized
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transit/transit1"
+    );
+    assert_no_stamps(&calls[0].2);
+    let rec = Rec::new(
+        403,
+        r#"{"error":{"code":"PERMISSION_REQUIRED","message":"Denied."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_transit_detail("transit1")).expect_err("denied detail must fail"),
+        SupplyError::Forbidden
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transit/transit1"
+    );
+    assert_eq!(
+        stamp_values(&calls[0].2, "x-erpx-context-company"),
+        vec!["co1"]
+    );
+    let rec = Rec::new(
+        409,
+        r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your work role changed. Reload and review before submitting."}}"#,
+    );
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.get_transit_detail("transit1")).expect_err("stale detail must fail"),
+        SupplyError::Conflict {
+            code: Some("WORK_CONTEXT_CHANGED".to_owned()),
+            message: "Your work role changed. Reload and review before submitting.".to_owned(),
+        }
+    );
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "GET");
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/stock-transit/transit1"
+    );
+    assert_eq!(
+        stamp_values(&calls[0].2, "x-erpx-context-company"),
+        vec!["co1"]
+    );
+}
+
+#[test]
 fn http_transit_malformed_rows_fail_closed() {
     let bad_status = format!(r#"{{"data":[{}]}}"#, transit_json("shipped", 2));
     let port = http(Rec::new(200, &bad_status));
