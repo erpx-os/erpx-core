@@ -7,8 +7,8 @@ mod fixture;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, DeadLetterRequeue, MigrationTrack, OutboxJob, OutboxJobHandler,
     PgTransactionError, WorkerFuture, WorkerOutcome, WorkerSupervisor, WorkerTarget, claim,
-    complete, fail, load_migrations, migrate_database, renew, requeue_dead_letter,
-    requeue_dead_letter_with_audit, worker_failure,
+    claim_with_prior, complete, fail, load_migrations, migrate_database, renew,
+    requeue_dead_letter, requeue_dead_letter_with_audit, worker_failure,
 };
 use erpx_platform_shared_server::public::BusinessError;
 use sqlx::PgPool;
@@ -126,6 +126,68 @@ async fn expired_lease_cannot_acknowledge_or_renew() {
         assert_eq!(reclaimed.id, "native-1");
         assert_eq!(reclaimed.lease_token, "token-2");
         assert_eq!(reclaimed.attempts, 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn claim_with_prior_reports_expired_prior_lease_only_on_reclaim() {
+    fixture::with_database(1, |pool| async move {
+        setup(&pool).await;
+        let mut c = pool.raw().acquire().await.unwrap();
+        let only = "e.event_type LIKE 'field.order.%' AND e.aggregate_id='order-1'";
+        let fresh = claim_with_prior(&mut c, only, "token-1", 1_000).await.unwrap().unwrap();
+        assert_eq!(fresh.job.id, "native-1");
+        assert_eq!(fresh.job.attempts, 1);
+        assert!(!fresh.prior_lease_present);
+        assert_eq!(fresh.prior_claim_until, None);
+        assert_eq!(fresh.prior_attempts, 0);
+        assert!(!fresh.orphaned(1_000));
+        assert!(claim_with_prior(&mut c, only, "token-2", 91_000).await.unwrap().is_none());
+        let stale = claim_with_prior(&mut c, only, "token-2", 91_001).await.unwrap().unwrap();
+        assert_eq!(stale.job.id, "native-1");
+        assert_eq!(stale.job.attempts, 2);
+        assert_eq!(stale.job.lease_token, "token-2");
+        assert!(stale.prior_lease_present);
+        assert_eq!(stale.prior_claim_until, Some(91_000));
+        assert_eq!(stale.prior_attempts, 1);
+        assert!(stale.orphaned(91_001));
+        assert!(!stale.orphaned(91_000));
+        let retry_owned = "e.event_type LIKE 'field.order.%' AND e.aggregate_id='order-3'";
+        sqlx::query(
+            "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) \
+             UPDATE outbox_events SET attempts=5,lease_token='prior-token',claim_until=100,last_error='PRIOR' \
+             FROM runtime_owner WHERE id='retry-1'",
+        )
+        .execute(&mut *c)
+        .await
+        .unwrap();
+        let before: (Option<String>, Option<i64>, i64, Option<i64>, Option<i64>, Option<String>, i64) = sqlx::query_as(
+            "SELECT lease_token,claim_until,attempts,processed_at,dead_letter_at,last_error,next_attempt_at FROM outbox_events WHERE id='retry-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        let reclaimed = claim_with_prior(&mut c, retry_owned, "token-3", 200).await.unwrap().unwrap();
+        assert!(reclaimed.prior_lease_present);
+        assert_eq!(reclaimed.prior_claim_until, Some(100));
+        assert_eq!(reclaimed.prior_attempts, 5);
+        assert_eq!(reclaimed.job.attempts, 6);
+        assert_eq!(reclaimed.job.lease_token, "token-3");
+        assert!(reclaimed.orphaned(200));
+        let after: (Option<String>, Option<i64>, i64, Option<i64>, Option<i64>, Option<String>, i64) = sqlx::query_as(
+            "SELECT lease_token,claim_until,attempts,processed_at,dead_letter_at,last_error,next_attempt_at FROM outbox_events WHERE id='retry-1'",
+        )
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
+        assert_eq!(after.0, Some("token-3".into()));
+        assert_eq!(after.1, Some(90_200));
+        assert_eq!(after.2, 6);
+        assert_eq!(after.3, before.3);
+        assert_eq!(after.4, before.4);
+        assert_eq!(after.5, before.5);
+        assert_eq!(after.6, before.6);
     })
     .await;
 }

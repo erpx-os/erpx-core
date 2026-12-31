@@ -1740,10 +1740,13 @@ fn statement(kind: &str) -> Option<(&'static str, usize)> {
     SELECT e.id,e.created_at FROM outbox_events e WHERE e.processed_at IS NULL AND e.dead_letter_at IS NULL
       AND e.next_attempt_at<=? AND (e.claim_until IS NULL OR e.claim_until<?)
       AND NOT erpx_native_outbox_owned(e)
+      AND NOT (e.event_type LIKE 'task.%' OR e.event_type = 'routine.run' OR (e.event_type LIKE 'leave.%' AND e.event_type NOT LIKE 'leave.policy.%') OR (e.event_type LIKE 'overtime.%' AND e.event_type <> 'overtime.eligibility') OR e.event_type LIKE 'people.payroll.%' OR e.event_type IN ('pms.reservation.create','pms.reservation.cancel','pms.stay.check_in','pms.stay.check_out','pms.task.complete','pms.task.inspect','pms.payment.request_transfer','pms.payment.verify_transfer','pms.payment.cancel_transfer','pms.charge.correction.request','pms.charge.correction.review','pms.refund.request','pms.refund.approve','pms.refund.reject','pms.refund.pay','pms.shift.close','pms.shift.review','pms.night.step') OR e.event_type IN ('commerce.customer-notification.queue','commerce.customer-notification.retry','commerce.customer-notification.reconcile','request.ai.prepare'))
       ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 50)
     UPDATE outbox_events SET lease_token=?,claim_until=?,attempts=attempts+1
     WHERE id=(SELECT c.id FROM candidates c JOIN outbox_events e ON e.id=c.id
-      WHERE NOT erpx_native_outbox_owned(e) ORDER BY c.created_at,c.id LIMIT 1)
+      WHERE NOT erpx_native_outbox_owned(e)
+      AND NOT (e.event_type LIKE 'task.%' OR e.event_type = 'routine.run' OR (e.event_type LIKE 'leave.%' AND e.event_type NOT LIKE 'leave.policy.%') OR (e.event_type LIKE 'overtime.%' AND e.event_type <> 'overtime.eligibility') OR e.event_type LIKE 'people.payroll.%' OR e.event_type IN ('pms.reservation.create','pms.reservation.cancel','pms.stay.check_in','pms.stay.check_out','pms.task.complete','pms.task.inspect','pms.payment.request_transfer','pms.payment.verify_transfer','pms.payment.cancel_transfer','pms.charge.correction.request','pms.charge.correction.review','pms.refund.request','pms.refund.approve','pms.refund.reject','pms.refund.pay','pms.shift.close','pms.shift.review','pms.night.step') OR e.event_type IN ('commerce.customer-notification.queue','commerce.customer-notification.retry','commerce.customer-notification.reconcile','request.ai.prepare'))
+      ORDER BY c.created_at,c.id LIMIT 1)
     RETURNING id,event_type,aggregate_id,aggregate_version,payload_json,attempts,lease_token", 4),
         WF_NATIVE_RUNTIME_JOB_EFFECTS_21 => ("UPDATE outbox_events SET claim_until=? WHERE id=? AND lease_token=? AND processed_at IS NULL", 3),
         WF_NATIVE_RUNTIME_JOB_EFFECTS_22 => ("UPDATE outbox_events SET processed_at=?,published_at=?,claim_until=NULL,lease_token=NULL,last_error=NULL WHERE id=? AND lease_token=?", 4),
@@ -2431,6 +2434,12 @@ mod tests {
             planned.sql
         );
         assert!(planned.sql.contains("e.dead_letter_at IS NULL"), "{}", planned.sql);
+        assert_eq!(planned.sql.matches("NOT (e.event_type LIKE 'task.%'").count(), 2);
+        assert!(planned.sql.contains("e.event_type = 'routine.run'"), "{}", planned.sql);
+        assert!(planned.sql.contains("e.event_type NOT LIKE 'leave.policy.%'"), "{}", planned.sql);
+        assert!(planned.sql.contains("e.event_type <> 'overtime.eligibility'"), "{}", planned.sql);
+        assert!(planned.sql.contains("'pms.night.step'"), "{}", planned.sql);
+        assert!(planned.sql.contains("'request.ai.prepare'"), "{}", planned.sql);
         assert!(planned.sql.contains("attempts=attempts+1"), "{}", planned.sql);
         assert_eq!(planned.sql.matches('?').count(), 4);
         assert_eq!(planned.values.len(), 4);

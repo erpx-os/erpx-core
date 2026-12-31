@@ -1065,6 +1065,7 @@ fn pass_json(report: &erpx_platform_runtime_server::public::postgres::OutboxPass
         "retried": report.retried,
         "deadLettered": report.dead_lettered,
         "rejected": report.rejected,
+        "orphaned": report.orphaned,
     })
 }
 
@@ -1232,7 +1233,7 @@ mod tests {
     use super::{
         GRAPH_DISPATCH_OWNER_SENDER_UNAVAILABLE, GRAPH_PENDING_SQL, HEARTBEAT_UPSERT_SQL,
         HEALTH_FRESH_MILLIS, HEARTBEAT_TIMEOUT, PreviewRaw, ScannerRaw, SeenFailures,
-        attachment_details, cancelled, graph_dispatch_report_seen, worker_report_seen,
+        attachment_details, cancelled, graph_dispatch_report_seen, pass_json, worker_report_seen,
     };
     #[cfg(feature = "existing-business")]
     use super::{
@@ -1255,6 +1256,14 @@ mod tests {
             ready,
             error: error.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn pass_json_includes_the_orphaned_count() {
+        let mut report =
+            erpx_platform_runtime_server::public::postgres::OutboxPassReport::default();
+        report.orphaned = 2;
+        assert_eq!(pass_json(&report)["orphaned"], serde_json::json!(2));
     }
 
     #[test]

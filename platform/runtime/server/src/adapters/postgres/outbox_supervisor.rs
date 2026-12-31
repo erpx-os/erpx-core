@@ -22,7 +22,9 @@ use crate::adapters::postgres::PersistenceError;
 use crate::adapters::postgres::attestation::{
     WorkerAttestationRequest, WorkerDatabaseAttestation, attest_worker_database,
 };
-use crate::adapters::postgres::jobs::{LeaseCompletion, claim, complete_lease, fail, renew};
+use crate::adapters::postgres::jobs::{
+    LeaseCompletion, claim_with_prior, complete_lease, due_exists, fail, renew,
+};
 use crate::adapters::postgres::migrations::{MigrationFile, MigrationTrack};
 use crate::adapters::postgres::pool::DatabasePool;
 use crate::adapters::postgres::worker::{OutboxJobHandler, WorkerOutcome};
@@ -175,6 +177,7 @@ pub struct OutboxHolding {
     pub holding_id: String,
     pub write: PgPool,
     pub owned: String,
+    pub guard: Option<String>,
     pub attestation: OutboxAttestation,
 }
 
@@ -183,6 +186,7 @@ impl std::fmt::Debug for OutboxHolding {
         f.debug_struct("OutboxHolding")
             .field("holding_id", &self.holding_id)
             .field("owned_bytes", &self.owned.len())
+            .field("guard_bytes", &self.guard.as_ref().map(|guard| guard.len()))
             .field("attestation", &self.attestation)
             .finish_non_exhaustive()
     }
@@ -207,8 +211,17 @@ impl OutboxHolding {
             holding_id: holding_id.to_owned(),
             write,
             owned: owned.to_owned(),
+            guard: None,
             attestation,
         })
+    }
+
+    pub fn with_guard(mut self, guard: &str) -> Result<Self, OutboxSupervisorError> {
+        if guard.trim().is_empty() || guard.len() > 16 * 1024 {
+            return Err(OutboxSupervisorError::new("OUTBOX_HOLDING_INVALID"));
+        }
+        self.guard = Some(guard.to_owned());
+        Ok(self)
     }
 }
 
@@ -324,6 +337,7 @@ pub struct OutboxPassReport {
     pub retried: usize,
     pub dead_lettered: usize,
     pub rejected: usize,
+    pub orphaned: usize,
 }
 
 impl OutboxPassReport {
@@ -339,6 +353,7 @@ pub struct OutboxRunSummary {
     pub retried: usize,
     pub dead_lettered: usize,
     pub rejected: usize,
+    pub orphaned: usize,
     pub restarts: usize,
     pub graceful_shutdown: bool,
 }
@@ -444,7 +459,10 @@ impl OutboxSupervisor {
         }
         for target in window.iter().copied() {
             let base = pass_clock(now, elapsed_millis(pass_started));
-            let outcome = self.run_holding(target, base).await;
+            let (outcome, orphaned) = self.run_holding(target, base).await;
+            if orphaned {
+                report.orphaned = report.orphaned.saturating_add(1);
+            }
             match &outcome {
                 OutboxHoldingOutcome::Completed { .. } => {
                     report.completed = report.completed.saturating_add(1)
@@ -467,30 +485,52 @@ impl OutboxSupervisor {
         report
     }
 
-    async fn run_holding(&self, target: &OutboxTarget, now: i64) -> OutboxHoldingOutcome {
+    async fn run_holding(&self, target: &OutboxTarget, now: i64) -> (OutboxHoldingOutcome, bool) {
         let holding = &target.holding;
         let token = self.token(now);
         let mut connection = match holding.write.acquire().await {
             Ok(connection) => connection,
             Err(_) => {
-                return OutboxHoldingOutcome::Rejected {
-                    event_id: None,
-                    code: "OUTBOX_CLAIM_CONNECTION_FAILED",
-                };
+                return (
+                    OutboxHoldingOutcome::Rejected {
+                        event_id: None,
+                        code: "OUTBOX_CLAIM_CONNECTION_FAILED",
+                    },
+                    false,
+                );
             }
         };
-        let job = match claim(&mut connection, &holding.owned, &token, now).await {
-            Ok(Some(job)) => job,
-            Ok(None) => return OutboxHoldingOutcome::Idle,
+        if let Some(guard) = &holding.guard {
+            match due_exists(&mut connection, guard, now).await {
+                Ok(true) => {}
+                Ok(false) => return (OutboxHoldingOutcome::Idle, false),
+                Err(_) => {
+                    return (
+                        OutboxHoldingOutcome::Rejected {
+                            event_id: None,
+                            code: "OUTBOX_CLAIM_FAILED",
+                        },
+                        false,
+                    );
+                }
+            }
+        }
+        let claimed = match claim_with_prior(&mut connection, &holding.owned, &token, now).await {
+            Ok(Some(claimed)) => claimed,
+            Ok(None) => return (OutboxHoldingOutcome::Idle, false),
             Err(_) => {
-                return OutboxHoldingOutcome::Rejected {
-                    event_id: None,
-                    code: "OUTBOX_CLAIM_FAILED",
-                };
+                return (
+                    OutboxHoldingOutcome::Rejected {
+                        event_id: None,
+                        code: "OUTBOX_CLAIM_FAILED",
+                    },
+                    false,
+                );
             }
         };
         drop(connection);
-        self.handle_claim(target, job, now).await
+        let orphaned = claimed.orphaned(now);
+        (self.handle_claim(target, claimed.job, now).await, orphaned)
     }
 
     async fn handle_claim(
@@ -684,6 +724,10 @@ impl OutboxSupervisor {
             summary.retried = summary.retried.saturating_add(report.retried);
             summary.dead_lettered = summary.dead_lettered.saturating_add(report.dead_lettered);
             summary.rejected = summary.rejected.saturating_add(report.rejected);
+            summary.orphaned = summary.orphaned.saturating_add(report.orphaned);
+            if report.orphaned > 0 {
+                eprintln!("{}", orphaned_log_line(report.orphaned));
+            }
             if report.rejected > 0 {
                 for (holding_id, outcome) in &report.holdings {
                     if let OutboxHoldingOutcome::Rejected { code, .. } = outcome {
@@ -775,6 +819,14 @@ fn elapsed_millis(started: std::time::Instant) -> i64 {
 
 fn pass_clock(now: i64, elapsed: i64) -> i64 {
     now.saturating_add(elapsed.max(0))
+}
+
+pub fn orphaned_log_line(orphaned: usize) -> String {
+    serde_json::json!({
+        "event": "outbox_orphaned_reclaimed",
+        "orphaned": orphaned,
+    })
+    .to_string()
 }
 
 /// Stable structured restart log. It contains only the registered Holding id

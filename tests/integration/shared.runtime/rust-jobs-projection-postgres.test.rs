@@ -8,9 +8,23 @@ mod fixture;
 use erpx_platform_composition::workflow_projection_worker::{
     ProjectionAdmission, ProjectionHolding, run_workflow_projection_once,
 };
+use erpx_collaboration_server::public::field_outbox::QUARANTINE as COLLABORATION_QUARANTINE;
+use erpx_field_service_server::public::field_outbox::QUARANTINE as FIELD_SERVICE_QUARANTINE;
+use erpx_files_server::public::field_outbox::QUARANTINE as FILES_QUARANTINE;
+use erpx_finance_server::public::field_outbox::QUARANTINE as FINANCE_QUARANTINE;
+use erpx_inventory_server::public::service_count_outbox::SERVICE_COUNT_OUTBOX_QUARANTINE as INVENTORY_QUARANTINE;
+use erpx_operations_server::public::field_outbox::QUARANTINE as OPERATIONS_QUARANTINE;
 use erpx_platform_runtime_server::public::postgres::{
-    DatabasePool, MigrationTrack, attest_outbox_holding, load_migrations, migrate_database,
+    DEFAULT_LEASE_MILLIS, DatabasePool, FamilyClass, MigrationTrack, NativeFamily, OutboxJob,
+    attest_outbox_holding, claim, classify, complete, load_migrations, migrate_database,
+    projection_owned_predicate,
 };
+use erpx_workflow_server::public::job_projector::PMS_SOCIAL_EVENTS;
+use erpx_workflow_server::public::workflow_wave3::{
+    WF_NATIVE_RUNTIME_JOB_EFFECTS_20, WorkflowWave3Command, execute_workflow_wave3_statement,
+    plan_workflow_wave3,
+};
+use serde_json::json;
 use erpx_platform_shared_server::public::{Clock, TimestampMillis};
 use erpx_workflow_server::public::default_workflow::{Catalogue, WorkflowDefault};
 use std::collections::BTreeMap;
@@ -429,6 +443,295 @@ async fn task_start_without_selection_never_receipts_then_pinned_selection_proje
     .await;
 }
 
+async fn claim20(
+    pool: &DatabasePool,
+    token: &str,
+    ready_at: i64,
+    expired_at: i64,
+    until: i64,
+) -> Option<(String, String, i64, String)> {
+    let planned = plan_workflow_wave3(&WorkflowWave3Command {
+        kind: WF_NATIVE_RUNTIME_JOB_EFFECTS_20.to_owned(),
+        values: vec![json!(ready_at), json!(expired_at), json!(token), json!(until)],
+        now: ready_at,
+    })
+    .unwrap();
+    assert_eq!(planned.sql.matches('?').count(), 4);
+    assert_eq!(planned.values.len(), 4);
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let result = execute_workflow_wave3_statement(&mut connection, &planned)
+        .await
+        .unwrap();
+    let rows = result["rows"].as_array().unwrap();
+    rows.first().map(|row| {
+        (
+            row["id"].as_str().unwrap().to_owned(),
+            row["event_type"].as_str().unwrap().to_owned(),
+            row["attempts"].as_i64().unwrap(),
+            row["lease_token"].as_str().unwrap().to_owned(),
+        )
+    })
+}
+
+#[tokio::test]
+async fn mixed_stmt20_claims_only_legacy_and_native_claims_one_projection() {
+    let pms: Vec<&str> = PMS_SOCIAL_EVENTS
+        .iter()
+        .map(|(label, _)| *label)
+        .collect();
+    assert_eq!(pms.len(), 18);
+    for (label, class) in [
+        ("task.start", FamilyClass::Native(NativeFamily::Task)),
+        ("routine.run", FamilyClass::Native(NativeFamily::Routine)),
+        ("leave.submit", FamilyClass::Native(NativeFamily::Leave)),
+        ("leave.policy", FamilyClass::Native(NativeFamily::Leave)),
+        ("leave.policyX", FamilyClass::Native(NativeFamily::Leave)),
+        (
+            "overtime.request",
+            FamilyClass::Native(NativeFamily::Overtime),
+        ),
+        (
+            "overtime.eligibility.foo",
+            FamilyClass::Native(NativeFamily::Overtime),
+        ),
+        (
+            "people.payroll.calculate",
+            FamilyClass::Native(NativeFamily::Payroll),
+        ),
+        (
+            "commerce.customer-notification.queue",
+            FamilyClass::Native(NativeFamily::CustomerNotification),
+        ),
+        (
+            "commerce.customer-notification.retry",
+            FamilyClass::Native(NativeFamily::CustomerNotification),
+        ),
+        (
+            "commerce.customer-notification.reconcile",
+            FamilyClass::Native(NativeFamily::CustomerNotification),
+        ),
+        (
+            "request.ai.prepare",
+            FamilyClass::Native(NativeFamily::RequestAi),
+        ),
+        ("leave.policy.update", FamilyClass::RetainedTs),
+        ("overtime.eligibility", FamilyClass::RetainedTs),
+        ("test.updated", FamilyClass::RetainedTs),
+    ] {
+        assert_eq!(classify(label, &pms), class, "{label}");
+    }
+    for label in &pms {
+        assert_eq!(
+            classify(label, &pms),
+            FamilyClass::Native(NativeFamily::PmsSocial),
+            "{label}"
+        );
+    }
+    let planned = plan_workflow_wave3(&WorkflowWave3Command {
+        kind: WF_NATIVE_RUNTIME_JOB_EFFECTS_20.to_owned(),
+        values: vec![json!(NOW), json!(NOW), json!("mixed-ts-1"), json!(NOW + 90_000)],
+        now: NOW,
+    })
+    .unwrap();
+    let owned = projection_owned_predicate(&pms).unwrap();
+    assert_eq!(planned.sql.matches(owned.as_str()).count(), 2);
+    assert_eq!(
+        planned.sql.matches("NOT erpx_native_outbox_owned(e)").count(),
+        2
+    );
+    assert_eq!(
+        planned.values,
+        vec![json!(NOW), json!(NOW), json!("mixed-ts-1"), json!(NOW + 90_000)]
+    );
+    fixture::with_database(2, |write| async move {
+        fixture::with_database(2, |read| async move {
+            let holding = holding(&write, &read, None).await;
+            for (id, event_type, created_at) in [
+                ("mixed-notify", "commerce.customer-notification.reconcile", 10),
+                ("mixed-task", "task.start", 20),
+                ("mixed-pms", "pms.night.step", 30),
+                ("mixed-payroll", "people.payroll.calculate", 40),
+                ("mixed-routine", "routine.run", 50),
+                ("mixed-leave", "leave.submit", 60),
+                ("mixed-overtime", "overtime.request", 70),
+                ("mixed-ai", "request.ai.prepare", 80),
+                ("mixed-leave-policy", "leave.policy.update", 90),
+                ("mixed-eligibility", "overtime.eligibility", 100),
+                ("mixed-test", "test.updated", 110),
+            ] {
+                seed(&write, id, event_type, created_at).await;
+            }
+            assert_eq!(
+                claim20(&write, "mixed-ts-1", NOW, NOW, NOW + 90_000).await,
+                Some((
+                    "mixed-leave-policy".to_owned(),
+                    "leave.policy.update".to_owned(),
+                    1,
+                    "mixed-ts-1".to_owned(),
+                ))
+            );
+            assert_eq!(
+                claim20(&write, "mixed-ts-2", NOW, NOW, NOW + 90_000)
+                    .await
+                    .map(|row| row.0),
+                Some("mixed-eligibility".to_owned())
+            );
+            assert_eq!(
+                claim20(&write, "mixed-ts-3", NOW, NOW, NOW + 90_000)
+                    .await
+                    .map(|row| row.0),
+                Some("mixed-test".to_owned())
+            );
+            assert_eq!(
+                claim20(&write, "mixed-ts-4", NOW, NOW, NOW + 90_000).await,
+                None,
+                "stmt 20 returns no native projection row"
+            );
+            let untouched: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM outbox_events WHERE attempts=0 AND lease_token IS NULL AND processed_at IS NULL",
+            )
+            .fetch_one(write.raw())
+            .await
+            .unwrap();
+            assert_eq!(untouched, 8, "every native row is untouched by stmt 20");
+            let report = run_workflow_projection_once(vec![holding], Arc::new(FixedClock(NOW)))
+                .await
+                .unwrap();
+            assert_eq!((report.completed, report.retried, report.rejected), (1, 0, 0));
+            let notify: (Option<i64>, i64) = sqlx::query_as(
+                "SELECT processed_at,attempts FROM outbox_events WHERE id='mixed-notify'",
+            )
+            .fetch_one(write.raw())
+            .await
+            .unwrap();
+            assert!(
+                notify.0.is_some_and(|value| value >= NOW),
+                "the native pass completes the oldest projection row"
+            );
+            assert_eq!(notify.1, 1);
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM outbox_events WHERE processed_at IS NULL AND attempts=0 AND lease_token IS NULL",
+            )
+            .fetch_one(write.raw())
+            .await
+            .unwrap();
+            assert_eq!(remaining, 7, "the native pass claims exactly one row");
+            let receipt: Option<i64> = sqlx::query_scalar(
+                "SELECT applied_at FROM projection_receipts WHERE event_id='mixed-notify'",
+            )
+            .fetch_optional(read.raw())
+            .await
+            .unwrap();
+            assert!(receipt.is_some(), "the claimed projection row receipts once");
+            let lease: Option<String> = sqlx::query_scalar(
+                "SELECT lease_token FROM outbox_events WHERE id='mixed-leave-policy'",
+            )
+            .fetch_one(write.raw())
+            .await
+            .unwrap();
+            assert_eq!(lease.as_deref(), Some("mixed-ts-1"));
+            assert_eq!(
+                claim20(&write, "mixed-ts-5", NOW + 90_001, NOW + 90_001, NOW + 180_001)
+                    .await,
+                Some((
+                    "mixed-leave-policy".to_owned(),
+                    "leave.policy.update".to_owned(),
+                    2,
+                    "mixed-ts-5".to_owned(),
+                )),
+                "an expired legacy lease is reclaimable under the original bindings"
+            );
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn legacy_only_stmt20_drains_every_row_and_native_claims_none() {
+    fixture::with_database(2, |write| async move {
+        fixture::with_database(2, |read| async move {
+            let holding = holding(&write, &read, None).await;
+            seed(&write, "legacy-policy", "leave.policy.update", 10).await;
+            seed(&write, "legacy-eligibility", "overtime.eligibility", 20).await;
+            seed(&write, "legacy-test", "test.updated", 30).await;
+            for (token, id) in [
+                ("legacy-ts-1", "legacy-policy"),
+                ("legacy-ts-2", "legacy-eligibility"),
+                ("legacy-ts-3", "legacy-test"),
+            ] {
+                assert_eq!(
+                    claim20(&write, token, NOW, NOW, NOW + 90_000)
+                        .await
+                        .map(|row| (row.0, row.2)),
+                    Some((id.to_owned(), 1))
+                );
+            }
+            assert_eq!(
+                claim20(&write, "legacy-ts-4", NOW, NOW, NOW + 90_000).await,
+                None
+            );
+            let report = run_workflow_projection_once(vec![holding], Arc::new(FixedClock(NOW)))
+                .await
+                .unwrap();
+            assert_eq!((report.completed, report.retried, report.rejected), (0, 0, 0));
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM outbox_events WHERE processed_at IS NULL",
+            )
+            .fetch_one(write.raw())
+            .await
+            .unwrap();
+            assert_eq!(pending, 3, "the native pass never claims a legacy row");
+            let attempts: i64 =
+                sqlx::query_scalar("SELECT sum(attempts)::bigint FROM outbox_events")
+                    .fetch_one(write.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(attempts, 3, "only stmt 20 increments legacy attempts");
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn concurrent_stmt20_and_native_claims_on_task_yield_one_claimant() {
+    fixture::with_database(4, |write| async move {
+        fixture::with_database(2, |read| async move {
+            let holding = holding(&write, &read, None).await;
+            seed_task_start(&write).await;
+            let (claimed, report) = tokio::join!(
+                claim20(&write, "race-ts", NOW, NOW, NOW + 90_000),
+                run_workflow_projection_once(vec![holding], Arc::new(FixedClock(NOW)))
+            );
+            let report = report.unwrap();
+            assert_eq!(
+                claimed, None,
+                "stmt 20 never returns the native task row, even racing"
+            );
+            assert_eq!((report.completed, report.retried, report.rejected), (1, 0, 0));
+            let row: (Option<i64>, i64, Option<String>) = sqlx::query_as(
+                "SELECT processed_at,attempts,lease_token FROM outbox_events WHERE id='task-start'",
+            )
+            .fetch_one(write.raw())
+            .await
+            .unwrap();
+            assert!(
+                row.0.is_some_and(|value| value >= NOW),
+                "the native claimant completes the task row"
+            );
+            assert_eq!(row.1, 1, "exactly one claimant increments attempts");
+            assert_eq!(row.2, None);
+            assert_eq!(
+                claim20(&write, "race-ts-2", NOW, NOW, NOW + 90_000).await,
+                None
+            );
+        })
+        .await;
+    })
+    .await;
+}
+
 /// Post-claim rollback on the work branch: the supervisor claims the receipt
 /// before `project_message` refreshes owner facts, so a state-less
 /// `leave.submit` with no `leave_requests` row fails only after the claim.
@@ -577,6 +880,340 @@ async fn leave_without_owner_source_rolls_back_claim_then_retry_projects() {
             assert_eq!(checkpoint, "leave-rollback");
         })
         .await;
+    })
+    .await;
+}
+
+const BENCH_SAMPLES: usize = 2;
+const BENCH_BUDGET_SECS: u64 = 60;
+
+fn bench_family() -> String {
+    let labels: Vec<&str> = PMS_SOCIAL_EVENTS
+        .iter()
+        .map(|(event_type, _)| *event_type)
+        .collect();
+    projection_owned_predicate(&labels).unwrap()
+}
+
+fn bench_full_owned(family: &str) -> String {
+    let quarantine = format!(
+        "({}) OR ({}) OR ({}) OR ({}) OR ({}) OR ({})",
+        FIELD_SERVICE_QUARANTINE,
+        OPERATIONS_QUARANTINE,
+        COLLABORATION_QUARANTINE,
+        FILES_QUARANTINE,
+        FINANCE_QUARANTINE,
+        INVENTORY_QUARANTINE,
+    );
+    format!("(({family}) AND NOT (({quarantine})))")
+}
+
+fn bench_exists_sql(family: &str) -> String {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM outbox_events e WHERE e.processed_at IS NULL \
+         AND e.dead_letter_at IS NULL AND e.next_attempt_at<=$1 \
+         AND (e.claim_until IS NULL OR e.claim_until<$1) AND ({family}))"
+    )
+}
+
+async fn bench_guard(connection: &mut sqlx::PgConnection, family: &str, now: i64) -> bool {
+    use sqlx::Row;
+    let row = sqlx::query(sqlx::AssertSqlSafe(bench_exists_sql(family)))
+    .bind(now)
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    row.try_get::<bool, _>(0).unwrap()
+}
+
+async fn bench_two_phase(
+    connection: &mut sqlx::PgConnection,
+    family: &str,
+    full_owned: &str,
+    token: &str,
+    now: i64,
+) -> Option<OutboxJob> {
+    if !bench_guard(connection, family, now).await {
+        return None;
+    }
+    claim(connection, full_owned, token, now).await.unwrap()
+}
+
+async fn bench_snapshot(connection: &mut sqlx::PgConnection) -> String {
+    sqlx::query_scalar(
+        "SELECT md5(string_agg(id||'|'||attempts::text||'|'||coalesce(lease_token,'')\
+         ||'|'||coalesce(claim_until::text,'')||'|'||coalesce(processed_at::text,'')\
+         ||'|'||coalesce(published_at::text,'')||'|'||coalesce(dead_letter_at::text,'')\
+         ||'|'||next_attempt_at::text,',' ORDER BY id)) FROM outbox_events",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap()
+}
+
+async fn bench_set_jit(connection: &mut sqlx::PgConnection, on: bool) {
+    sqlx::query(if on { "SET jit = on" } else { "SET jit = off" })
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+}
+
+fn bench_ms(plan: &[String]) -> f64 {
+    plan.iter()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("Execution Time:")
+                .map(|rest| rest.trim().split_whitespace().next().unwrap_or("0"))
+        })
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0.0)
+}
+
+fn bench_count(plan: &[String], key: &str) -> u64 {
+    plan.iter()
+        .find_map(|line| line.split(key).nth(1))
+        .map(|rest| {
+            rest.chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+        })
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
+}
+
+async fn bench_explain(
+    connection: &mut sqlx::PgConnection,
+    sql: String,
+    claim_binds: bool,
+) -> Vec<String> {
+    use sqlx::Row;
+    if claim_binds {
+        return sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind("bench1536-explain")
+            .bind(NOW.saturating_add(DEFAULT_LEASE_MILLIS))
+            .bind(NOW)
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.try_get::<String, _>(0).unwrap())
+            .collect();
+    }
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(NOW)
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.try_get::<String, _>(0).unwrap())
+        .collect()
+}
+
+fn bench_guard_sql(family: &str) -> String {
+    format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) {}",
+        bench_exists_sql(family)
+    )
+}
+
+fn bench_claim_sql(full_owned: &str) -> String {
+    format!(
+        "EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT) \
+         WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)), \
+         picked AS MATERIALIZED (SELECT e.id,(e.lease_token IS NOT NULL) AS prior_lease_present,\
+           e.claim_until AS prior_claim_until,e.attempts AS prior_attempts \
+           FROM outbox_events e \
+           WHERE e.processed_at IS NULL AND e.dead_letter_at IS NULL \
+             AND e.next_attempt_at<=$3 AND (e.claim_until IS NULL OR e.claim_until<$3) \
+             AND ({full_owned}) \
+           ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 1) \
+         UPDATE outbox_events o SET lease_token=$1,claim_until=$2,attempts=o.attempts+1 \
+         FROM runtime_owner,picked p \
+         WHERE o.id=p.id \
+         RETURNING o.id,o.event_type,o.aggregate_type,o.aggregate_id,o.aggregate_version,\
+         o.payload_json,o.attempts,o.lease_token,\
+         p.prior_lease_present,p.prior_claim_until,p.prior_attempts"
+    )
+}
+
+#[tokio::test]
+#[ignore = "opt-in benchmark: ERPX_OUTBOX_CLAIM_BENCH=1 with leased disposable PostgreSQL only"]
+async fn outbox_claim_benchmark_idle_explain_vs_guard() {
+    if !std::env::var("ERPX_OUTBOX_CLAIM_BENCH").is_ok_and(|value| value == "1") {
+        return;
+    }
+    fixture::with_database_scoped(1, "bench1536", |pool| async move {
+        let files = load_migrations(root(), MigrationTrack::HoldingWrite)
+            .await
+            .unwrap();
+        migrate_database(&pool, MigrationTrack::HoldingWrite, &files)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,\
+             aggregate_version,payload_json,created_at,attempts,next_attempt_at) \
+             SELECT 'bench1536-i-'||g,'bench1536-icmd-'||g,\
+             CASE WHEN g%16=0 THEN 'finance.ai.prepare' ELSE 'billing.invoice.issue' END,\
+             'synthetic','aggregate',1,'{}',1000+g,0,0 FROM generate_series(0,15999) g",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::query("ANALYZE outbox_events")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let family = bench_family();
+        let full_owned = bench_full_owned(&family);
+        assert!(full_owned.contains(&family));
+        let claim_sql = bench_claim_sql(&full_owned);
+        assert!(claim_sql.contains("true)), picked AS MATERIALIZED"), "{claim_sql}");
+        assert!(claim_sql.contains("picked AS MATERIALIZED"), "{claim_sql}");
+        assert!(claim_sql.contains("prior_lease_present"), "{claim_sql}");
+        let mut connection = pool.raw().acquire().await.unwrap();
+        let before = bench_snapshot(&mut connection).await;
+        assert!(!bench_guard(&mut connection, &family, NOW).await);
+        assert!(
+            bench_two_phase(&mut connection, &family, &full_owned, "bench1536-idle", NOW)
+                .await
+                .is_none()
+        );
+        assert!(
+            claim(&mut connection, &full_owned, "bench1536-idle", NOW)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let total = std::time::Instant::now();
+        'budget: for jit_on in [true, false] {
+            bench_set_jit(&mut connection, jit_on).await;
+            for arm in ["guard", "claim"] {
+                for sample in 0..=BENCH_SAMPLES {
+                    if total.elapsed().as_secs() > BENCH_BUDGET_SECS {
+                        eprintln!("bench1536 budget_exhausted_secs={BENCH_BUDGET_SECS} acceptance=false");
+                        break 'budget;
+                    }
+                    let plan = if arm == "guard" {
+                        bench_explain(&mut connection, bench_guard_sql(&family), false).await
+                    } else {
+                        bench_explain(&mut connection, claim_sql.clone(), true).await
+                    };
+                    if sample > 0 {
+                        eprintln!(
+                            "bench1536 arm={arm} jit={} jit_section={} sample={sample} execution_ms={:.3} shared_hit={} shared_read={} acceptance=false",
+                            if jit_on { "on" } else { "off" },
+                            plan.iter().any(|line| line.contains("JIT:")),
+                            bench_ms(&plan),
+                            bench_count(&plan, "shared hit="),
+                            bench_count(&plan, "read="),
+                        );
+                    }
+                }
+            }
+        }
+        bench_set_jit(&mut connection, true).await;
+        assert_eq!(bench_snapshot(&mut connection).await, before);
+        sqlx::query(
+            "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at) \
+             VALUES('bench1536-trap-cmd','bench1536','bench1536','bench1536','bench1536-trap','{\"_servicePartsPrerequisite\":true}',1)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        for (id, command_id, created_at, attempts, claim_until, lease_token) in [
+            (
+                "bench1536-trap",
+                "bench1536-trap-cmd",
+                999_i64,
+                0_i64,
+                None,
+                None,
+            ),
+            (
+                "bench1536-live",
+                "bench1536-live-cmd",
+                1000_i64,
+                1_i64,
+                Some(NOW + 90_000),
+                Some("bench1536-live-token"),
+            ),
+            (
+                "bench1536-eligible",
+                "bench1536-eligible-cmd",
+                1001_i64,
+                0_i64,
+                None,
+                None,
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at,attempts,next_attempt_at,claim_until,lease_token) VALUES($1,$2,'task.created','synthetic','aggregate',1,'{}',$3,$4,0,$5,$6)",
+            )
+            .bind(id)
+            .bind(command_id)
+            .bind(created_at)
+            .bind(attempts)
+            .bind(claim_until)
+            .bind(lease_token)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+        let denied = sqlx::query("UPDATE outbox_events SET lease_token='plain' WHERE id='bench1536-trap'")
+            .execute(&mut *connection)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.as_database_error().and_then(|error| error.constraint()),
+            Some("native_outbox_runtime_required")
+        );
+        assert!(bench_guard(&mut connection, &family, NOW).await);
+        let job = bench_two_phase(&mut connection, &family, &full_owned, "bench1536-token", NOW)
+            .await
+            .unwrap();
+        assert_eq!(job.id, "bench1536-eligible");
+        assert_eq!(job.attempts, 1);
+        assert_eq!(job.lease_token, "bench1536-token");
+        assert!(
+            !complete(&mut connection, &job.id, "bench1536-forged", NOW + 1_000)
+                .await
+                .unwrap()
+        );
+        assert!(
+            complete(&mut connection, &job.id, &job.lease_token, NOW + 1_000)
+                .await
+                .unwrap()
+        );
+        assert!(bench_guard(&mut connection, &family, NOW).await);
+        assert!(
+            bench_two_phase(&mut connection, &family, &full_owned, "bench1536-after", NOW)
+                .await
+                .is_none()
+        );
+        let trap: (i64, Option<String>, Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT attempts,lease_token,claim_until,processed_at FROM outbox_events WHERE id='bench1536-trap'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(trap, (0, None, None, None));
+        let live: (i64, Option<String>, Option<i64>, Option<i64>) = sqlx::query_as(
+            "SELECT attempts,lease_token,claim_until,processed_at FROM outbox_events WHERE id='bench1536-live'",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(
+            live,
+            (1, Some("bench1536-live-token".to_owned()), Some(NOW + 90_000), None)
+        );
+        let foreign_attempted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM outbox_events WHERE id LIKE 'bench1536-i-%' AND attempts>0",
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(foreign_attempted, 0);
     })
     .await;
 }

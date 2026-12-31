@@ -1178,6 +1178,7 @@ pub(crate) fn build_workflow_projection_supervisor(
     holdings: Vec<ProjectionHolding>,
 ) -> Result<OutboxSupervisor, &'static str> {
     let owned = owned_predicate();
+    let guard = projection_family_predicate();
     let registered: Arc<[String]> = holdings
         .iter()
         .map(|holding| holding.holding_id.clone())
@@ -1205,7 +1206,9 @@ pub(crate) fn build_workflow_projection_supervisor(
                 &owned,
                 holding.attestation,
             )
-            .map_err(|_| "WORKFLOW_PROJECTION_ATTESTATION_INVALID")?,
+            .map_err(|_| "WORKFLOW_PROJECTION_ATTESTATION_INVALID")?
+            .with_guard(&guard)
+            .map_err(|_| "WORKFLOW_PROJECTION_SUPERVISOR_INVALID")?,
         );
     }
     OutboxSupervisor::new(targets, &registry, OutboxSupervisorPolicy::default())
@@ -1425,6 +1428,15 @@ mod tests {
         assert!(classify(REQUEST_AI_PREPARE, &pms_social).is_native());
         assert!(projection_family_predicate().contains(REQUEST_AI_PREPARE));
         assert!(projection_family_predicate().contains(CUSTOMER_NOTIFICATION_QUEUE));
+    }
+
+    #[test]
+    fn guard_is_the_projection_family_superset_inside_owned() {
+        let guard = projection_family_predicate();
+        let owned = owned_predicate();
+        assert!(owned.contains(&format!("({guard}) AND NOT")));
+        assert!(guard.len() < owned.len());
+        assert!(!guard.contains("attachment_sets"));
     }
 
     #[test]

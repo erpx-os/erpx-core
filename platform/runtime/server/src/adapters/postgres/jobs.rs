@@ -61,6 +61,67 @@ const FAIL_SQL: &str = concat!(
     lease_live!()
 );
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimedJob {
+    pub job: OutboxJob,
+    pub prior_lease_present: bool,
+    pub prior_claim_until: Option<i64>,
+    pub prior_attempts: i64,
+}
+
+impl ClaimedJob {
+    pub fn orphaned(&self, now: i64) -> bool {
+        self.prior_lease_present
+            && self
+                .prior_claim_until
+                .is_some_and(|claim_until| claim_until < now)
+    }
+}
+
+fn claim_sql(owned: &str) -> String {
+    format!(
+        "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)), \
+         picked AS MATERIALIZED (SELECT e.id,(e.lease_token IS NOT NULL) AS prior_lease_present,\
+           e.claim_until AS prior_claim_until,e.attempts AS prior_attempts \
+           FROM outbox_events e \
+           WHERE e.processed_at IS NULL AND e.dead_letter_at IS NULL \
+             AND e.next_attempt_at<=$3 AND (e.claim_until IS NULL OR e.claim_until<$3) \
+             AND ({owned}) \
+           ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 1) \
+         UPDATE outbox_events o SET lease_token=$1,claim_until=$2,attempts=o.attempts+1 \
+         FROM runtime_owner,picked p \
+         WHERE o.id=p.id \
+         RETURNING o.id,o.event_type,o.aggregate_type,o.aggregate_id,o.aggregate_version,\
+         o.payload_json,o.attempts,o.lease_token,\
+         p.prior_lease_present,p.prior_claim_until,p.prior_attempts"
+    )
+}
+
+fn claimed(row: &sqlx::postgres::PgRow) -> Result<ClaimedJob, sqlx::Error> {
+    Ok(ClaimedJob {
+        job: job(row)?,
+        prior_lease_present: row.try_get("prior_lease_present")?,
+        prior_claim_until: row.try_get("prior_claim_until")?,
+        prior_attempts: row.try_get("prior_attempts")?,
+    })
+}
+
+pub async fn claim_with_prior(
+    connection: &mut PgConnection,
+    owned: &str,
+    token: &str,
+    now: i64,
+) -> Result<Option<ClaimedJob>, sqlx::Error> {
+    validate(owned, token, now)?;
+    let row = sqlx::query(AssertSqlSafe(claim_sql(owned)))
+        .bind(token)
+        .bind(now.saturating_add(DEFAULT_LEASE_MILLIS))
+        .bind(now)
+        .fetch_optional(connection)
+        .await?;
+    row.as_ref().map(claimed).transpose()
+}
+
 /// Claim one ready event owned by the supplied static predicate. An expired or
 /// absent lease is eligible; a live lease is never stolen or renewed.
 pub async fn claim(
@@ -69,25 +130,41 @@ pub async fn claim(
     token: &str,
     now: i64,
 ) -> Result<Option<OutboxJob>, sqlx::Error> {
-    validate(owned, token, now)?;
-    let row = sqlx::query(AssertSqlSafe(format!(
-        "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)) \
-         UPDATE outbox_events o SET lease_token=$1,claim_until=$2,attempts=o.attempts+1 \
-         FROM runtime_owner \
-         WHERE o.id=(SELECT e.id FROM outbox_events e \
-           WHERE e.processed_at IS NULL AND e.dead_letter_at IS NULL \
-             AND e.next_attempt_at<=$3 AND (e.claim_until IS NULL OR e.claim_until<$3) \
-             AND ({owned}) \
-           ORDER BY e.created_at,e.id FOR UPDATE OF e SKIP LOCKED LIMIT 1) \
-         RETURNING o.id,o.event_type,o.aggregate_type,o.aggregate_id,o.aggregate_version,\
-         o.payload_json,o.attempts,o.lease_token"
-    )))
-    .bind(token)
-    .bind(now.saturating_add(DEFAULT_LEASE_MILLIS))
-    .bind(now)
-    .fetch_optional(connection)
-    .await?;
-    row.as_ref().map(job).transpose()
+    Ok(claim_with_prior(connection, owned, token, now)
+        .await?
+        .map(|claimed| claimed.job))
+}
+
+fn validate_guard(guard: &str, now: i64) -> Result<(), sqlx::Error> {
+    if guard.trim().is_empty()
+        || guard.len() > 16 * 1024
+        || !(0..=9_007_199_254_740_991).contains(&now)
+    {
+        return Err(invalid("INVALID_NATIVE_JOB_CLAIM"));
+    }
+    Ok(())
+}
+
+fn exists_sql(guard: &str) -> String {
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM outbox_events e \
+         WHERE e.processed_at IS NULL AND e.dead_letter_at IS NULL \
+           AND e.next_attempt_at<=$1 AND (e.claim_until IS NULL OR e.claim_until<$1) \
+           AND ({guard}))"
+    )
+}
+
+pub async fn due_exists(
+    connection: &mut PgConnection,
+    guard: &str,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    validate_guard(guard, now)?;
+    let found: bool = sqlx::query_scalar(AssertSqlSafe(exists_sql(guard)))
+        .bind(now)
+        .fetch_one(connection)
+        .await?;
+    Ok(found)
 }
 
 /// Extend the exact live lease. A stale token, completed event or dead letter
@@ -374,5 +451,91 @@ mod tests {
         ] {
             assert!(FAIL_SQL.contains(needle), "{needle} in {FAIL_SQL}");
         }
+    }
+
+    #[test]
+    fn guard_sql_reuses_claim_due_predicates_on_the_same_alias_only() {
+        let sql = exists_sql("(e.event_type LIKE 'task.%')");
+        assert!(sql.starts_with("SELECT EXISTS(SELECT 1 FROM outbox_events e "));
+        for needle in [
+            "e.processed_at IS NULL",
+            "e.dead_letter_at IS NULL",
+            "e.next_attempt_at<=$1",
+            "(e.claim_until IS NULL OR e.claim_until<$1)",
+            "(e.event_type LIKE 'task.%')",
+        ] {
+            assert!(sql.contains(needle), "{needle} in {sql}");
+        }
+        for forbidden in [
+            "UPDATE",
+            "FOR UPDATE",
+            "SKIP LOCKED",
+            "set_config",
+            "ORDER BY",
+        ] {
+            assert!(!sql.contains(forbidden), "{forbidden} in {sql}");
+        }
+    }
+
+    #[test]
+    fn guard_validation_rejects_empty_oversized_and_bad_clock() {
+        assert!(validate_guard("e.event_type LIKE 'task.%'", 0).is_ok());
+        assert!(validate_guard(" ", 0).is_err());
+        assert!(validate_guard(&"x".repeat(16 * 1024 + 1), 0).is_err());
+        assert!(validate_guard("TRUE", -1).is_err());
+        assert!(validate_guard("TRUE", 9_007_199_254_740_992).is_err());
+    }
+
+    #[test]
+    fn orphaned_requires_a_prior_token_with_an_expired_claim() {
+        fn claimed_job(prior_lease_present: bool, prior_claim_until: Option<i64>) -> ClaimedJob {
+            ClaimedJob {
+                job: OutboxJob {
+                    id: "event-1".into(),
+                    event_type: "owned".into(),
+                    aggregate_type: "synthetic".into(),
+                    aggregate_id: "aggregate".into(),
+                    aggregate_version: 1,
+                    payload_json: "{}".into(),
+                    attempts: 6,
+                    lease_token: "token-2".into(),
+                },
+                prior_lease_present,
+                prior_claim_until,
+                prior_attempts: 5,
+            }
+        }
+        assert!(claimed_job(true, Some(999)).orphaned(1_000));
+        assert!(!claimed_job(true, Some(1_000)).orphaned(1_000));
+        assert!(!claimed_job(true, Some(1_001)).orphaned(1_000));
+        assert!(!claimed_job(true, None).orphaned(1_000));
+        assert!(!claimed_job(false, Some(999)).orphaned(1_000));
+        assert!(!claimed_job(false, None).orphaned(1_000));
+    }
+
+    #[test]
+    fn claim_sql_carries_prior_facts_with_one_skip_locked_pick() {
+        let sql = claim_sql("e.event_type='owned'");
+        assert_eq!(sql.matches("FOR UPDATE OF e SKIP LOCKED").count(), 1);
+        assert_eq!(sql.matches("ORDER BY e.created_at,e.id").count(), 1);
+        assert_eq!(sql.matches("attempts=o.attempts+1").count(), 1);
+        assert_eq!(sql.matches("LIMIT 1").count(), 1);
+        assert!(sql.starts_with(
+            "WITH runtime_owner AS MATERIALIZED (SELECT set_config('erpx.outbox_runtime','native-rust',true)), picked AS MATERIALIZED (SELECT e.id,"
+        ));
+        for needle in [
+            "picked AS MATERIALIZED (SELECT e.id,(e.lease_token IS NOT NULL) AS prior_lease_present",
+            "prior_attempts FROM outbox_events e WHERE e.processed_at IS NULL",
+            "LIMIT 1) UPDATE outbox_events o SET lease_token=$1,claim_until=$2,attempts=o.attempts+1 FROM runtime_owner,picked p WHERE o.id=p.id RETURNING o.id",
+            "e.processed_at IS NULL AND e.dead_letter_at IS NULL",
+            "e.next_attempt_at<=$3 AND (e.claim_until IS NULL OR e.claim_until<$3)",
+            "AND (e.event_type='owned')",
+            "p.prior_lease_present,p.prior_claim_until,p.prior_attempts",
+            "set_config('erpx.outbox_runtime','native-rust',true)",
+            "lease_token=$1,claim_until=$2",
+        ] {
+            assert!(sql.contains(needle), "{needle} in {sql}");
+        }
+        assert!(!sql.contains("$4"));
     }
 }

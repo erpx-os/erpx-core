@@ -18,14 +18,14 @@ pub use crate::adapters::postgres::unit_of_work::{
 };
 
 pub use crate::adapters::postgres::jobs::{
-    DeadLetterRequeue, LeaseCompletion, claim, complete, complete_lease, fail, renew,
-    requeue_dead_letter, requeue_dead_letter_with_audit,
+    ClaimedJob, DeadLetterRequeue, LeaseCompletion, claim, claim_with_prior, complete,
+    complete_lease, fail, renew, requeue_dead_letter, requeue_dead_letter_with_audit,
 };
 pub use crate::adapters::postgres::outbox_supervisor::{
     OutboxAttestation, OutboxHandlerRegistry, OutboxHolding, OutboxHoldingOutcome,
     OutboxPassReport, OutboxRunSummary, OutboxSupervisor, OutboxSupervisorError,
-    OutboxSupervisorPolicy, attest_outbox_holding, failure_log_line, record_outbox_attestation,
-    restart_log_line, run_outbox_supervisor,
+    OutboxSupervisorPolicy, attest_outbox_holding, failure_log_line, orphaned_log_line,
+    record_outbox_attestation, restart_log_line, run_outbox_supervisor,
 };
 pub use crate::adapters::postgres::worker::{
     OutboxJobHandler, WorkerFuture, WorkerOutcome, WorkerSupervisor, WorkerTarget, worker_failure,
