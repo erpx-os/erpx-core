@@ -650,3 +650,150 @@ async fn suspended_holding_principal_denies_despite_platform() {
     })
     .await;
 }
+
+fn revise_at(key: &str, expected_version: i64, plan_revision: i64, support_satang: i64) -> RevisePlan {
+    RevisePlan {
+        key: CommandKey::new(key).unwrap(),
+        expected_version,
+        reason: "Revised support price".into(),
+        plan_id: Some("standard".into()),
+        support_satang: Some(support_satang),
+        plan_revision: Some(plan_revision),
+    }
+}
+
+async fn call_revise_at(
+    service: &BillingService<MutableClock>,
+    key: &str,
+    expected_version: i64,
+    plan_revision: i64,
+    support_satang: i64,
+) -> Result<BillingAdminCommandHttpResponse, PgTransactionError<BusinessError>> {
+    service
+        .admin_command(
+            "acme.example.test",
+            auth::proof(),
+            || Ok(auth::input()),
+            BillingAdminCommand::RevisePlan(revise_at(
+                key,
+                expected_version,
+                plan_revision,
+                support_satang,
+            )),
+        )
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revise_rolls_back_plan_version_audit_when_receipt_insert_fails() {
+    fixture::with_database(3, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let (service, _) = setup_billing(&control, &holding, &["records.read"]).await;
+            seed_platform(&control, "platform_admin").await;
+            sqlx::raw_sql(
+                "CREATE OR REPLACE FUNCTION bill639_fail_receipt() RETURNS trigger AS $$ \
+                 BEGIN RAISE EXCEPTION 'bill639 synthetic receipt failure'; END; $$ LANGUAGE plpgsql;\
+                 CREATE TRIGGER bill639_fail_receipt BEFORE INSERT ON billing_receipts \
+                 FOR EACH ROW EXECUTE FUNCTION bill639_fail_receipt();",
+            )
+            .execute(control.raw())
+            .await
+            .unwrap();
+            let key = "billing:revise-plan:split-rollback";
+            assert!(call_revise(&service, key, 1, 51_000).await.is_err());
+            assert_counts(&control, 0, 4, 0, 0).await;
+            sqlx::raw_sql(
+                "DROP TRIGGER bill639_fail_receipt ON billing_receipts;\
+                 DROP FUNCTION bill639_fail_receipt();",
+            )
+            .execute(control.raw())
+            .await
+            .unwrap();
+            call_revise(&service, key, 1, 51_000).await.unwrap();
+            assert_counts(&control, 1, 5, 1, 1).await;
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revise_rejects_wrong_expected_account_version_without_effects() {
+    fixture::with_database(3, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let (service, _) = setup_billing(&control, &holding, &["records.read"]).await;
+            seed_platform(&control, "platform_admin").await;
+            for (key, expected_version) in [
+                ("billing:revise-plan:split-version-low", 3),
+                ("billing:revise-plan:split-version-high", 5),
+            ] {
+                let denied = call_revise_at(&service, key, expected_version, 1, 51_000)
+                    .await
+                    .unwrap_err();
+                assert_eq!(business(denied).code, "VERSION_CONFLICT");
+                assert_counts(&control, 0, 4, 0, 0).await;
+            }
+            let key = "billing:revise-plan:split-version-ok";
+            call_revise(&service, key, 1, 51_000).await.unwrap();
+            assert_counts(&control, 1, 5, 1, 1).await;
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revise_denies_stale_expected_work_selection_without_effects() {
+    fixture::with_database(3, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let (service, _) = setup_billing(&control, &holding, &["records.read"]).await;
+            seed_platform(&control, "platform_admin").await;
+            let mut request = auth::input();
+            request.expected.as_mut().unwrap().assignment_version = 99;
+            let denied = service
+                .admin_command(
+                    "acme.example.test",
+                    auth::proof(),
+                    || Ok(request),
+                    BillingAdminCommand::RevisePlan(revise(
+                        "billing:revise-plan:split-stale-selection",
+                        1,
+                        51_000,
+                    )),
+                )
+                .await
+                .unwrap_err();
+            let _ = business(denied);
+            assert_counts(&control, 0, 4, 0, 0).await;
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revise_denies_unknown_host_without_effects() {
+    fixture::with_database(3, |control| async move {
+        fixture::with_database(2, move |holding| async move {
+            let (service, _) = setup_billing(&control, &holding, &["records.read"]).await;
+            seed_platform(&control, "platform_admin").await;
+            let denied = service
+                .admin_command(
+                    "unknown.example.test",
+                    auth::proof(),
+                    || Ok(auth::input()),
+                    BillingAdminCommand::RevisePlan(revise(
+                        "billing:revise-plan:split-unknown-host",
+                        1,
+                        51_000,
+                    )),
+                )
+                .await
+                .unwrap_err();
+            let _ = business(denied);
+            assert_counts(&control, 0, 4, 0, 0).await;
+        })
+        .await;
+    })
+    .await;
+}

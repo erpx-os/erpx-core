@@ -1,5 +1,7 @@
 use super::sales_invoice_create::{authority_json, fingerprint, receipt, SalesInvoiceCommandActor};
-use super::sales_invoice_edit::{conflict, existing, require_editable, serializable, unavailable};
+use super::sales_invoice_shared::{
+    conflict, existing, require_editable, serializable, unavailable,
+};
 use crate::invoices::void::{
     owns, replay, scoped, voided, Replay, SalesInvoiceVoidInput, SalesInvoiceVoidResult,
 };

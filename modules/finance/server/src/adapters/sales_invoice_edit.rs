@@ -3,13 +3,14 @@
 //! non-sales/non-standalone invoices return `None` so their owner path stays
 //! authoritative.
 use super::sales_invoice_create::{SalesInvoiceCommandActor, authority_json, fingerprint, receipt};
-use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
+use super::sales_invoice_shared::{
+    conflict, existing, require_editable, serializable, unavailable,
+};
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Connection, PgConnection, Row};
-
-use crate::invoices::void::editable;
+use sqlx::{PgConnection, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -59,14 +60,6 @@ pub struct SalesInvoiceEditResult {
     pub version: i64,
 }
 
-pub(crate) struct Existing {
-    pub(crate) kind: String,
-    pub(crate) status: String,
-    pub(crate) version: i64,
-    pub(crate) source_type: Option<String>,
-    pub(crate) line_mode: String,
-}
-
 struct Account {
     id: String,
     chart_id: String,
@@ -104,32 +97,6 @@ struct Line {
 
 fn invalid(code: &'static str, message: &'static str) -> Error {
     BusinessError::invalid(code, message).into()
-}
-
-pub(crate) fn conflict(code: &'static str, message: &'static str) -> Error {
-    BusinessError::new(FailureKind::Conflict, code, message).into()
-}
-
-pub(crate) fn unavailable() -> Error {
-    BusinessError::new(
-        FailureKind::Unavailable,
-        "FINANCE_SALES_INVOICE_UNAVAILABLE",
-        "The sales invoice could not be prepared.",
-    )
-    .into()
-}
-
-pub(crate) async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
-    if !c.is_in_transaction() {
-        return Err(PersistenceError::new("FINANCE_OWNER_TRANSACTION_REQUIRED").into());
-    }
-    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
-        .fetch_one(&mut *c)
-        .await?;
-    if isolation != "serializable" {
-        return Err(PersistenceError::new("FINANCE_SERIALIZABLE_REQUIRED").into());
-    }
-    Ok(())
 }
 
 pub async fn lock_sales_invoice_edit_sources(c: &mut PgConnection) -> Result<(), Error> {
@@ -440,41 +407,6 @@ async fn fx(
         rate_id: Some(rate_id),
         used_latest_fallback: fallback,
     })
-}
-
-pub(crate) async fn existing(
-    c: &mut PgConnection,
-    company: &str,
-    id: &str,
-) -> Result<Option<Existing>, Error> {
-    let row = sqlx::query(
-        "SELECT kind,status,version,source_type,line_mode \
-         FROM finance_invoices WHERE id=$1 AND company_id=$2 FOR UPDATE",
-    )
-    .bind(id)
-    .bind(company)
-    .fetch_optional(&mut *c)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    Ok(Some(Existing {
-        kind: row.try_get("kind")?,
-        status: row.try_get("status")?,
-        version: row.try_get("version")?,
-        source_type: row.try_get("source_type")?,
-        line_mode: row.try_get("line_mode")?,
-    }))
-}
-
-pub(crate) fn require_editable(existing: &Existing, expected_version: i64) -> Result<(), Error> {
-    if !editable(&existing.status, existing.version, expected_version) {
-        return Err(conflict(
-            "VERSION_CONFLICT",
-            "Refresh the standalone draft before editing it.",
-        ));
-    }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
