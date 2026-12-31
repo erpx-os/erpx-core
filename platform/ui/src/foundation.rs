@@ -19906,6 +19906,11 @@ fn live_commercial_port(
             blocked_transport(error),
         ),
     };
+    let base = if base.is_empty() {
+        origin_of(&anchor).unwrap_or(base)
+    } else {
+        base
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let (headers, transport) = {
         let mut headers = headers;
@@ -39588,7 +39593,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 if commercial_on {
-                    div { key: "commercial-{mount_stamp}",
+                    div { key: "commercial-{mount_stamp}-{ports_now}",
                         CommercialPanel { port: commercial.clone() }
                     }
                 }
@@ -43309,7 +43314,9 @@ mod tests {
         assert!(body.contains("client_transport(config.fingerprint.clone())"));
         assert!(source.contains("erpx_commercial_product_ui::CatalogPlans(port.0.clone())"));
         assert!(source.contains("live_commercial_port(held_now.clone(), commercial_user_now)"));
+        assert!(body.contains("origin_of(&anchor).unwrap_or(base)"));
         assert!(source.contains("CommercialPanel { port: commercial.clone() }"));
+        assert!(source.contains("commercial-{mount_stamp}-{ports_now}"));
         assert!(source.contains("let commercial_on = commercial_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;"));
         let init_start = source
             .find("let mut commercial_port = use_signal")
