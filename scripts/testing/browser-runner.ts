@@ -98,7 +98,7 @@ export async function runBrowserSuites(suites: Suite[], options: { mode?: "devel
   // cohort in this suite starts the same reviewed executable.
   let nativeAccountBinary: string | undefined;
   if (process.env.ERPX_NATIVE_BROWSER_ACCOUNT === "1") {
-    await execute(cargoRunnerCommand(root, ["cargo", "build", "-p", "erpx-platform-composition", "--features", "private-field-api,existing-business", "--bin", "erpx-server"]), process.env, join(evidence, "native-account-build.log"));
+    await execute(cargoRunnerCommand(root, ["cargo", "build", "--locked", "-p", "erpx-platform-composition", "--features", "private-field-api,existing-business", "--bin", "erpx-server"]), process.env, join(evidence, "native-account-build.log"));
     const built = join(root, "target/debug/erpx-server"), digest = createHash("sha256").update(await readFile(built)).digest("hex");
     const directory = join(root, ".scratch/dev/rust-migration/browser-native-account");
     await mkdir(directory, { recursive: true, mode: 0o700 });
