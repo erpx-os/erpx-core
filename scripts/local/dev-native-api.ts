@@ -9,7 +9,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 import { derivedFinanceJournalLists, derivedWebBundleDir } from "./dev-native-api-config";
-import { scannerEnvironment } from "./scanner-environment";
+import { scannerChildEnvironment } from "./scanner-environment";
 
 if (Bun.version !== "1.4.3") throw new Error("Development requires Bun 1.4.3.");
 const root = resolve(import.meta.dirname, "../..");
@@ -165,14 +165,11 @@ if (missing.length)
 // Manual-launcher parity for every other PDA env read, with the AI names
 // forced to exactly the picked set and browser-simulation selectors removed
 // so host dev can never fall into the simulation gate.
-const env: NodeJS.ProcessEnv = { ...process.env };
+const env: NodeJS.ProcessEnv = scannerChildEnvironment(root, process.env);
 for (const name of AI_ENV_NAMES) {
   if (name in picked) env[name] = picked[name];
   else delete env[name];
 }
-Object.assign(env, scannerEnvironment(root, process.env));
-if (env.ERPX_CLAMAV_PROVIDER === "clamscan") delete env.ERPX_CLAMD_SOCKET;
-else if (env.ERPX_CLAMAV_PROVIDER === "clamd") delete env.ERPX_CLAMSCAN_BIN;
 delete env.ERPX_BROWSER_SIMULATION;
 delete env.ERPX_BROWSER_SIMULATION_RUN_ID;
 if (posH001Sandbox) applyPosH001Sandbox(env);

@@ -3,6 +3,7 @@ import { browserCasePrerequisites, browserPrerequisites, assertCompiledLegalCase
 import { clonedFixtureMetadata, isCaseExecutionEvidence, isClonedFixtureDocument, isolatedAiCredentialEnvironment, localBrowserActorEnvironment, browserFrontOrigin, moduleBrowserHoldingDisplayName, moduleBrowserReleaseVerificationCompanyIds } from "../../../scripts/testing/browser-fixture-metadata";
 import { attachmentToolEnvironment } from "../../../scripts/testing/runtime-tooling";
 import { scannerEnv } from "../../../scripts/local/app-task";
+import { scannerChildEnvironment } from "../../../scripts/local/scanner-environment";
 import { browserChildEnvironment } from "../../../scripts/testing/runner-environment";
 import type { BrowserCase } from "../../../scripts/testing/browser-results";
 import { prepareUatCaseEvidence, retainBrowserFixtureEvidence, retainWorkspaceApplicationLogs } from "../../../scripts/testing/browser-evidence";
@@ -176,6 +177,33 @@ describe("explicit prerequisite selection", () => {
     expect(scannerEnv({ ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan", ERPX_CLAMD_SOCKET: "/tmp/ci.sock" })).toEqual({});
     expect(scannerEnv({ ERPX_CLAMAV_PROVIDER: "bogus", ERPX_CLAMD_SOCKET: ".scratch/dev/clamav/clamd.sock" })).toEqual({});
     expect(scannerEnv({ ERPX_CLAMAV_PROVIDER: "clamd", ERPX_CLAMD_SOCKET: ".scratch/dev/clamav/clamd.sock" })).toMatchObject({ ERPX_CLAMAV_PROVIDER: "clamd", ERPX_CLAMD_SOCKET: ".scratch/dev/clamav/clamd.sock" });
+    const childBase = { PATH: "/bin", ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan", ERPX_CLAMD_SOCKET: "/tmp/ci.sock", ERPX_CLAMAV_PROVIDER: "bogus", ERPX_CLAMAV_DATABASE_DIR: "/var/lib/clamav", ERPX_CLAMAV_VERSION: "1.4.3" };
+    expect(scannerChildEnvironment("/repo", childBase)).toEqual({ PATH: "/bin" });
+    expect(childBase.ERPX_CLAMAV_PROVIDER).toBe("bogus");
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan", ERPX_CLAMD_SOCKET: "/tmp/ci.sock" })).toEqual({ PATH: "/bin" });
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMD_SOCKET: "/tmp/ci.sock" })).toMatchObject({ PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamd", ERPX_CLAMD_SOCKET: "/tmp/ci.sock" });
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamscan", ERPX_CLAMD_SOCKET: "/tmp/ci.sock" })).toMatchObject({ PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamscan", ERPX_CLAMSCAN_BIN: "/opt/homebrew/bin/clamscan" });
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamscan", ERPX_CLAMD_SOCKET: "/tmp/ci.sock" })).not.toHaveProperty("ERPX_CLAMD_SOCKET");
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamd", ERPX_CLAMD_SOCKET: "/tmp/ci.sock", ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan" })).not.toHaveProperty("ERPX_CLAMSCAN_BIN");
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin" })).toMatchObject({ PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamscan", ERPX_CLAMSCAN_BIN: "/opt/homebrew/bin/clamscan" });
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin", AI_API_KEY: "picked" }, childBase)).toEqual({ PATH: "/bin", AI_API_KEY: "picked" });
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamscan", ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan", ERPX_CLAMAV_DATABASE_DIR: "/var/lib/clamav", ERPX_CLAMAV_VERSION: "1.4.3", ERPX_CLAMD_SOCKET: "/tmp/ci.sock" })).toEqual({ PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamscan", ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan", ERPX_CLAMAV_DATABASE_DIR: "/var/lib/clamav", ERPX_CLAMAV_VERSION: "1.4.3" });
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamd", ERPX_CLAMD_SOCKET: "/tmp/ci.sock", ERPX_CLAMAV_DATABASE_DIR: "/var/lib/clamav", ERPX_CLAMAV_VERSION: "1.4.3", ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan" })).toEqual({ PATH: "/bin", ERPX_CLAMAV_PROVIDER: "clamd", ERPX_CLAMD_SOCKET: "/tmp/ci.sock", ERPX_CLAMAV_DATABASE_DIR: "/var/lib/clamav", ERPX_CLAMAV_VERSION: "1.4.3" });
+    expect(scannerChildEnvironment("/repo", { PATH: "/bin" })).toMatchObject({ ERPX_CLAMAV_DATABASE_DIR: "/repo/.scratch/dev/clamav/db", ERPX_CLAMAV_VERSION: "1.5.5" });
+    const devChildEnv = { ...scannerChildEnvironment("/repo", childBase), ERPX_REPOSITORY_ROOT: "/repo", ERPX_NODE_BIN: "/pinned/node", PATH: "/pinned:/bin" };
+    expect(devChildEnv).toEqual({ PATH: "/pinned:/bin", ERPX_REPOSITORY_ROOT: "/repo", ERPX_NODE_BIN: "/pinned/node" });
+    const jobsChildEnv = { ...scannerChildEnvironment("/repo", childBase), ERPX_PROCESS_ROLE: "jobs", ERPX_DATABASE_MANIFEST: "/repo/manifest.json", ERPX_NATIVE_SERVER_BIN: "/repo/erpx-server" };
+    expect(jobsChildEnv).toEqual({ PATH: "/bin", ERPX_PROCESS_ROLE: "jobs", ERPX_DATABASE_MANIFEST: "/repo/manifest.json", ERPX_NATIVE_SERVER_BIN: "/repo/erpx-server" });
+    const nativeEnv = scannerChildEnvironment("/repo", { ...childBase, AI_API_KEY: "picked", ERPX_BROWSER_SIMULATION: "1", ERPX_BROWSER_SIMULATION_RUN_ID: "run" });
+    for (const name of ["AI_BASE_URL", "AI_MODEL", "AI_API_KEY", "AI_CREDENTIAL_KEYS", "AI_CREDENTIAL_KEY_ID"] as const) { if (name === "AI_API_KEY") nativeEnv[name] = "picked"; else delete nativeEnv[name]; }
+    delete nativeEnv.ERPX_BROWSER_SIMULATION;
+    delete nativeEnv.ERPX_BROWSER_SIMULATION_RUN_ID;
+    nativeEnv.ERPX_NATIVE_LEGAL_PORTAL_CONFIG = "portal";
+    expect(nativeEnv).toEqual({ PATH: "/bin", AI_API_KEY: "picked", ERPX_NATIVE_LEGAL_PORTAL_CONFIG: "portal" });
+    const nativeAmbiguous = scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMD_SOCKET: "/tmp/ci.sock", ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan" });
+    expect(nativeAmbiguous).toEqual({ PATH: "/bin" });
+    const jobsAmbiguous = { ...scannerChildEnvironment("/repo", { PATH: "/bin", ERPX_CLAMD_SOCKET: "/tmp/ci.sock", ERPX_CLAMSCAN_BIN: "/usr/bin/clamscan" }), ERPX_PROCESS_ROLE: "jobs" };
+    expect(jobsAmbiguous).toEqual({ PATH: "/bin", ERPX_PROCESS_ROLE: "jobs" });
   });
 });
 

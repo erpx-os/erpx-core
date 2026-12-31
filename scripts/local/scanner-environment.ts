@@ -14,3 +14,10 @@ export function scannerEnvironment(root: string, environment: NodeJS.ProcessEnv 
     ERPX_CLAMAV_VERSION: environment.ERPX_CLAMAV_VERSION ?? "1.5.5",
   };
 }
+
+const scannerKeys = ["ERPX_CLAMAV_PROVIDER", "ERPX_CLAMD_SOCKET", "ERPX_CLAMSCAN_BIN", "ERPX_CLAMAV_DATABASE_DIR", "ERPX_CLAMAV_VERSION"] as const;
+export function scannerChildEnvironment(root: string, base: NodeJS.ProcessEnv, source: NodeJS.ProcessEnv = base) {
+  const env = { ...base };
+  for (const key of scannerKeys) delete env[key];
+  return { ...env, ...scannerEnvironment(root, source) };
+}
