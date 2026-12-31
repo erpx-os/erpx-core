@@ -61,6 +61,7 @@ async fn serve(
     doc: serde_json::Value,
     draft: Option<String>,
     lease: Option<String>,
+    template_lease: Option<String>,
     reads: [Option<String>; 3],
 ) {
     let configuration =
@@ -106,6 +107,14 @@ async fn serve(
         credentials["planId"] = serde_json::json!("standard");
         credentials["supportSatang"] = serde_json::json!(50000);
         credentials["reason"] = serde_json::json!("Synthetic billing revise lease proof");
+    }
+    if let Some(lease) = &template_lease {
+        credentials["creatorEmail"] = serde_json::json!("people-template@example.test");
+        credentials["email"] = serde_json::json!("people-template@example.test");
+        credentials["templateEmail"] = serde_json::json!("people-template@example.test");
+        credentials["templateAssignmentId"] = serde_json::json!("people-template-fixture");
+        credentials["templateId"] = serde_json::json!("1937e001-1937-4000-8000-000000001937");
+        credentials["templateName"] = serde_json::json!("Template1937 Standard");
     }
     files.0.push(write_private(&dir, "credentials.json", &credentials));
     let runtime = assemble_development_api(configuration, Arc::new(SystemAccountClock), Arc::new(SystemAuthenticationSecrets)).await.expect("native case assembly failed");
@@ -252,6 +261,23 @@ async fn run(listen: String, dir: PathBuf, manifest_arg: String) {
     finance::account::with_system(move |system| async move {
         let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock unavailable").as_millis()).expect("wall clock invalid");
         system.scenario.clock.0.store(now, Ordering::SeqCst);
+        let mut template_lease: Option<String> = None;
+        if std::env::var("ERPX_NATIVE_PEOPLE_TEMPLATE_CASE").is_ok_and(|value| value == "1") {
+            let control = private_fixture::database(&system.control).await;
+            let _ = private_fixture::database(&system.holdings[0]).await;
+            let _ = private_fixture::database(&system.holdings[1]).await;
+            let token = control["leaseToken"]
+                .as_str()
+                .expect("native people template lease token unavailable");
+            assert!(
+                token.len() == 32
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "native people template lease token invalid"
+            );
+            template_lease = Some(format!("erpx_dev_rust_{token}"));
+        }
         let mut billing_lease: Option<String> = None;
         if std::env::var("ERPX_NATIVE_BILLING_REVISE_CASE").is_ok_and(|value| value == "1") {
             let control = private_fixture::database(&system.control).await;
@@ -346,6 +372,36 @@ async fn run(listen: String, dir: PathBuf, manifest_arg: String) {
         sqlx::raw_sql("INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") SELECT 'fixture-c','fixture-c','c@example.test',\"emailVerified\",\"createdAt\",\"updatedAt\" FROM \"user\" WHERE id='fixture-b'; INSERT INTO account(id,\"accountId\",\"providerId\",issuer,\"userId\",password,\"createdAt\",\"updatedAt\") SELECT 'fixture-c','fixture-c',\"providerId\",issuer,'fixture-c',password,\"createdAt\",\"updatedAt\" FROM account WHERE id='fixture-b'").execute(system.control.raw()).await.expect("third synthetic account unavailable");
         sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) SELECT 'finance-fixture-c','fixture-c',role,modules_json,company_id,valid_from,valid_until,version,scope_kind FROM assignments WHERE id='finance-fixture-b'").execute(system.holdings[0].raw()).await.expect("third synthetic assignment unavailable");
         sqlx::raw_sql("INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at)VALUES('person-reviewer-c','fixture-c','company','Independent reviewer','TH','active','fixture',0,0);INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at)VALUES('reviewer-engagement-c','person-reviewer-c','company','employee','salaried','active','2020-01-01','Reviewer','THB','fixture',0,0)").execute(system.holdings[0].raw()).await.expect("third synthetic reviewer unavailable");
+        if template_lease.is_some() {
+            let mut tx = system.control.raw().begin().await.expect("native people template identity transaction unavailable");
+            let fresh: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM \"user\" WHERE id='fixture-b') AND EXISTS(SELECT 1 FROM account WHERE id='fixture-b') AND NOT EXISTS(SELECT 1 FROM \"user\" WHERE id='fixture-people-template') AND NOT EXISTS(SELECT 1 FROM account WHERE id='fixture-people-template')").fetch_one(&mut *tx).await.expect("native people template identity source unavailable");
+            assert!(fresh, "native people template case requires a fresh synthetic identity on an isolated lease");
+            assert_eq!(
+                sqlx::raw_sql("INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") SELECT 'fixture-people-template','fixture-people-template','people-template@example.test',\"emailVerified\",\"createdAt\",\"updatedAt\" FROM \"user\" WHERE id='fixture-b'")
+                    .execute(&mut *tx)
+                    .await
+                    .expect("native people template user unavailable")
+                    .rows_affected(),
+                1
+            );
+            assert_eq!(
+                sqlx::raw_sql("INSERT INTO account(id,\"accountId\",\"providerId\",issuer,\"userId\",password,\"createdAt\",\"updatedAt\") SELECT 'fixture-people-template','fixture-people-template',\"providerId\",issuer,'fixture-people-template',password,\"createdAt\",\"updatedAt\" FROM account WHERE id='fixture-b'")
+                    .execute(&mut *tx)
+                    .await
+                    .expect("native people template account unavailable")
+                    .rows_affected(),
+                1
+            );
+            tx.commit().await.expect("native people template identity commit unavailable");
+            let mut tx = system.holdings[0].raw().begin().await.expect("native people template holding transaction unavailable");
+            let ready: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM iam_roles WHERE company_id='*' AND id='custom_people_template') AND NOT EXISTS(SELECT 1 FROM assignments WHERE id='people-template-fixture' OR user_id='fixture-people-template')").fetch_one(&mut *tx).await.expect("native people template holding source unavailable");
+            assert!(ready, "native people template case requires a fresh narrow role and holding assignment on an isolated lease");
+            sqlx::raw_sql("INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_people_template','Synthetic people template publisher',false,1,'active');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_people_template',1,'[\"iam.roles.manage\",\"organization.manage\"]','[]','[\"holding\"]','synthetic-fixture',0)").execute(&mut *tx).await.expect("native people template role unavailable");
+            assert_eq!(sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)VALUES('people-template-fixture','fixture-people-template','custom_people_template','[\"people_payroll\"]','company',$1,$2,3,'holding')").bind(now - 1000).bind(now + 365 * 86_400_000).execute(&mut *tx).await.expect("native people template assignment unavailable").rows_affected(), 1);
+            let narrow: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM iam_roles r JOIN iam_role_revisions v ON v.company_id=r.company_id AND v.role_id=r.id AND v.revision=r.published_revision WHERE r.company_id='*' AND r.id='custom_people_template' AND r.status='active' AND v.permissions_json @> '[\"iam.roles.manage\",\"organization.manage\"]'::jsonb AND jsonb_array_length(v.permissions_json)=2 AND v.scopes_json='[\"holding\"]'::jsonb AND v.grantable_json='[]'::jsonb) AND iam_assignment_active('people-template-fixture',$1)").bind(now).fetch_one(&mut *tx).await.expect("native people template narrow role probe unavailable");
+            assert!(narrow, "native people template case requires exactly the two template permissions at holding scope and an active assignment");
+            tx.commit().await.expect("native people template holding commit unavailable");
+        }
         if billing_lease.is_some() {
             let mut tx = system
                 .control
@@ -425,7 +481,7 @@ async fn run(listen: String, dir: PathBuf, manifest_arg: String) {
         if draft_invoice.is_some() {
             doc["financeFieldServiceInvoiceReads"] = serde_json::json!(["h001"]);
         }
-        let web_bundle_dir = if draft_invoice.is_some() || billing_lease.is_some() {
+        let web_bundle_dir = if draft_invoice.is_some() || billing_lease.is_some() || template_lease.is_some() {
             std::env::var("ERPX_DEV_WEB_BUNDLE_DIR").ok()
         } else {
             None
@@ -451,7 +507,7 @@ async fn run(listen: String, dir: PathBuf, manifest_arg: String) {
                 doc["webBundleDir"] = web_bundle_dir.into();
             }
         }
-        if draft_invoice.is_some() || billing_lease.is_some() {
+        if draft_invoice.is_some() || billing_lease.is_some() || template_lease.is_some() {
             finance::account::database::with_database_scoped(3, "control_read_db", move |control_read| async move {
             finance::account::database::with_database_scoped(3, "h001_read_db", move |h001_read| async move {
             finance::account::database::with_database_scoped(3, "h002_read_db", move |h002_read| async move {
@@ -465,12 +521,12 @@ async fn run(listen: String, dir: PathBuf, manifest_arg: String) {
                     Some(private_fixture::scoped(&h001_read, "h001_read_db").await["url"].as_str().expect("native h001 read lease unavailable").to_owned()),
                     Some(private_fixture::scoped(&h002_read, "h002_read_db").await["url"].as_str().expect("native h002 read lease unavailable").to_owned()),
                 ];
-                serve(dir, doc, draft_invoice, billing_lease, reads).await;
+                serve(dir, doc, draft_invoice, billing_lease, template_lease, reads).await;
             }).await;
             }).await;
             }).await;
         } else {
-            serve(dir, doc, draft_invoice, billing_lease, [None, None, None]).await;
+            serve(dir, doc, draft_invoice, billing_lease, template_lease, [None, None, None]).await;
         }
     }).await;
 }
