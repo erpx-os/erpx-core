@@ -75282,7 +75282,7 @@
       },
       "ci": {
         "critical": true,
-        "reason": "Native Inventory transfer HTTP over PostgreSQL retains source-branch denial without writes, target-branch posting with idempotent replay, reject and prepare guards, and company-scoped posting."
+        "reason": "Native Inventory transfer HTTP over PostgreSQL retains source-branch denial without writes, target-branch posting with idempotent replay, reject and prepare guards, and company-scoped posting, and covers Transit list and detail reads plus anonymous and stale work-context denial after supported sign-in, SSO, and work-role selection."
       },
       "framework": "cargo",
       "cargo": {

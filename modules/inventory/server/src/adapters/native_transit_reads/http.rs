@@ -25,8 +25,14 @@ use std::sync::Arc;
 use crate::adapters::native_transit_reads::postgres::PgInventoryTransitRead as PgReader;
 use crate::domain::native_command::ActorScope;
 
-const CONTEXT_BRANCH: HeaderName = HeaderName::from_static("x-erpx-workspace-branch");
 const HDR_USER: HeaderName = HeaderName::from_static("x-erpx-context-user");
+const HDR_COMPANY: HeaderName = HeaderName::from_static("x-erpx-context-company");
+const HDR_ASSIGNMENT: HeaderName = HeaderName::from_static("x-erpx-context-assignment");
+const HDR_REVISION: HeaderName = HeaderName::from_static("x-erpx-context-revision");
+const HDR_ASSIGNMENT_VERSION: HeaderName =
+    HeaderName::from_static("x-erpx-context-assignment-version");
+const HDR_PERMISSIONS: HeaderName = HeaderName::from_static("x-erpx-context-permissions");
+const HDR_MODULES: HeaderName = HeaderName::from_static("x-erpx-context-modules");
 
 pub type TransitAuthorityFuture<'a> =
     Pin<Box<dyn Future<Output = Result<ActorScope, BusinessError>> + Send + 'a>>;
@@ -82,6 +88,62 @@ fn unique_header(headers: &HeaderMap, name: HeaderName) -> Result<Option<&str>, 
         .transpose()
 }
 
+fn changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
+fn stamp_subset(
+    headers: &HeaderMap,
+    name: HeaderName,
+    held: &[String],
+) -> Result<(), BusinessError> {
+    let Some(value) = unique_header(headers, name)? else {
+        return Ok(());
+    };
+    let stamps: Vec<&str> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    if stamps.is_empty()
+        || stamps
+            .iter()
+            .any(|stamp| !held.iter().any(|held| held == stamp))
+    {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+fn reject_mismatched_stamps(
+    headers: &HeaderMap,
+    session: &ActorScope,
+) -> Result<(), BusinessError> {
+    if unique_header(headers, HDR_USER)?.is_some_and(|value| value != session.user)
+        || unique_header(headers, HDR_COMPANY)?.is_some_and(|value| value != session.company)
+        || unique_header(headers, HDR_ASSIGNMENT)?
+            .is_some_and(|value| value != session.assignment)
+    {
+        return Err(changed());
+    }
+    for (name, expected) in [
+        (HDR_REVISION, session.revision),
+        (HDR_ASSIGNMENT_VERSION, session.assignment_version),
+    ] {
+        if let Some(value) = unique_header(headers, name)?
+            && value.parse::<i64>().map_err(|_| changed())? != expected
+        {
+            return Err(changed());
+        }
+    }
+    stamp_subset(headers, HDR_PERMISSIONS, &session.permissions)?;
+    stamp_subset(headers, HDR_MODULES, &session.modules)
+}
+
 fn status(kind: FailureKind) -> StatusCode {
     match kind {
         FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
@@ -133,11 +195,13 @@ async fn scope(
         .readers
         .get(&(host.to_owned(), slug.to_owned()))
         .ok_or_else(missing)?;
-    let session = match (&entry.authority, headers.get_all(HDR_USER).iter().next()) {
-        (Some(authority), None) => Some(authority.resolve(host, headers).await?),
-        _ => None,
+    let Some(authority) = &entry.authority else {
+        return Err(crate::domain::native_command::unauthenticated());
     };
-    let scope = ActorScope::from_headers_or_session(headers, CONTEXT_BRANCH, session)?;
+    let session = authority.resolve(host, headers).await?;
+    session.validate()?;
+    reject_mismatched_stamps(headers, &session)?;
+    let scope = session;
     scope.require(crate::application::native_command::READ_PERMISSION)?;
     let company = scope.company.clone();
     let branch = scope.branch.clone();
@@ -197,6 +261,10 @@ fn state(
         Option<Arc<dyn TransitAuthority>>,
     )>,
 ) -> Result<TransitState, BusinessError> {
+    #[cfg(not(test))]
+    if entries.iter().any(|(_, _, authority)| authority.is_none()) {
+        return Err(config_invalid());
+    }
     let mut readers = BTreeMap::new();
     for (target, reader, authority) in entries {
         if target.host.is_empty()
@@ -397,7 +465,15 @@ mod tests {
             'a,
             crate::adapters::native_transit_reads::application::TransitDetail,
         > {
-            Box::pin(async move { Err(crate::adapters::native_transit_reads::domain::not_found()) })
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(crate::adapters::native_transit_reads::application::TransitDetail {
+                    transit: serde_json::json!({"id": "t1"}),
+                    lines: vec![],
+                    lots: vec![],
+                    events: vec![],
+                })
+            })
         }
     }
 
@@ -493,23 +569,249 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stamped_valid_skips_session() {
+    async fn stamped_valid_resolves_session_and_reads() {
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), stamped(false)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stamped_valid_never_skips_session() {
         let (status, authority_calls, reader_calls) = call(
             Err(crate::domain::native_command::unauthenticated()),
             stamped(false),
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_unknown_user_rejected_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(HDR_USER.clone(), HeaderValue::from_static("user-2"));
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_stale_company_rejected_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(HDR_COMPANY.clone(), HeaderValue::from_static("company-2"));
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_stale_assignment_rejected_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(
+            HDR_ASSIGNMENT.clone(),
+            HeaderValue::from_static("assignment-2"),
+        );
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_stale_revision_rejected_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(HDR_REVISION.clone(), HeaderValue::from_static("1"));
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_stale_assignment_version_rejected_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(
+            HDR_ASSIGNMENT_VERSION.clone(),
+            HeaderValue::from_static("2"),
+        );
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_superset_permissions_rejected_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(
+            HDR_PERMISSIONS.clone(),
+            HeaderValue::from_static("inventory.read,inventory.write"),
+        );
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_superset_modules_rejected_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(
+            HDR_MODULES.clone(),
+            HeaderValue::from_static("inventory,finance"),
+        );
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_non_numeric_revision_pinned_conflict_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(HDR_REVISION.clone(), HeaderValue::from_static("x"));
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn stamped_system_user_pinned_conflict_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(HDR_USER.clone(), HeaderValue::from_static("system"));
+        let (status, authority_calls, reader_calls) =
+            call(Ok(session_scope()), headers).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn header_only_mount_never_serves_stamped_reads() {
+        let reader_calls = Arc::new(AtomicUsize::new(0));
+        let built = state(vec![(
+            TransitTarget {
+                host: "h.test".into(),
+                holding_slug: "acme".into(),
+            },
+            Arc::new(CountingReader {
+                calls: reader_calls.clone(),
+            }) as Arc<dyn InventoryTransitRead>,
+            None,
+        )])
+        .unwrap();
+        let mut builder = Request::builder()
+            .uri("/api/v1/holdings/acme/stock-transit")
+            .header("host", "h.test");
+        for (name, value) in stamped(false).iter() {
+            builder = builder.header(name.clone(), value.clone());
+        }
+        let request = builder.body(Body::empty()).unwrap();
+        let response = list(State(Arc::new(built)), Path("acme".to_owned()), request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    async fn call_detail(
+        result: Result<ActorScope, BusinessError>,
+        headers: HeaderMap,
+        id: &str,
+    ) -> (StatusCode, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let authority_calls = Arc::new(AtomicUsize::new(0));
+        let reader_calls = Arc::new(AtomicUsize::new(0));
+        let authority: Arc<dyn TransitAuthority> = Arc::new(FakeAuthority {
+            result,
+            calls: authority_calls.clone(),
+        });
+        let built = state(vec![(
+            TransitTarget {
+                host: "h.test".into(),
+                holding_slug: "acme".into(),
+            },
+            Arc::new(CountingReader {
+                calls: reader_calls.clone(),
+            }) as Arc<dyn InventoryTransitRead>,
+            Some(authority),
+        )])
+        .unwrap();
+        let mut builder = Request::builder()
+            .uri("/api/v1/holdings/acme/stock-transit/t1")
+            .header("host", "h.test");
+        for (name, value) in headers.iter() {
+            builder = builder.header(name.clone(), value.clone());
+        }
+        let request = builder.body(Body::empty()).unwrap();
+        let response = detail(
+            State(Arc::new(built)),
+            Path(("acme".to_owned(), id.to_owned())),
+            request,
+        )
+        .await;
+        (response.status(), authority_calls, reader_calls)
+    }
+
+    #[tokio::test]
+    async fn detail_invalid_id_precedes_session_resolution() {
+        let (status, authority_calls, reader_calls) = call_detail(
+            Err(crate::domain::native_command::unauthenticated()),
+            HeaderMap::new(),
+            "a b",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(authority_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+        let (status, authority_calls, reader_calls) =
+            call_detail(Ok(session_scope()), HeaderMap::new(), "a b").await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn detail_valid_id_without_session_never_reaches_reader() {
+        let (status, authority_calls, reader_calls) = call_detail(
+            Err(crate::domain::native_command::unauthenticated()),
+            HeaderMap::new(),
+            "t1",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn detail_positive_session_reads() {
+        let (status, authority_calls, reader_calls) =
+            call_detail(Ok(session_scope()), HeaderMap::new(), "t1").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
         assert_eq!(reader_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
-    async fn stamped_invalid_ignores_session() {
+    async fn detail_stamp_mismatch_rejected_despite_valid_session() {
+        let mut headers = stamped(false);
+        headers.insert(HDR_USER.clone(), HeaderValue::from_static("user-2"));
         let (status, authority_calls, reader_calls) =
-            call(Ok(session_scope()), stamped(true)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        assert_eq!(authority_calls.load(Ordering::SeqCst), 0);
+            call_detail(Ok(session_scope()), headers, "t1").await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(authority_calls.load(Ordering::SeqCst), 1);
         assert_eq!(reader_calls.load(Ordering::SeqCst), 0);
     }
 }

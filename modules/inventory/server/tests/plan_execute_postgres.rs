@@ -5,6 +5,9 @@ use erpx_inventory_server::public::inventory_plan_execute::{
 use erpx_inventory_server::public::native_command_http::{
     InventoryPlanExecutePort, InventoryPlanExecuteRequest,
 };
+use erpx_inventory_server::public::native_transit_reads::{
+    InventoryTransitRead, PgInventoryTransitRead, TransitDetailRequest,
+};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabaseConfig, DatabasePool, MigrationTrack, PoolLimits, connect_pool, load_migrations,
@@ -118,12 +121,143 @@ async fn run(pool: &DatabasePool, _name: &str) {
          INSERT INTO commerce_products(id,company_id,sku,name,price_minor,status)VALUES('product-1','company-1','SKU-1','Tracked product',2500,'active');\
          INSERT INTO inventory_lots(id,company_id,product_id,tracking_mode,lot_code,expiry_date,created_by,created_at)VALUES('lot-1','company-1','product-1','lot','L-1','2027-01-01','maker',0);\
          INSERT INTO inventory_lot_balances(lot_id,warehouse_id,quantity_milli,value_minor)VALUES('lot-1','warehouse-1',2000,2000);\
-         INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,created_at,updated_at)VALUES('count-1','company-1','branch-1','warehouse-1','CNT-1','2026-01-10','Cycle count','draft',1,0,'maker','maker',1700000000000,1700000000000);",
+         INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,created_at,updated_at)VALUES('count-1','company-1','branch-1','warehouse-1','CNT-1','2026-01-10','Cycle count','draft',1,0,'maker','maker',1700000000000,1700000000000);\
+         INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id)VALUES('branch-2','branch','branch-2','Branch 2','company-1','company-1','branch-2');\
+         INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status)VALUES('warehouse-2','company-1','branch-2','W2','Second warehouse','active');\
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-1','company-1','warehouse-1','warehouse-2','branch-1','branch-2',1,1,'TR-1','2026-01-10','Fixture transfer','posted',3,2500,'maker','maker','approver','transit',1700000000000,1700000000000);\
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-6','company-1','warehouse-1','warehouse-2','branch-1','branch-2',1,1,'TR-6','2026-01-10','Fixture transfer','posted',1,2500,'maker','maker','approver','transit',1700000000000,1700000000000);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-1','transfer-1','company-1','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-6','transfer-6','company-2','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);",
     )
     .execute(&mut *seed)
     .await
     .unwrap();
     seed.commit().await.unwrap();
+    let transit_reader = PgInventoryTransitRead::new(pool.clone());
+    let transit_req = TransitDetailRequest {
+        id: "transit-1".to_owned(),
+        company: "company-1".to_owned(),
+        branch: Some("branch-1".to_owned()),
+    };
+    let transit_detail = transit_reader
+        .detail(&transit_req)
+        .await
+        .expect("transit detail executes on seeded row");
+    assert_eq!(transit_detail.transit["id"], "transit-1");
+    assert_eq!(transit_detail.transit["company_id"], "company-1");
+    assert_eq!(transit_detail.transit["number"], "TR-1");
+    assert_eq!(transit_detail.transit["source_name"], "Main warehouse");
+    assert_eq!(transit_detail.transit["target_name"], "Second warehouse");
+    assert!(transit_detail.lines.is_empty());
+    assert!(transit_detail.lots.is_empty());
+    assert!(transit_detail.events.is_empty());
+    let cross_req = TransitDetailRequest {
+        id: "transit-1".to_owned(),
+        company: "company-2".to_owned(),
+        branch: None,
+    };
+    let cross_company = transit_reader
+        .detail(&cross_req)
+        .await
+        .expect_err("cross-company transit detail is not found");
+    assert_eq!(cross_company.code, "TRANSIT_NOT_FOUND");
+    let cross_seed_req = TransitDetailRequest {
+        id: "transit-6".to_owned(),
+        company: "company-1".to_owned(),
+        branch: None,
+    };
+    let cross_company_seed = transit_reader
+        .detail(&cross_seed_req)
+        .await
+        .expect_err("other-company seeded transit detail is not found");
+    assert_eq!(cross_company_seed.code, "TRANSIT_NOT_FOUND");
+    let mut detail_seed = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('detail-transfer-1','company-1','warehouse-1','warehouse-2','branch-1','branch-2',1,1,'TR-DETAIL-1','2026-01-10','Fixture detail transfer','posted',1,2000,'maker','maker','approver','transit',1700000000000,1700000000000);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,dispatched_by,dispatch_date,version,created_at,updated_at)VALUES('transit-detail-1','detail-transfer-1','company-1','warehouse-1','warehouse-2','branch-1','branch-2','in_transit','2026-01-20','THB','chart-1','acct-1','maker','approver','maker','2026-01-11',1,1700000000000,1700000000000);\
+         INSERT INTO inventory_transfer_lines(id,transfer_id,product_id,product_version,description,unit,quantity_milli,value_minor,source_quantity_milli,source_value_minor,source_version,ordinal)VALUES('transfer-line-detail-1','detail-transfer-1','product-1',1,'Tracked product','each',2000,2000,2000,2000,1,1);\
+         INSERT INTO inventory_transit_lines(id,transit_id,source_line_id,product_id,quantity_milli,value_minor,received_milli,lost_milli,settled_value_minor)VALUES('transit-line-detail-1','transit-detail-1','transfer-line-detail-1','product-1',2000,2000,0,0,0);\
+         INSERT INTO inventory_transit_lots(id,transit_line_id,lot_id,quantity_milli,value_minor,received_milli,lost_milli,settled_value_minor)VALUES('transit-lot-detail-1','transit-line-detail-1','lot-1',2000,2000,0,0,0);\
+         INSERT INTO inventory_transit_events(id,transit_id,line_id,kind,quantity_milli,value_minor,movement_date,evidence,actor_id,reviewed_version,proposal_id,journal_id,created_at)VALUES('transit-event-detail-dispatch','transit-detail-1','transit-line-detail-1','dispatch',2000,2000,'2026-01-11','Fixture dispatch note','maker',1,NULL,NULL,1700000100000);\
+         INSERT INTO inventory_transit_events(id,transit_id,line_id,kind,quantity_milli,value_minor,movement_date,evidence,actor_id,reviewed_version,proposal_id,journal_id,created_at)VALUES('transit-event-detail-loss-a','transit-detail-1','transit-line-detail-1','loss_requested',250,250,'2026-01-12','Fixture transit damage report','maker',1,NULL,NULL,1700000200000);\
+         INSERT INTO inventory_transit_events(id,transit_id,line_id,kind,quantity_milli,value_minor,movement_date,evidence,actor_id,reviewed_version,proposal_id,journal_id,created_at)VALUES('transit-event-detail-loss-b','transit-detail-1','transit-line-detail-1','loss_requested',125,125,'2026-01-12','Fixture transit damage report','maker',1,NULL,NULL,1700000300000);\
+         INSERT INTO inventory_transit_events(id,transit_id,line_id,kind,quantity_milli,value_minor,movement_date,evidence,actor_id,reviewed_version,proposal_id,journal_id,created_at)VALUES('transit-event-detail-loss-decision','transit-detail-1','transit-line-detail-1','loss_rejected',0,0,'2026-01-13','Fixture loss review','approver',1,'transit-event-detail-loss-b',NULL,1700000400000);\
+         INSERT INTO inventory_transit_lot_events(id,event_id,transit_lot_id,quantity_milli,value_minor)VALUES('transit-lot-event-detail-a','transit-event-detail-loss-a','transit-lot-detail-1',250,250);\
+         INSERT INTO inventory_transit_lot_events(id,event_id,transit_lot_id,quantity_milli,value_minor)VALUES('transit-lot-event-detail-b','transit-event-detail-loss-b','transit-lot-detail-1',125,125);",
+    )
+    .execute(&mut *detail_seed)
+    .await
+    .unwrap();
+    detail_seed.commit().await.unwrap();
+    let detail_req = TransitDetailRequest {
+        id: "transit-detail-1".to_owned(),
+        company: "company-1".to_owned(),
+        branch: Some("branch-1".to_owned()),
+    };
+    let detail = transit_reader
+        .detail(&detail_req)
+        .await
+        .expect("nonempty transit detail executes");
+    assert_eq!(detail.transit["id"], "transit-detail-1");
+    assert_eq!(detail.transit["company_id"], "company-1");
+    assert_eq!(detail.transit["number"], "TR-DETAIL-1");
+    assert_eq!(detail.transit["status"], "in_transit");
+    assert_eq!(detail.transit["source_name"], "Main warehouse");
+    assert_eq!(detail.transit["target_name"], "Second warehouse");
+    assert_eq!(detail.transit["pending_losses"], json!(1));
+    assert_eq!(detail.transit["pending_loss_authors"], "[\"maker\"]");
+    assert_eq!(detail.transit["receivable_count"], json!(1));
+    assert_eq!(detail.lines.len(), 1);
+    let detail_line = &detail.lines[0];
+    assert_eq!(detail_line["id"], "transit-line-detail-1");
+    assert_eq!(detail_line["transit_id"], "transit-detail-1");
+    assert_eq!(detail_line["source_line_id"], "transfer-line-detail-1");
+    assert_eq!(detail_line["product_id"], "product-1");
+    assert_eq!(detail_line["sku"], "SKU-1");
+    assert_eq!(detail_line["name"], "Tracked product");
+    assert_eq!(detail_line["quantity_milli"], json!(2000));
+    assert_eq!(detail_line["value_minor"], json!(2000));
+    assert_eq!(detail_line["received_milli"], json!(0));
+    assert_eq!(detail_line["lost_milli"], json!(0));
+    assert_eq!(detail_line["pending_loss_milli"], json!(250));
+    assert_eq!(detail.lots.len(), 1);
+    let detail_lot = &detail.lots[0];
+    assert_eq!(detail_lot["id"], "transit-lot-detail-1");
+    assert_eq!(detail_lot["transit_line_id"], "transit-line-detail-1");
+    assert_eq!(detail_lot["lot_id"], "lot-1");
+    assert_eq!(detail_lot["lot_code"], "L-1");
+    assert!(detail_lot["serial_number"].is_null());
+    assert_eq!(detail_lot["expiry_date"], "2027-01-01");
+    assert_eq!(detail_lot["quantity_milli"], json!(2000));
+    assert_eq!(detail_lot["value_minor"], json!(2000));
+    assert_eq!(detail_lot["pending_loss_milli"], json!(250));
+    assert_eq!(detail.events.len(), 4);
+    assert_eq!(detail.events[0]["id"], "transit-event-detail-dispatch");
+    assert_eq!(detail.events[0]["kind"], "dispatch");
+    assert_eq!(detail.events[0]["quantity_milli"], json!(2000));
+    assert_eq!(detail.events[0]["actor_id"], "maker");
+    assert!(detail.events[0]["resolution"].is_null());
+    assert_eq!(detail.events[1]["id"], "transit-event-detail-loss-a");
+    assert_eq!(detail.events[1]["kind"], "loss_requested");
+    assert_eq!(detail.events[1]["quantity_milli"], json!(250));
+    assert!(detail.events[1]["resolution"].is_null());
+    assert_eq!(detail.events[2]["id"], "transit-event-detail-loss-b");
+    assert_eq!(detail.events[2]["kind"], "loss_requested");
+    assert_eq!(detail.events[2]["quantity_milli"], json!(125));
+    assert_eq!(detail.events[2]["resolution"], "loss_rejected");
+    assert_eq!(detail.events[3]["id"], "transit-event-detail-loss-decision");
+    assert_eq!(detail.events[3]["kind"], "loss_rejected");
+    assert_eq!(detail.events[3]["proposal_id"], "transit-event-detail-loss-b");
+    let detail_cross_req = TransitDetailRequest {
+        id: "transit-detail-1".to_owned(),
+        company: "company-2".to_owned(),
+        branch: None,
+    };
+    let detail_cross = transit_reader
+        .detail(&detail_cross_req)
+        .await
+        .expect_err("cross-company nonempty transit detail is not found");
+    assert_eq!(detail_cross.code, "TRANSIT_NOT_FOUND");
 
     let headers = HeaderMap::new();
     let executor = PgInventoryPlanExecutor::new(pool.clone());

@@ -3,20 +3,37 @@
 mod review;
 
 use axum::{
+    Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode},
 };
 use erpx_commercial_server::public::purchases::current_package_catalogue;
+use erpx_identity_access_server::public::{
+    RequestAudience, SystemAuthenticationSecrets, account_auth_router,
+    account_sso::{
+        AccountSso, PostgresAccountSso, SsoPolicy, SystemSsoCryptography, account_sso_router,
+    },
+    effective_authority::{
+        HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest,
+        WorkPermissionRequirement,
+    },
+};
+use erpx_inventory_server::public::{
+    native_command::ActorScope,
+    native_transit_reads::{TransitAuthority, TransitAuthorityFuture, TransitTarget},
+};
 use erpx_platform_composition::{
     field_service_reservation_read_http::FieldServiceReadScopeHeaders,
+    http_scope::BusinessScopeSlugs,
     inventory_owner_commands_http::{
         InventoryTransferHttpTarget, inventory_transfer_http_router,
     },
     inventory_transfer_commands::InventoryTransferCommand,
+    native_work_roles_http::{NativeWorkRoleTarget, native_work_roles_router},
 };
-use erpx_platform_runtime_server::public::postgres::DatabasePool;
-use erpx_platform_shared_server::public::{Clock, CompanyId, HoldingId};
-use std::sync::Arc;
+use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use std::{collections::BTreeMap, sync::Arc};
 use tower::ServiceExt;
 
 async fn seed_sources(pool: &DatabasePool, now: i64) {
@@ -275,4 +292,638 @@ async fn transfer_reject_and_without_prepare_arms_without_writes_then_company_sc
         let row: (String, i64, String) = sqlx::query_as("SELECT status,version,approved_by FROM inventory_transfers WHERE id=$1").bind(&company_id).fetch_one(pool.raw()).await.unwrap();
         assert_eq!(row, ("posted".into(), 3, "fixture-b".into()));
     }).await;
+}
+
+const ACCOUNT_HOST: &str = "account.example.test";
+const ACCOUNT_ORIGIN: &str = "https://account.example.test";
+const ACME_HOST: &str = "acme.example.test";
+const ACME_ORIGIN: &str = "https://acme.example.test";
+const COMPANY: &str = "company";
+const ASSIGNMENT: &str = "assignment-transit-a";
+
+struct Reply {
+    status: StatusCode,
+    json: serde_json::Value,
+    set_cookie: Vec<String>,
+    location: Option<String>,
+}
+
+fn apply(jar: &mut BTreeMap<String, String>, reply: &Reply) {
+    for raw in &reply.set_cookie {
+        let pair = raw.split(';').next().unwrap_or("");
+        if let Some((name, value)) = pair.split_once('=') {
+            if value.is_empty() {
+                jar.remove(name.trim());
+            } else {
+                jar.insert(name.trim().to_owned(), value.trim().to_owned());
+            }
+        }
+    }
+}
+
+fn cookie_header(jar: &BTreeMap<String, String>) -> String {
+    jar.iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+async fn call(
+    router: &Router,
+    method: &str,
+    host: &str,
+    origin: Option<&str>,
+    path: &str,
+    jar: &BTreeMap<String, String>,
+    extra: &[(&str, String)],
+    body: Option<String>,
+) -> Reply {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", host)
+        .header("accept", "application/json");
+    if let Some(origin) = origin {
+        request = request.header("origin", origin);
+    }
+    if !jar.is_empty() {
+        request = request.header("cookie", cookie_header(jar));
+    }
+    for (name, value) in extra {
+        request = request.header(*name, value.as_str());
+    }
+    let body_bytes = body.unwrap_or_default();
+    if !body_bytes.is_empty() {
+        request = request.header("content-type", "application/json");
+    }
+    let response = router
+        .clone()
+        .oneshot(request.body(Body::from(body_bytes)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let location = response
+        .headers()
+        .get(axum::http::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let set_cookie: Vec<String> = response
+        .headers()
+        .get_all(axum::http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok().map(str::to_owned))
+        .collect();
+    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    Reply {
+        status,
+        json,
+        set_cookie,
+        location,
+    }
+}
+
+fn location_path(location: &Option<String>) -> String {
+    let raw = location.as_deref().expect("redirect location");
+    let url = url::Url::parse(raw).expect("absolute redirect");
+    let mut path = url.path().to_owned();
+    if let Some(query) = url.query() {
+        path.push('?');
+        path.push_str(query);
+    }
+    path
+}
+
+async fn seed_transit(pool: &DatabasePool, now: i64) {
+    let expires = now + 3_600_000;
+    let mut tx = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active'),('branch','branch','branch','Branch','company','company','branch','active');\
+         INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','custom_inventory_read','Synthetic inventory reader',false,1,'active');\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_inventory_read',1,'[\"inventory.read\",\"inventory.prepare\",\"module.inventory.read\"]','[]','[\"holding\",\"branch\"]','synthetic-fixture',0);\
+         INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('warehouse-source','company','branch','SRC','Transit source'),('warehouse-target','company','branch','DST','Transit destination');\
+         INSERT INTO commerce_products(id,company_id,sku,name,price_minor,tracking_mode) VALUES('product-1','company','TSKU1','Transit product',1000,'none');\
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,submitted_at,posted_at,created_at,updated_at,delivery_mode,arrival_due_date) VALUES('transfer-1','company','warehouse-source','warehouse-target','branch','branch',1,1,'TR-1','2026-09-02','Synthetic replenishment','posted',3,3000,'fixture-a','fixture-a','fixture-a',0,0,0,0,'transit','2026-09-04');\
+         INSERT INTO inventory_transfer_lines(id,transfer_id,product_id,product_version,description,unit,quantity_milli,value_minor,source_quantity_milli,source_value_minor,source_version,ordinal) VALUES('transfer-line-1','transfer-1','product-1',1,'Synthetic line','unit',3000,3000,3000,3000,1,1);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,dispatched_by,dispatch_date,tracking_reference,version,created_at,updated_at) VALUES('transit-1','transfer-1','company','warehouse-source','warehouse-target','branch','branch','in_transit','2026-09-04','THB','chart-1','account-1','fixture-a','fixture-a','fixture-a','2026-09-02','SIM-1',1,0,0);\
+         INSERT INTO inventory_transit_lines(id,transit_id,source_line_id,product_id,quantity_milli,value_minor) VALUES('transit-line-1','transit-1','transfer-line-1','product-1',3000,3000);",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES($1,'fixture-a','custom_inventory_read','[\"inventory\"]','company',$2,$3,3,'holding')")
+        .bind(ASSIGNMENT)
+        .bind(now - 1000)
+        .bind(expires)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[derive(Clone, Copy)]
+struct NoopSources;
+
+impl HoldingWorkSourcePreparation for NoopSources {
+    fn prepare<'c>(
+        &'c self,
+        _connection: &'c mut sqlx::PgConnection,
+    ) -> erpx_platform_runtime_server::public::postgres::PgWorkFuture<'c, (), BusinessError> {
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+struct TestTransitAuthority {
+    policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    scopes: Arc<dyn BusinessScopeSlugs>,
+}
+
+impl TransitAuthority for TestTransitAuthority {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        headers: &'a HeaderMap,
+    ) -> TransitAuthorityFuture<'a> {
+        Box::pin(async move {
+            let inbound =
+                erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+                    &self.policy,
+                    headers,
+                )?;
+            if !matches!(
+                inbound.audience(),
+                RequestAudience::Holding { .. }
+            ) {
+                return Err(BusinessError::new(
+                    FailureKind::NotFound,
+                    "NOT_FOUND",
+                    "Not found.",
+                ));
+            }
+            if erpx_identity_access_server::public::account_inbound_http::unique_request_header(
+                headers, "origin",
+            )?
+            .is_some_and(|value| value != inbound.expected_origin())
+            {
+                return Err(BusinessError::new(
+                    FailureKind::Forbidden,
+                    "ORIGIN_FORBIDDEN",
+                    "Use the application origin.",
+                ));
+            }
+            let (branch, department) = self.scopes.slugs(headers)?;
+            let captured =
+                erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation::capture(
+                    headers,
+                    branch,
+                    department,
+                );
+            let actor = self
+                .authorizer
+                .execute_with_sources_deferred(
+                    host,
+                    inbound.into_proof(),
+                    move || captured.resolve_rendered_read(),
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::Exact("inventory.read".into()),
+                        module: Some("inventory".into()),
+                        destination: "inventory/transit".into(),
+                        api: true,
+                    },
+                    NoopSources,
+                    move |_connection, current| {
+                        Box::pin(async move {
+                            if current.holding_id() != &HoldingId::new("h001").unwrap() {
+                                return Err(BusinessError::new(
+                                    FailureKind::Forbidden,
+                                    "INVENTORY_TRANSIT_SCOPE_REQUIRED",
+                                    "Choose the current authorized Company workspace.",
+                                )
+                                .into());
+                            }
+                            let selection = current.selection();
+                            let workspace = selection.workspace();
+                            let assignment = selection.assignment();
+                            let actor = ActorScope::from_session(
+                                current.user_id().as_str().to_owned(),
+                                workspace.company_id.as_str().to_owned(),
+                                workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .map(|value| value.as_str().to_owned()),
+                                assignment.id.as_str().to_owned(),
+                                selection.revision(),
+                                assignment.version,
+                                current.command_iam_metadata().permissions.clone(),
+                                current.modules().to_vec(),
+                            )?;
+                            Ok(actor)
+                        })
+                    },
+                )
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => BusinessError::new(
+                        FailureKind::Unavailable,
+                        "INVENTORY_TRANSIT_READ_UNAVAILABLE",
+                        "The native Inventory transit reader is unavailable.",
+                    ),
+                })?;
+            Ok(actor)
+        })
+    }
+}
+
+#[tokio::test]
+async fn transit_gets_succeed_after_supported_sign_in_sso_and_work_selection() {
+    review::account::with_system(|system| async move {
+        let holding = system.holdings[0].clone();
+        let now = review::account::fixture::account::NOW;
+        seed_transit(&holding, now).await;
+        let policy_value = review::account::fixture::account::policy();
+        let policy = Arc::new(policy_value.clone());
+        let registry = review::account::fixture::account::holding_registry();
+        let clock = system.scenario.clock.clone();
+        let sso_policy = SsoPolicy::new(policy_value.clone()).unwrap();
+        let sso = Arc::new(AccountSso::new(
+            sso_policy.clone(),
+            Arc::new(PostgresAccountSso::from_control_database(
+                system.control.clone(),
+                sso_policy,
+                clock.clone(),
+                registry.clone(),
+            )),
+            Arc::new(SystemSsoCryptography),
+            Arc::new(SystemAuthenticationSecrets),
+            clock.clone(),
+        ));
+        let inspector = Arc::new(
+            erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
+                system.control.clone(),
+                holding.clone(),
+                HoldingId::new("h001").unwrap(),
+                policy_value.clone(),
+                clock.clone(),
+                registry.clone(),
+            )
+            .unwrap(),
+        );
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                system.control.clone(),
+                holding.clone(),
+                HoldingId::new("h001").unwrap(),
+                policy_value.clone(),
+                clock.clone(),
+                registry.clone(),
+            )
+            .unwrap(),
+        );
+        let work_roles = native_work_roles_router(
+            policy.clone(),
+            registry.clone(),
+            Arc::new(FieldServiceReadScopeHeaders),
+            clock.clone(),
+            vec![NativeWorkRoleTarget {
+                control: system.control.clone(),
+                host: ACME_HOST.into(),
+                holding_slug: "acme".into(),
+                inspector,
+            }],
+        )
+        .unwrap();
+        let transit = erpx_inventory_server::public::native_transit_reads::router_for_holdings_with_authority(
+            vec![(
+                TransitTarget {
+                    host: ACME_HOST.into(),
+                    holding_slug: "acme".into(),
+                },
+                holding.clone(),
+                Arc::new(TestTransitAuthority {
+                    policy: policy.clone(),
+                    authorizer,
+                    scopes: Arc::new(FieldServiceReadScopeHeaders),
+                }) as Arc<dyn TransitAuthority>,
+            )],
+        )
+        .unwrap();
+        let router = account_auth_router(system.scenario.auth.clone())
+            .merge(account_sso_router(sso))
+            .merge(work_roles)
+            .merge(transit);
+        let mut account_jar: BTreeMap<String, String> = BTreeMap::new();
+        let sign_in = call(
+            &router,
+            "POST",
+            ACCOUNT_HOST,
+            Some(ACCOUNT_ORIGIN),
+            "/api/auth/sign-in/email",
+            &account_jar,
+            &[],
+            Some(
+                serde_json::json!({
+                    "email": "a@example.test",
+                    "password": review::account::fixture::PASSWORD,
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(sign_in.status, StatusCode::OK, "{}", sign_in.json);
+        apply(&mut account_jar, &sign_in);
+        assert!(
+            account_jar.contains_key("__Secure-erpx-account.session_token"),
+            "sign-in cookie missing"
+        );
+        let empty: BTreeMap<String, String> = BTreeMap::new();
+        let start = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            None,
+            "/sso/start?next=%2F",
+            &empty,
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(start.status, StatusCode::SEE_OTHER, "{}", start.json);
+        let mut browser_jar: BTreeMap<String, String> = BTreeMap::new();
+        apply(&mut browser_jar, &start);
+        let authorize_path = location_path(&start.location);
+        let authorize = call(
+            &router,
+            "GET",
+            ACCOUNT_HOST,
+            None,
+            &authorize_path,
+            &account_jar,
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(authorize.status, StatusCode::SEE_OTHER, "{}", authorize.json);
+        let callback_path = location_path(&authorize.location);
+        assert!(
+            callback_path.starts_with("/sso/callback?"),
+            "authorize must redirect to the Holding callback: {callback_path}"
+        );
+        let callback = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            None,
+            &callback_path,
+            &browser_jar,
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(callback.status, StatusCode::SEE_OTHER, "{}", callback.json);
+        let mut product_jar: BTreeMap<String, String> = BTreeMap::new();
+        apply(&mut product_jar, &callback);
+        assert!(
+            product_jar.contains_key("__Host-erpx-product"),
+            "product cookie missing"
+        );
+        let company_header = [("x-erpx-context-company", COMPANY.to_owned())];
+        let initialize = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/field-service/work-roles/initialize",
+            &product_jar,
+            &company_header,
+            None,
+        )
+        .await;
+        assert_eq!(initialize.status, StatusCode::OK, "{}", initialize.json);
+        let mut selection = initialize.json["data"]["selection"].clone();
+        if selection.is_null() {
+            let current = call(
+                &router,
+                "GET",
+                ACME_HOST,
+                Some(ACME_ORIGIN),
+                "/api/v1/holdings/acme/field-service/work-roles/current",
+                &product_jar,
+                &company_header,
+                None,
+            )
+            .await;
+            assert_eq!(current.status, StatusCode::OK, "{}", current.json);
+            let revision = current.json["data"]["selection"]["revision"]
+                .as_i64()
+                .or_else(|| current.json["data"]["revision"].as_i64())
+                .unwrap_or(0);
+            let select = call(
+                &router,
+                "POST",
+                ACME_HOST,
+                Some(ACME_ORIGIN),
+                "/api/v1/holdings/acme/field-service/work-roles",
+                &product_jar,
+                &company_header,
+                Some(
+                    serde_json::json!({
+                        "assignmentId": ASSIGNMENT,
+                        "assignmentVersion": 3,
+                        "revision": revision,
+                        "remember": true,
+                    })
+                    .to_string(),
+                ),
+            )
+            .await;
+            assert_eq!(select.status, StatusCode::OK, "{}", select.json);
+            selection = select.json["data"]["selection"].clone();
+        }
+        assert_eq!(selection["assignmentId"], ASSIGNMENT, "{}", initialize.json);
+        let revision = selection["revision"].as_i64().expect("selection revision");
+        let assignment_version = selection["assignmentVersion"]
+            .as_i64()
+            .expect("selection assignment version");
+        assert!(revision >= 1 && assignment_version >= 1);
+        let stamps = |revision: i64| {
+            vec![
+                ("x-erpx-context-company", COMPANY.to_owned()),
+                ("x-erpx-context-revision", revision.to_string()),
+                ("x-erpx-context-assignment", ASSIGNMENT.to_owned()),
+                (
+                    "x-erpx-context-assignment-version",
+                    assignment_version.to_string(),
+                ),
+            ]
+        };
+        let list = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit",
+            &product_jar,
+            &stamps(revision),
+            None,
+        )
+        .await;
+        assert_eq!(list.status, StatusCode::OK, "{}", list.json);
+        let rows = list.json["data"].as_array().expect("transit list data");
+        assert!(
+            rows.iter().any(|row| row["id"] == "transit-1"),
+            "seeded transit missing from list: {}",
+            list.json
+        );
+        let detail = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &product_jar,
+            &stamps(revision),
+            None,
+        )
+        .await;
+        assert_eq!(detail.status, StatusCode::OK, "{}", detail.json);
+        assert_eq!(detail.json["data"]["transit"]["id"], "transit-1");
+        assert!(detail.json["data"]["lines"].is_array());
+        assert!(detail.json["data"]["lots"].is_array());
+        assert!(detail.json["data"]["events"].is_array());
+        let anonymous = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &empty,
+            &stamps(revision),
+            None,
+        )
+        .await;
+        assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED, "{}", anonymous.json);
+        let stale = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &product_jar,
+            &stamps(revision + 1),
+            None,
+        )
+        .await;
+        assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.json);
+        assert_eq!(stale.json["error"]["code"], "WORK_CONTEXT_CHANGED");
+        let mut forged = stamps(revision);
+        forged.push(("x-erpx-context-user", "fixture-b".to_owned()));
+        forged.push((
+            "x-erpx-context-permissions",
+            "inventory.read,inventory.write".to_owned(),
+        ));
+        forged.push(("x-erpx-context-modules", "inventory,finance".to_owned()));
+        let forged_no_session = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &empty,
+            &forged,
+            None,
+        )
+        .await;
+        assert_eq!(forged_no_session.status, StatusCode::UNAUTHORIZED, "{}", forged_no_session.json);
+        assert_eq!(forged_no_session.json["error"]["code"], "UNAUTHENTICATED");
+        let mut forged_user_stamps = stamps(revision);
+        forged_user_stamps.push(("x-erpx-context-user", "fixture-b".to_owned()));
+        forged_user_stamps.push((
+            "x-erpx-context-permissions",
+            "inventory.read".to_owned(),
+        ));
+        forged_user_stamps.push(("x-erpx-context-modules", "inventory".to_owned()));
+        let forged_user = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &product_jar,
+            &forged_user_stamps,
+            None,
+        )
+        .await;
+        assert_eq!(forged_user.status, StatusCode::CONFLICT, "{}", forged_user.json);
+        assert_eq!(forged_user.json["error"]["code"], "WORK_CONTEXT_CHANGED");
+        let mut forged_permissions_stamps = stamps(revision);
+        forged_permissions_stamps.push((
+            "x-erpx-context-permissions",
+            "inventory.read,inventory.write".to_owned(),
+        ));
+        let forged_permissions = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &product_jar,
+            &forged_permissions_stamps,
+            None,
+        )
+        .await;
+        assert_eq!(forged_permissions.status, StatusCode::CONFLICT, "{}", forged_permissions.json);
+        assert_eq!(forged_permissions.json["error"]["code"], "WORK_CONTEXT_CHANGED");
+        let mut optional_stamps = stamps(revision);
+        optional_stamps.push(("x-erpx-context-module", "inventory".to_owned()));
+        optional_stamps.push(("x-erpx-context-destination", "inventory-transit".to_owned()));
+        optional_stamps.push(("x-erpx-context-proof", "synthetic-proof".to_owned()));
+        let optional_context = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &product_jar,
+            &optional_stamps,
+            None,
+        )
+        .await;
+        assert_eq!(optional_context.status, StatusCode::OK, "{}", optional_context.json);
+        assert_eq!(optional_context.json["data"]["transit"]["id"], "transit-1");
+        let partial_core_stamps = vec![
+            ("x-erpx-context-company", COMPANY.to_owned()),
+            ("x-erpx-context-revision", revision.to_string()),
+        ];
+        let partial_core = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &product_jar,
+            &partial_core_stamps,
+            None,
+        )
+        .await;
+        assert_eq!(partial_core.status, StatusCode::CONFLICT, "{}", partial_core.json);
+        assert_eq!(partial_core.json["error"]["code"], "WORK_CONTEXT_CHANGED");
+        let mut stale_version_stamps = stamps(revision);
+        stale_version_stamps[3].1 = (assignment_version + 1).to_string();
+        let stale_version = call(
+            &router,
+            "GET",
+            ACME_HOST,
+            Some(ACME_ORIGIN),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &product_jar,
+            &stale_version_stamps,
+            None,
+        )
+        .await;
+        assert_eq!(stale_version.status, StatusCode::CONFLICT, "{}", stale_version.json);
+        assert_eq!(stale_version.json["error"]["code"], "WORK_CONTEXT_CHANGED");
+    })
+    .await;
 }
