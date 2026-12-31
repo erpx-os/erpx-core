@@ -180,5 +180,9 @@ name = "finance_statement_package_postgres"
 path = "tests/finance_statement_package_postgres.test.rs"
 
 [[test]]
+name = "money_transaction_rollback_postgres"
+path = "tests/money_transaction_rollback_postgres.test.rs"
+
+[[test]]
 name = "finance_billing_correction_postgres"
 path = "tests/finance_billing_correction_postgres.test.rs"
