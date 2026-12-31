@@ -31,6 +31,7 @@ LOCK_NAME = ".workspace-build.lock"
 LOCK_ENV = "ERPX_CACHE_LOCK_FD"
 SCOPES = ("--rust", "--scratch", "--all")
 PROTECTED_NAMES = {"credentials", ".env"}
+NESTED_MAX_DEPTH = 2
 USAGE = "usage: storage_budget.py [--cache] report [--rust|--scratch|--all]\n       storage_budget.py [--cache] prune (--rust|--scratch|--all|--next <id>) [--apply]\n       storage_budget.py [--cache] next-prune <id> [--apply]"
 BUILD_SUBS = {"check", "test", "build", "clippy", "rustc", "doc", "bench"}
 LARGE_SUBS = {"build", "test", "rustc", "bench"}
@@ -210,8 +211,61 @@ def _scratch_candidates(root):
     return sorted(out, key=str)
 
 
+def _nested_marked(root, marked):
+    coord = root / ".scratch" / "dev" / "coordination"
+    if coord in marked or not _is_dir(coord):
+        return []
+    cst = _lstat(coord)
+    out = []
+    stack = [(coord, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth >= NESTED_MAX_DEPTH:
+            continue
+        for path in _entries(cur):
+            if path.name in PROTECTED_NAMES or not _is_dir(path):
+                continue
+            st = _lstat(path)
+            if st is None or cst is None or st.st_dev != cst.st_dev:
+                continue
+            if _marker_valid(path):
+                if not _tree_unsafe(path):
+                    out.append(path)
+                continue
+            if depth + 1 < NESTED_MAX_DEPTH:
+                stack.append((path, depth + 1))
+    return sorted(out, key=str)
+
+
+def _coord_sizes(coord, nested, seen):
+    nested_set = set(nested)
+    cst = _lstat(coord)
+    nested_bytes = 0
+    other_bytes = _alloc(cst) if cst is not None else 0
+    stack = [(coord, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        for path in _entries(cur):
+            if path in nested_set:
+                nested_bytes += _size_of(path, seen)
+            elif path.name in PROTECTED_NAMES:
+                other_bytes += _size_of(path, seen)
+            elif _is_dir(path):
+                st = _lstat(path)
+                if st is None or cst is None or st.st_dev != cst.st_dev:
+                    continue
+                if depth + 1 < NESTED_MAX_DEPTH:
+                    other_bytes += _alloc(st)
+                    stack.append((path, depth + 1))
+                else:
+                    other_bytes += _size_of(path, seen)
+            else:
+                other_bytes += _size_of(path, seen)
+    return nested_bytes, other_bytes
+
+
 def _sizes(root):
-    sizes = {"rust": 0, "sccache": 0, "incremental": 0, "dx": 0, "wasm": 0, "next": 0, "scratch_marked": 0, "scratch_other": 0}
+    sizes = {"rust": 0, "sccache": 0, "incremental": 0, "dx": 0, "wasm": 0, "next": 0, "scratch_marked": 0, "scratch_other": 0, "scratch_nested": 0}
     seen = set()
     target = root / "target"
     tst = _lstat(target)
@@ -245,10 +299,17 @@ def _sizes(root):
     dst = _lstat(dev)
     if dst is not None and stat.S_ISDIR(dst.st_mode) and not stat.S_ISLNK(dst.st_mode):
         marked = set(_scratch_candidates(root))
+        coord = dev / "coordination"
+        nested = _nested_marked(root, marked)
         for path in _entries(dev):
             if path.name in PROTECTED_NAMES:
                 continue
-            sizes["scratch_marked" if path in marked else "scratch_other"] += _size_of(path, seen)
+            if path == coord and nested:
+                nested_bytes, other_bytes = _coord_sizes(coord, nested, seen)
+                sizes["scratch_nested"] += nested_bytes
+                sizes["scratch_other"] += other_bytes
+            else:
+                sizes["scratch_marked" if path in marked else "scratch_other"] += _size_of(path, seen)
     sizes["rust_total"] = sizes["rust"] + sizes["sccache"] + sizes["incremental"] + sizes["dx"] + sizes["wasm"]
     return sizes
 
@@ -260,7 +321,7 @@ def _write_state(root, sizes):
     data = {
         "rust_bytes": sizes["rust_total"],
         "sccache_bytes": sizes["sccache"],
-        "scratch_bytes": sizes["scratch_marked"],
+        "scratch_bytes": sizes["scratch_marked"] + sizes.get("scratch_nested", 0),
         "scratch_other_bytes": sizes["scratch_other"],
         "next_bytes": sizes["next"],
         "recorded_at": int(time.time()),
@@ -329,10 +390,13 @@ def _print_report(root, sizes, scope):
     if scope == "--all":
         print(f"Next.js total  {_gib(sizes['next'])}  soft {NEXT_SOFT_GIB} GiB / hard {NEXT_HARD_GIB} GiB ({_status(sizes['next'], NEXT_SOFT_GIB, NEXT_HARD_GIB)})")
     if scope in ("--scratch", "--all"):
-        scratch_total = sizes["scratch_marked"] + sizes["scratch_other"]
-        print(f"Scratch .scratch/dev (excluding credentials)  {_gib(scratch_total)}  total including unmarked (disposable budget applies to marked only)")
-        print(f"  {_gib(sizes['scratch_marked'])}  disposable (marked complete, identity-bound)  soft {SCRATCH_SOFT_GIB} GiB / hard {SCRATCH_HARD_GIB} GiB ({_status(sizes['scratch_marked'], SCRATCH_SOFT_GIB, SCRATCH_HARD_GIB)})")
-        print(f"  {_gib(sizes['scratch_other'])}  .scratch/dev (unmarked, never pruned by scratch scope; excluded from disposable budget)")
+        nested = sizes.get("scratch_nested", 0)
+        disposable = sizes["scratch_marked"] + nested
+        scratch_total = disposable + sizes["scratch_other"]
+        print(f"Scratch .scratch/dev (excluding credentials)  {_gib(scratch_total)}  total including unmarked (disposable budget applies to marked top-level and nested below coordination)")
+        print(f"  {_gib(disposable)}  disposable (marked complete, identity-bound)  soft {SCRATCH_SOFT_GIB} GiB / hard {SCRATCH_HARD_GIB} GiB ({_status(disposable, SCRATCH_SOFT_GIB, SCRATCH_HARD_GIB)})")
+        print(f"  {_gib(nested)}  nested disposable below coordination (marked complete, counted in disposable budget only; never pruned by scratch scope)")
+        print(f"  {_gib(sizes['scratch_other'])}  .scratch/dev (unmarked/unclassified, never pruned by scratch scope; excluded from disposable budget)")
 
 
 def _run_text(argv, timeout):
@@ -513,6 +577,53 @@ def _remove(root, candidate, kind, ident):
             pass
 
 
+def _reclaim_plan(candidates):
+    files = {}
+    rows = []
+    for cand in candidates:
+        top = _lstat(cand)
+        top_dev = top.st_dev if top is not None else None
+        stack = [cand]
+        dirs = 0
+        keys = []
+        here = set()
+        while stack:
+            cur = stack.pop()
+            st = _lstat(cur)
+            if st is None:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                key = (st.st_dev, st.st_ino)
+                if key not in files:
+                    files[key] = [_alloc(st) or st.st_size, st.st_nlink, 0]
+                files[key][2] += 1
+                if key not in here:
+                    here.add(key)
+                    keys.append(key)
+            elif stat.S_ISDIR(st.st_mode):
+                if cur != cand and top_dev is not None and st.st_dev != top_dev:
+                    continue
+                dirs += _alloc(st)
+                stack.extend(_entries(cur))
+            else:
+                dirs += _alloc(st) or st.st_size
+        rows.append((cand, dirs, keys))
+    freed = {key for key, val in files.items() if val[1] == val[2]}
+    bound = sum(val[0] for key, val in files.items() if key in freed) + sum(row[1] for row in rows)
+    attrib = {}
+    claimed = set()
+    for cand, dirs, keys in rows:
+        total = dirs
+        for key in keys:
+            if key in claimed:
+                continue
+            claimed.add(key)
+            if key in freed:
+                total += files[key][0]
+        attrib[cand] = total
+    return bound, attrib
+
+
 def _prune_rust(root, apply_flag):
     inc = root / "target" / "debug" / "incremental"
     if not _is_dir(inc):
@@ -568,25 +679,48 @@ def _prune_scratch(root, apply_flag):
                 continue
             blocked = blocked or f"active process reference to {_rel(root, cand)}; stop it, then retry pruning"
             continue
-        planned.append((cand, size, _identity(cand)))
+        planned.append((cand, _identity(cand)))
     if blocked is not None:
         raise RuntimeError(blocked)
-    total = 0
+    bound, attrib = _reclaim_plan([cand for cand, _ident in planned])
     removed = False
+    free_before = None
+    if apply_flag and planned:
+        try:
+            free_before = shutil.disk_usage(root).free
+        except OSError:
+            free_before = None
     try:
-        for cand, size, ident in planned:
+        for cand, ident in planned:
             if not apply_flag:
-                print(f"Would remove {_rel(root, cand)} ({_gib(size)}). Add --apply to remove it.")
+                print(f"Would remove {_rel(root, cand)} ({_gib(attrib[cand])}). Add --apply to remove it.")
                 continue
             _remove(root, cand, "scratch", ident)
-            print(f"Removed {_rel(root, cand)} (reclaimed {_gib(size)}).")
-            total += size
+            print(f"Removed {_rel(root, cand)}.")
             removed = True
     except BaseException:
         if apply_flag and removed:
             _write_state(root, _sizes(root))
         raise
-    return total, removed
+    if not apply_flag:
+        if planned:
+            print(f"Would reclaim {_gib(bound)} (inode-freed bound; retained hardlinks excluded; CoW clones counted at apparent size).")
+        return 0, False
+    if not planned:
+        return 0, False
+    delta = None
+    if free_before is not None:
+        try:
+            delta = shutil.disk_usage(root).free - free_before
+        except OSError:
+            delta = None
+    measured = delta if delta is not None and 0 < delta <= bound else 0
+    if measured:
+        print(f"Reclaimed {_gib(measured)} (free-space delta {delta} bytes; inode-freed bound {_gib(bound)}).")
+    else:
+        print(f"Reclaimed {_gib(0)} (free-space delta unavailable or implausible; measured gain not claimed).")
+        print(f"Estimated {_gib(bound)} (inode-freed bound; retained hardlinks excluded; CoW clones counted at apparent size).")
+    return measured, removed
 
 
 def _prune(root, scope, apply_flag):

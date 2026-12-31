@@ -89,6 +89,18 @@ class StorageBudget(unittest.TestCase):
                 os.utime(Path(root) / name, (when, when))
             os.utime(root, (when, when))
 
+    def put(self, path, size=4096):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+        return path
+
+    def dry(self, active=False):
+        ref = mock.Mock(return_value=active)
+        out = io.StringIO()
+        with mock.patch.object(self.mod, "_ref_active", ref), contextlib.redirect_stdout(out):
+            result = self.mod._prune_scratch(self.ws, False)
+        return result, out.getvalue(), ref
+
     def patch_disk(self, free):
         return mock.patch.object(self.mod.shutil, "disk_usage", return_value=SimpleNamespace(free=free))
 
@@ -205,7 +217,8 @@ class StorageBudget(unittest.TestCase):
         scratch = self.report("--scratch", 200 * gib)
         self.assertIn("Scratch .scratch/dev (excluding credentials)", scratch)
         self.assertIn("disposable (marked complete, identity-bound)", scratch)
-        self.assertIn("unmarked, never pruned by scratch scope", scratch)
+        self.assertIn("unmarked/unclassified, never pruned by scratch scope", scratch)
+        self.assertIn("nested disposable below coordination", scratch)
         self.assertNotIn("Rust target", scratch)
         self.assertNotIn("Next.js total", scratch)
         both = self.report("--all", 200 * gib)
@@ -230,6 +243,8 @@ class StorageBudget(unittest.TestCase):
         self.assertNotIn("over hard budget", unmarked_only)
         self.assertNotIn("over soft budget", unmarked_only)
         self.assertIn("excluded from disposable budget", unmarked_only)
+        self.assertIn("over soft budget", self.report("--scratch", 200 * gib, scratch_nested=16 * gib))
+        self.assertIn("over hard budget", self.report("--scratch", 200 * gib, scratch_nested=31 * gib))
         self.assertIn("over hard budget", self.report("--all", 200 * gib, next=11 * gib))
         self.assertIn("within budget", self.report("--rust", 200 * gib, rust_total=150 * gib))
 
@@ -253,6 +268,7 @@ class StorageBudget(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertGreater(sizes[key], 0)
         self.assertEqual(sizes["rust_total"], sizes["rust"] + sizes["sccache"] + sizes["incremental"] + sizes["dx"] + sizes["wasm"])
+        self.assertEqual(sizes["scratch_nested"], 0)
 
     def test_sizes_protected_credentials_excluded(self):
         self.scratch("credentials", marked=False)
@@ -429,13 +445,195 @@ class StorageBudget(unittest.TestCase):
 
     def test_prune_scratch_apply_removes(self):
         cand = self.scratch("cand1", old=True)
-        with mock.patch.object(self.mod, "_ref_active", return_value=False):
+        bound = self.mod._size_of(cand, set())
+        shift = bound // 2
+        free = mock.Mock(side_effect=[SimpleNamespace(free=10**12), SimpleNamespace(free=10**12 + shift)])
+        with mock.patch.object(self.mod, "_ref_active", return_value=False), mock.patch.object(self.mod.shutil, "disk_usage", free):
             result, out, _ = self.capture(self.mod._prune_scratch, self.ws, True)
         total, removed = result
         self.assertTrue(removed)
-        self.assertGreater(total, 0)
+        self.assertGreater(shift, 0)
+        self.assertEqual(total, shift)
         self.assertFalse(cand.exists())
         self.assertIn("Removed", out)
+        self.assertIn(f"free-space delta {shift} bytes", out)
+
+    def test_prune_scratch_shared_hardlink_counted_once(self):
+        first = self.scratch("aaa1")
+        second = self.scratch("bbb1")
+        os.link(first / "payload.bin", second / "shared.bin")
+        self.stale(first)
+        self.stale(second)
+        seen = set()
+        union = self.mod._size_of(first, seen) + self.mod._size_of(second, seen)
+        fresh = self.mod._size_of(first, set()) + self.mod._size_of(second, set())
+        self.assertGreater(fresh, union)
+        with mock.patch.object(self.mod, "_ref_active", return_value=False), self.patch_disk(0):
+            result, out, _ = self.capture(self.mod._prune_scratch, self.ws, True)
+        total, removed = result
+        self.assertTrue(removed)
+        self.assertEqual(total, 0)
+        self.assertIn(f"Reclaimed {self.mod._gib(0)}", out)
+        self.assertIn(f"Estimated {self.mod._gib(union)} (inode-freed bound", out)
+        self.assertIn("measured gain not claimed", out)
+        self.assertNotIn("bytes;", out)
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+
+    def test_prune_scratch_retained_hardlink_not_reclaimed(self):
+        cand = self.scratch("cand1")
+        keeper = self.ws / ".scratch/dev/keeper1"
+        keeper.mkdir()
+        os.link(cand / "payload.bin", keeper / "kept.bin")
+        self.stale(cand)
+        st = os.lstat(cand / "payload.bin")
+        shared = self.mod._alloc(st) or st.st_size
+        expected = self.mod._size_of(cand, set()) - shared
+        with mock.patch.object(self.mod, "_ref_active", return_value=False), self.patch_disk(0):
+            result, out, _ = self.capture(self.mod._prune_scratch, self.ws, True)
+        total, removed = result
+        self.assertTrue(removed)
+        self.assertEqual(total, 0)
+        self.assertIn(f"Reclaimed {self.mod._gib(0)}", out)
+        self.assertIn(f"Estimated {self.mod._gib(expected)} (inode-freed bound", out)
+        self.assertIn("measured gain not claimed", out)
+        self.assertNotIn("bytes;", out)
+        self.assertFalse(cand.exists())
+        self.assertEqual((keeper / "kept.bin").read_bytes(), b"x" * 64)
+
+    def test_prune_scratch_dry_run_shared_hardlink_bound(self):
+        first = self.scratch("aaa1")
+        second = self.scratch("bbb1")
+        os.link(first / "payload.bin", second / "shared.bin")
+        self.stale(first)
+        self.stale(second)
+        seen = set()
+        union = self.mod._size_of(first, seen) + self.mod._size_of(second, seen)
+        with mock.patch.object(self.mod, "_ref_active", return_value=False):
+            result, out, _ = self.capture(self.mod._prune_scratch, self.ws, False)
+        self.assertEqual(result, (0, False))
+        self.assertTrue(first.is_dir())
+        self.assertTrue(second.is_dir())
+        self.assertIn(f"Would reclaim {self.mod._gib(union)}", out)
+
+    def test_prune_scratch_reclaim_prefers_bounded_free_delta(self):
+        for label in ("half", "over", "negative", "zero"):
+            with self.subTest(label=label):
+                cand = self.scratch(f"cand-{label}", old=True)
+                bound = self.mod._size_of(cand, set())
+                shift = {"half": bound // 2, "over": bound + 4096, "negative": -4096, "zero": 0}[label]
+                expected = bound // 2 if label == "half" else 0
+                free = mock.Mock(side_effect=[SimpleNamespace(free=10**12), SimpleNamespace(free=10**12 + shift)])
+                with mock.patch.object(self.mod, "_ref_active", return_value=False), mock.patch.object(self.mod.shutil, "disk_usage", free):
+                    result, out, _ = self.capture(self.mod._prune_scratch, self.ws, True)
+                self.assertEqual(result, (expected, True))
+                if label == "half":
+                    self.assertIn(f"free-space delta {shift} bytes", out)
+                else:
+                    self.assertIn(f"Reclaimed {self.mod._gib(0)}", out)
+                    self.assertIn(f"Estimated {self.mod._gib(bound)} (inode-freed bound", out)
+                    self.assertIn("measured gain not claimed", out)
+                    self.assertNotIn("bytes;", out)
+                self.assertFalse(cand.exists())
+
+    def test_prune_scratch_mixed_marked_and_retained_links(self):
+        first = self.scratch("aaa1")
+        second = self.scratch("bbb1")
+        (second / "private.bin").write_text("y" * 48)
+        keeper = self.ws / ".scratch/dev/keeper1"
+        keeper.mkdir()
+        os.link(first / "payload.bin", second / "shared.bin")
+        os.link(second / "private.bin", keeper / "kept.bin")
+        self.stale(first)
+        self.stale(second)
+        shared_a = os.lstat(first / "payload.bin")
+        shared_b = os.lstat(second / "shared.bin")
+        self.assertEqual((shared_a.st_dev, shared_a.st_ino), (shared_b.st_dev, shared_b.st_ino))
+        self.assertEqual(shared_a.st_nlink, 2)
+        kept_a = os.lstat(second / "private.bin")
+        kept_b = os.lstat(keeper / "kept.bin")
+        self.assertEqual((kept_a.st_dev, kept_a.st_ino), (kept_b.st_dev, kept_b.st_ino))
+        self.assertEqual(kept_a.st_nlink, 2)
+        seen = set()
+        union = self.mod._size_of(first, seen) + self.mod._size_of(second, seen)
+        fresh = self.mod._size_of(first, set()) + self.mod._size_of(second, set())
+        retained = self.mod._alloc(kept_a) or kept_a.st_size
+        expected = union - retained
+        self.assertGreater(fresh, expected)
+        with mock.patch.object(self.mod, "_ref_active", return_value=False), self.patch_disk(0):
+            result, out, _ = self.capture(self.mod._prune_scratch, self.ws, True)
+        self.assertEqual(result, (0, True))
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+        self.assertEqual((keeper / "kept.bin").read_bytes(), b"y" * 48)
+        self.assertEqual(os.lstat(keeper / "kept.bin").st_ino, kept_a.st_ino)
+        self.assertIn(f"Reclaimed {self.mod._gib(0)}", out)
+        self.assertIn(f"Estimated {self.mod._gib(expected)} (inode-freed bound", out)
+        self.assertIn("measured gain not claimed", out)
+        self.assertNotIn("bytes;", out)
+
+    def test_prune_scratch_partial_failure_reraises_after_first_removal(self):
+        first = self.scratch("aaa1", old=True)
+        second = self.scratch("bbb1", old=True)
+        self.state()
+        real_remove = self.mod._remove
+        real_write = self.mod._write_state
+        calls = []
+        writes = []
+
+        def fake_remove(root, candidate, kind, ident):
+            calls.append(candidate)
+            if candidate == second:
+                raise RuntimeError("synthetic partial failure")
+            return real_remove(root, candidate, kind, ident)
+
+        def fake_write(root, sizes):
+            writes.append((root, dict(sizes)))
+            return real_write(root, sizes)
+
+        out = io.StringIO()
+        with mock.patch.object(self.mod, "_ref_active", return_value=False), self.patch_disk(0), mock.patch.object(self.mod, "_remove", fake_remove), mock.patch.object(self.mod, "_write_state", fake_write), contextlib.redirect_stdout(out):
+            with self.assertRaisesRegex(RuntimeError, "synthetic partial failure"):
+                self.mod._prune_scratch(self.ws, True)
+        text = out.getvalue()
+        self.assertEqual(calls, [first, second])
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][0], self.ws)
+        self.assertGreater(writes[0][1]["scratch_marked"], 0)
+        self.assertIsNotNone(self.mod._read_state(self.ws))
+        self.assertFalse(first.exists())
+        self.assertTrue(second.is_dir())
+        self.assertEqual((second / "payload.bin").read_text(), "x" * 64)
+        self.assertEqual(text.count("Removed "), 1)
+        self.assertNotIn("Reclaimed", text)
+
+    def test_prune_scratch_suppressed_free_delta_reports_estimate_only(self):
+        cand = self.scratch("cand1", old=True)
+        bound = self.mod._size_of(cand, set())
+        disk = mock.Mock(side_effect=OSError("synthetic suppressed delta"))
+        with mock.patch.object(self.mod, "_ref_active", return_value=False), mock.patch.object(self.mod.shutil, "disk_usage", disk):
+            result, out, _ = self.capture(self.mod._prune_scratch, self.ws, True)
+        self.assertEqual(result, (0, True))
+        self.assertEqual(disk.call_count, 1)
+        self.assertFalse(cand.exists())
+        self.assertIn(f"Reclaimed {self.mod._gib(0)}", out)
+        self.assertIn(f"Estimated {self.mod._gib(bound)} (inode-freed bound", out)
+        self.assertIn("measured gain not claimed", out)
+        self.assertNotIn("bytes;", out)
+
+    def test_prune_scratch_second_sample_suppressed_reports_estimate_only(self):
+        cand = self.scratch("cand1", old=True)
+        bound = self.mod._size_of(cand, set())
+        disk = mock.Mock(side_effect=[SimpleNamespace(free=10**12), OSError("synthetic second sample failure")])
+        with mock.patch.object(self.mod, "_ref_active", return_value=False), mock.patch.object(self.mod.shutil, "disk_usage", disk):
+            result, out, _ = self.capture(self.mod._prune_scratch, self.ws, True)
+        self.assertEqual(result, (0, True))
+        self.assertEqual(disk.call_count, 2)
+        self.assertFalse(cand.exists())
+        self.assertIn(f"Reclaimed {self.mod._gib(0)}", out)
+        self.assertIn(f"Estimated {self.mod._gib(bound)} (inode-freed bound", out)
+        self.assertIn("measured gain not claimed", out)
+        self.assertNotIn("bytes;", out)
 
     def test_prune_scratch_active_ref_blocks_apply(self):
         cand = self.scratch("cand1", old=True)
@@ -472,6 +670,190 @@ class StorageBudget(unittest.TestCase):
         result, out, _ = self.capture(self.mod._prune_scratch, self.ws, True)
         self.assertEqual(result, (0, False))
         self.assertIn("No marked disposable scratch", out)
+
+    def test_nested_marked_budgeted_but_not_prunable(self):
+        gib = self.mod.GIB
+        task = self.scratch("coordination/drain23/taskx", old=True)
+        self.assertTrue(self.mod._marker_valid(task))
+        self.assertTrue(self.mod._marker_stale(task))
+        self.assertFalse(self.mod._tree_unsafe(task))
+        sizes = self.mod._sizes(self.ws)
+        self.assertEqual(sizes["scratch_marked"], 0)
+        self.assertGreater(sizes["scratch_nested"], 0)
+        coord = self.ws / ".scratch/dev/coordination"
+        self.assertEqual(sizes["scratch_nested"] + sizes["scratch_other"], self.mod._size_of(coord, set()))
+        self.assertEqual(self.mod._scratch_candidates(self.ws), [])
+        self.assertFalse(self.mod._candidate_ok(self.ws, task, "scratch", self.mod._identity(task)))
+        result, out, ref = self.dry()
+        self.assertEqual(result, (0, False))
+        self.assertIn("No marked disposable scratch", out)
+        self.assertEqual(ref.call_count, 0)
+        self.assertTrue(task.is_dir())
+        (self.ws / "target").mkdir()
+        self.mod._write_state(self.ws, sizes)
+        state = self.mod._read_state(self.ws)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["scratch_bytes"], sizes["scratch_nested"])
+        self.assertEqual(state["scratch_other_bytes"], sizes["scratch_other"])
+        self.assertEqual(self.check_disk(500 * gib, "build"), "")
+
+    def test_top_level_marked_control_budgeted_and_dry_prunable(self):
+        cand = self.scratch("top1", old=True)
+        sizes = self.mod._sizes(self.ws)
+        self.assertGreater(sizes["scratch_marked"], 0)
+        self.assertEqual(sizes["scratch_nested"], 0)
+        self.assertEqual(sizes["scratch_other"], 0)
+        self.assertEqual([p.name for p in self.mod._scratch_candidates(self.ws)], ["top1"])
+        self.assertTrue(self.mod._candidate_ok(self.ws, cand, "scratch", self.mod._identity(cand)))
+        result, out, ref = self.dry()
+        self.assertEqual(result, (0, False))
+        self.assertIn("Would remove", out)
+        self.assertEqual(ref.call_count, 1)
+        self.assertTrue(cand.is_dir())
+
+    def test_active_lease_blocks_dry_prune_and_changed_identity(self):
+        cand = self.scratch("leased1", old=True)
+        result, out, _ = self.dry(active=True)
+        self.assertEqual(result, (0, False))
+        self.assertIn("Would skip", out)
+        self.assertIn("active process reference", out)
+        self.assertTrue(cand.is_dir())
+        other = self.scratch("other1", old=True)
+        self.assertFalse(self.mod._candidate_ok(self.ws, cand, "scratch", self.mod._identity(other)))
+        self.assertFalse(self.mod._candidate_ok(self.ws, cand, "scratch", None))
+        self.assertTrue(self.mod._candidate_ok(self.ws, cand, "scratch", self.mod._identity(cand)))
+
+    def test_protected_top_level_excluded_from_budget_and_candidates(self):
+        cred = self.scratch("credentials", old=True)
+        self.assertTrue(self.mod._marker_valid(cred))
+        self.put(self.ws / ".scratch/dev/.env")
+        sizes = self.mod._sizes(self.ws)
+        self.assertEqual(sizes["scratch_marked"], 0)
+        self.assertEqual(sizes["scratch_nested"], 0)
+        self.assertEqual(sizes["scratch_other"], 0)
+        self.assertEqual(self.mod._scratch_candidates(self.ws), [])
+        result, out, ref = self.dry()
+        self.assertEqual(result, (0, False))
+        self.assertIn("No marked disposable scratch", out)
+        self.assertEqual(ref.call_count, 0)
+        self.assertTrue(cred.is_dir())
+
+    def test_protected_inside_marked_counted_but_unsafe(self):
+        cand = self.scratch("mcred", old=True)
+        self.put(cand / "credentials/inner.bin", 8192)
+        self.stale(cand)
+        self.assertGreater(self.mod._size_of(cand, set()), 0)
+        self.assertGreater(self.mod._sizes(self.ws)["scratch_marked"], 0)
+        self.assertTrue(self.mod._tree_unsafe(cand))
+        self.assertFalse(self.mod._candidate_ok(self.ws, cand, "scratch", self.mod._identity(cand)))
+        result, out, ref = self.dry()
+        self.assertEqual(result, (0, False))
+        self.assertIn("Would skip", out)
+        self.assertIn("unsafe tree", out)
+        self.assertEqual(ref.call_count, 0)
+        self.assertTrue(cand.is_dir())
+
+    def test_env_inside_marked_unsafe_but_env_local_safe(self):
+        env = self.scratch("menv", old=True)
+        self.put(env / ".env")
+        self.stale(env)
+        local = self.scratch("mlocal", old=True)
+        self.put(local / ".env.local")
+        self.stale(local)
+        self.assertTrue(self.mod._tree_unsafe(env))
+        self.assertFalse(self.mod._tree_unsafe(local))
+        self.assertFalse(self.mod._candidate_ok(self.ws, env, "scratch", self.mod._identity(env)))
+        self.assertTrue(self.mod._candidate_ok(self.ws, local, "scratch", self.mod._identity(local)))
+        self.assertEqual([p.name for p in self.mod._scratch_candidates(self.ws)], ["menv", "mlocal"])
+        self.assertGreater(self.mod._sizes(self.ws)["scratch_marked"], 0)
+
+    def test_symlink_candidate_and_unsafe_markers_excluded(self):
+        real = self.scratch("real1", old=True)
+        os.symlink(real, self.ws / ".scratch/dev/link1")
+        self.assertFalse(self.mod._is_dir(self.ws / ".scratch/dev/link1"))
+        linked = self.put(self.ws / ".scratch/dev/markerlink/payload.bin").parent
+        outside = self.ws / "marker-target.json"
+        outside.write_text(json.dumps({"owner": "markerlink", "completed": True, "disposable": True}))
+        os.symlink(outside, linked / self.mod.MARKER)
+        bad = self.put(self.ws / ".scratch/dev/badjson/payload.bin").parent
+        (bad / self.mod.MARKER).write_text("{bad")
+        wrong = self.put(self.ws / ".scratch/dev/wrongtask/payload.bin").parent
+        (wrong / self.mod.MARKER).write_text(json.dumps({"owner": "app1", "task": "other1", "completed": True, "disposable": True, "created_at": int(time.time()) - 25 * 3600}))
+        incomplete = self.scratch("incomplete1", marked={"completed": False})
+        big = self.put(self.ws / ".scratch/dev/bigmark/payload.bin").parent
+        (big / self.mod.MARKER).write_text(json.dumps({"owner": "bigmark", "completed": True, "disposable": True}) + " " * 70000)
+        for cand in (linked, bad, wrong, incomplete, big):
+            with self.subTest(cand=cand.name):
+                self.assertFalse(self.mod._marker_valid(cand))
+        self.assertEqual([p.name for p in self.mod._scratch_candidates(self.ws)], ["real1"])
+        sizes = self.mod._sizes(self.ws)
+        self.assertGreater(sizes["scratch_marked"], 0)
+        self.assertEqual(sizes["scratch_nested"], 0)
+        self.assertGreater(sizes["scratch_other"], 0)
+
+    def test_symlink_and_fifo_inside_marked_unsafe_dry_skip(self):
+        safe = self.scratch("safe1", old=True)
+        target = self.put(self.ws / "target-file.bin")
+        linked = self.scratch("linktree", old=True)
+        os.symlink(target, linked / "link")
+        fifo = self.scratch("fifotree", old=True)
+        os.mkfifo(fifo / "pipe")
+        self.stale(linked)
+        self.stale(fifo)
+        self.assertFalse(self.mod._tree_unsafe(safe))
+        self.assertTrue(self.mod._candidate_ok(self.ws, safe, "scratch", self.mod._identity(safe)))
+        for cand in (linked, fifo):
+            with self.subTest(cand=cand.name):
+                self.assertTrue(self.mod._tree_unsafe(cand))
+                self.assertFalse(self.mod._candidate_ok(self.ws, cand, "scratch", self.mod._identity(cand)))
+        result, out, ref = self.dry()
+        self.assertEqual(result, (0, False))
+        self.assertIn("Would remove", out)
+        self.assertEqual(out.count("unsafe tree"), 2)
+        self.assertEqual(ref.call_count, 1)
+        for cand in (safe, linked, fifo):
+            self.assertTrue(cand.is_dir())
+
+    def test_nested_unmarked_depth3_protected_symlink_unsafe_unclassified(self):
+        base = self.ws / ".scratch/dev/coordination/drain23"
+        real = self.scratch("coordination/drain23/real1", old=True)
+        self.scratch("coordination/drain23/taskx/deep1", old=True)
+        self.put(base / "unmarked1/payload.bin")
+        cred = self.scratch("coordination/drain23/credentials", old=True)
+        unsafe = self.scratch("coordination/drain23/unsafe1", old=True)
+        os.symlink(self.ws / "Cargo.toml", unsafe / "link")
+        self.stale(unsafe)
+        os.symlink(real, base / "linktask")
+        self.assertTrue(self.mod._marker_valid(cred))
+        sizes = self.mod._sizes(self.ws)
+        self.assertEqual(sizes["scratch_marked"], 0)
+        self.assertEqual(sizes["scratch_nested"], self.mod._size_of(real, set()))
+        coord = self.ws / ".scratch/dev/coordination"
+        self.assertEqual(sizes["scratch_nested"] + sizes["scratch_other"], self.mod._size_of(coord, set()))
+        self.assertEqual(self.mod._scratch_candidates(self.ws), [])
+        result, out, ref = self.dry()
+        self.assertEqual(result, (0, False))
+        self.assertIn("No marked disposable scratch", out)
+        self.assertEqual(ref.call_count, 0)
+        for cand in (real, cred, unsafe):
+            self.assertTrue(cand.is_dir())
+        self.assertTrue((base / "linktask").is_symlink())
+
+    def test_nested_bytes_count_toward_disk_gate(self):
+        gib = self.mod.GIB
+        (self.ws / "target").mkdir(parents=True, exist_ok=True)
+        sizes = {"rust_total": 0, "sccache": 0, "next": 0, "scratch_marked": 0, "scratch_nested": 31 * gib, "scratch_other": 64 * gib}
+        self.mod._write_state(self.ws, sizes)
+        state = self.mod._read_state(self.ws)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["scratch_bytes"], 31 * gib)
+        self.assertEqual(state["scratch_other_bytes"], 64 * gib)
+        with self.patch_disk(500 * gib):
+            with self.assertRaisesRegex(RuntimeError, "disposable scratch"):
+                self.mod._check_disk(self.ws, "build")
+        sizes["scratch_nested"] = 1 * gib
+        self.mod._write_state(self.ws, sizes)
+        self.assertEqual(self.check_disk(500 * gib, "build"), "")
 
     def test_prune_rust_missing_and_fresh_skipped(self):
         result, out, _ = self.capture(self.mod._prune_rust, self.ws, True)
@@ -970,13 +1352,13 @@ class StorageBudget(unittest.TestCase):
     def test_write_read_state_roundtrip(self):
         target = self.ws / "target"
         target.mkdir(parents=True, exist_ok=True)
-        sizes = {"rust_total": 111, "sccache": 22, "incremental": 0, "dx": 0, "wasm": 0, "rust": 0, "next": 0, "scratch_marked": 33, "scratch_other": 44}
+        sizes = {"rust_total": 111, "sccache": 22, "incremental": 0, "dx": 0, "wasm": 0, "rust": 0, "next": 0, "scratch_marked": 33, "scratch_nested": 7, "scratch_other": 44}
         self.mod._write_state(self.ws, sizes)
         state = self.mod._read_state(self.ws)
         self.assertIsNotNone(state)
         self.assertEqual(state["rust_bytes"], 111)
         self.assertEqual(state["sccache_bytes"], 22)
-        self.assertEqual(state["scratch_bytes"], 33)
+        self.assertEqual(state["scratch_bytes"], 40)
         self.assertEqual(state["scratch_other_bytes"], 44)
 
     def test_disk_unmarked_scratch_not_budgeted_but_marked_is(self):
