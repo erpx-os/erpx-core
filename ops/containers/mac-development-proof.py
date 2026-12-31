@@ -24,6 +24,8 @@ def run(cmd, extra_env=None, stdin_text=None, timeout=30):
     env = dict(os.environ)
     if extra_env:
         env.update(extra_env)
+    env.pop("DOCKER_HOST", None)
+    env.pop("DOCKER_CONTEXT", None)
     proc = subprocess.run(
         cmd, input=stdin_text, capture_output=True, text=True, env=env, timeout=timeout
     )
@@ -49,6 +51,7 @@ def main():
     )
     parser = argparse.ArgumentParser()
     parser.add_argument("--secrets", default=str(default_secrets))
+    parser.add_argument("--context", default="orbstack")
     args = parser.parse_args()
 
     secrets_path = Path(args.secrets)
@@ -60,6 +63,17 @@ def main():
     def check(name, ok, detail):
         checks.append((name, bool(ok), detail))
         print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}")
+
+    rc_ep, out_ep, err_ep = run(["docker", "--context", args.context, "context", "inspect", "-f", "{{.Endpoints.docker.Host}}", args.context])
+    want_ep = f"unix://{Path.home()}/.orbstack/run/docker.sock"
+    ep_ok = args.context == "orbstack" and rc_ep == 0 and out_ep.strip() == want_ep
+    check(
+        "docker context is orbstack on the exact local socket",
+        ep_ok,
+        f"context={args.context} endpoint={out_ep.strip() or err_ep.strip()[:120]}",
+    )
+    if not ep_ok:
+        return 1
 
     pg_port = env["ERPX_MACDEV_PG_PORT"]
     minio_port = env["ERPX_MACDEV_MINIO_PORT"]
@@ -76,7 +90,7 @@ def main():
             base + ["-U", env["ERPX_LOCAL_APP_USER"], "-d", env["POSTGRES_DB"], "-c", "SELECT 1"],
             {"PGPASSWORD": "invalid-password-for-proof", "PGCONNECT_TIMEOUT": "5"},
         )
-        check("DB rejects wrong app password", rc != 0, f"exit={rc} {err.strip().splitlines()[-1] if err.strip() else ''}")
+        check("DB rejects wrong app password", rc != 0 and "password authentication failed" in err, f"exit={rc} {err.strip().splitlines()[-1] if err.strip() else ''}")
 
         sql = (
             "CREATE TEMP TABLE macdev_proof (id integer PRIMARY KEY, note text NOT NULL);\n"
@@ -166,15 +180,15 @@ def main():
             mc_env,
             stdin_text=f"{env['MINIO_ROOT_USER']}\ninvalid-password-for-proof\n",
         )
-        rc_bad, _, _ = run([mc, "ls", f"macdevbad/{bucket}"], mc_env)
-        check("MinIO rejects wrong root password", rc_bad != 0, f"exit={rc_bad}")
+        rc_bad, _, err_bad = run([mc, "ls", f"macdevbad/{bucket}"], mc_env)
+        check("MinIO rejects wrong root password", rc_bad != 0 and rc_ls == 0, f"exit={rc_bad} positive_ls_exit={rc_ls} err={err_bad.strip()[:120]}")
 
     for container, cport, hport in [
         ("erpx-macdev-postgres-1", "5432", pg_port),
         ("erpx-macdev-minio-1", "9000", minio_port),
         ("erpx-macdev-minio-1", "9001", console_port),
     ]:
-        rc, out, err = run(["docker", "port", container, cport])
+        rc, out, err = run(["docker", "--context", args.context, "port", container, cport])
         expected = f"127.0.0.1:{hport}"
         check(
             f"loopback binding {container} {cport} -> {expected}",
@@ -188,7 +202,7 @@ def main():
         if pre_up_path.is_file()
         else []
     )
-    rc_ps, out_ps, _ = run(["docker", "ps", "--format", "{{.Names}}"])
+    rc_ps, out_ps, _ = run(["docker", "--context", args.context, "ps", "--format", "{{.Names}}"])
     running_now = {ln.strip() for ln in out_ps.splitlines() if ln.strip()} if rc_ps == 0 else set()
     still_running = [name for name in pre_up if name in running_now]
     missing_pre = [name for name in pre_up if name not in running_now]
@@ -196,7 +210,7 @@ def main():
     images = {}
     for container in ["erpx-macdev-postgres-1", "erpx-macdev-minio-1"]:
         rc_im, out_im, _ = run(
-            ["docker", "inspect", container, "--format", "{{.Config.Image}} {{.Image}}"]
+            ["docker", "--context", args.context, "inspect", container, "--format", "{{.Config.Image}} {{.Image}}"]
         )
         images[container] = out_im.strip() if rc_im == 0 else "unavailable"
 
@@ -206,7 +220,7 @@ def main():
         "# Mac development services evidence",
         "",
         f"- Generated (UTC): {datetime.now(timezone.utc).isoformat()}",
-        f"- Docker context: colima-erpx-foundation",
+        f"- Docker context: {args.context}",
         f"- Compose project: erpx-macdev",
         f"- Private env file: {secrets_path} (mode {mode}, git-ignored, values never printed)",
         f"- PostgreSQL container image (name + id): {images.get('erpx-macdev-postgres-1')}",

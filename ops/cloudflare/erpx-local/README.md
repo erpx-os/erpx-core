@@ -2,9 +2,11 @@
 
 ## Current operator state (verified — read this first)
 
-- The shared development connector is live in Docker on the
-  `colima-erpx-foundation` context (project `erpx-local-tunnel`,
-  [compose.yaml](compose.yaml)). The host connector `com.erpx.tunnel` is
+- The shared development connector is live in Docker on the explicit
+  `orbstack` context (project `erpx-local-tunnel`,
+  [compose.yaml](compose.yaml)), selected per command only after verifying
+  the endpoint is `unix://$HOME/.orbstack/run/docker.sock`; never the
+  global or default context. The host connector `com.erpx.tunnel` is
   disabled and unloaded. Run exactly one `erpx-local` connector at a
   time: never start a second tunnel as a steady-state backup, and never
   load the host connector while the Docker connector is live.
@@ -89,13 +91,16 @@ context.
   `/run/secrets/cloudflare/erpx-local.token` with `--token-file`. The secret
   value never appears in arguments or in environment variables or in the
   image or in logs. A single-file bind did not feed the non-root connector
-  in this Colima profile during earlier probes, so the directory mount is
-  required here.
-- The migration script stats the file and its parent before any start. It
+  in the retired Colima profile during earlier probes, so the directory
+  mount is required here.
+- Cutover-era note: the migration script stats the file and its parent before
+  any start in tracked source. It is retired Colima-pinned tooling (see
+  Check below); do not use it for daily OrbStack checks until a retarget
+  lands and is verified — the daily preflight is the Check block below. It
   requires the parent to hold only `erpx-local.token`. It derives the token
   directory from the file path. It derives the token user as the operator
   uid and gid.
-- Always pass `--token-file` explicitly with the working path in the script
+- Always pass `--token-file` explicitly with the working path in the manual
   commands below. If the token file does not exist yet, create the dedicated
   copy by hand. Stop if the parent directory holds any other file.
 - After rotating the token file, recreate the project. Remounting picks up
@@ -113,10 +118,15 @@ routine restart. Use Rollback below only to return to the host connector.
 ## Check the existing tunnel (read-only)
 
 Run host `launchctl` and `curl` checks on the host. Run the Docker check
-as the operator with the Foundation context. None of these change state.
+as the operator on the explicit `orbstack` context after verifying the
+local endpoint; never `docker context use`, never the global or default
+context. The block unsets inherited `DOCKER_HOST`/`DOCKER_CONTEXT` first
+(shell-local only) and gates `ps` on the exact endpoint. None of these
+change state.
 
 ```bash
-docker --context colima-erpx-foundation ps --filter name=erpx-local
+unset DOCKER_HOST DOCKER_CONTEXT
+test "$(docker --context orbstack context inspect -f '{{.Endpoints.docker.Host}}' orbstack)" = "unix://$HOME/.orbstack/run/docker.sock" && docker --context orbstack ps --filter name=erpx-local
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3100/api/health
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3197/api/health
 for h in acme.jesadakorn.com northstar.jesadakorn.com admin.jesadakorn.com account-dev-erpx.jesadakorn.com console-dev-erpx.jesadakorn.com
@@ -136,14 +146,12 @@ reports the service not loaded. A staging hostname, if the operator
 checks one, is likewise expected to return the generic 404. That still
 does not verify remote DNS deletion. See the current state above.
 
-For a full read-only preflight that also renders the Compose project,
-validates the dedicated token directory by stat only, and re-checks local
-and public health without changing anything. Always pass the working token
-file explicitly:
-
-```bash
-ops/macos/migrate-dev-tunnel.sh --check --token-file="$HOME/.config/erpx-development/erpx-local.token"
-```
+`ops/macos/migrate-dev-tunnel.sh` is cutover-era tooling and still pins
+the retired `colima-erpx-foundation` context in tracked source; do not
+use it for daily OrbStack checks until a retarget lands and is verified.
+The read-only daily preflight is the check block above: verified local
+endpoint, `ps`, local health, and public health, without changing
+anything.
 
 ## Restart the Docker connector
 
@@ -153,25 +161,34 @@ a tunnel restart. If either local health check fails, stop and hand that
 service to its owner.
 
 Run these commands from the repository root in one shell. The exports set
-the working token path for that shell only.
+the working token path for that shell only. Verify the local endpoint
+first and select the context per command; never `docker context use`,
+never export `DOCKER_CONTEXT` for this project, and unset any inherited
+`DOCKER_HOST`/`DOCKER_CONTEXT` first (first block line, shell-local only).
 
 ```bash
-export DOCKER_CONTEXT=colima-erpx-foundation
+unset DOCKER_HOST DOCKER_CONTEXT
 export ERPX_LOCAL_TUNNEL_TOKEN_DIR="$HOME/.config/erpx-development"
 export ERPX_LOCAL_TUNNEL_TOKEN_FILE="$HOME/.config/erpx-development/erpx-local.token"
 export ERPX_LOCAL_TUNNEL_USER="$(id -u):$(id -g)"
-docker --context colima-erpx-foundation compose -p erpx-local-tunnel -f ops/cloudflare/erpx-local/compose.yaml restart
-docker --context colima-erpx-foundation compose -p erpx-local-tunnel -f ops/cloudflare/erpx-local/compose.yaml ps
+test "$(docker --context orbstack context inspect -f '{{.Endpoints.docker.Host}}' orbstack)" = "unix://$HOME/.orbstack/run/docker.sock" && docker --context orbstack compose -p erpx-local-tunnel -f ops/cloudflare/erpx-local/compose.yaml restart && docker --context orbstack compose -p erpx-local-tunnel -f ops/cloudflare/erpx-local/compose.yaml ps
 ```
 
-If only standalone `docker-compose` is available, use it with the same
-project name and compose file.
+On this Mac use the plugin form as shown,
+`docker --context orbstack compose ...`, with the same project name and
+compose file (tracked precedent `ops/docker/erpx-local/run.sh` tries the
+plugin form first). The standalone `docker-compose --context ...` form
+is not a daily command here: its daemon honoring is unproven on this
+host. If the plugin form is unavailable it fails loudly before touching
+any container — stop and hand off; do not fall back to the standalone
+binary for these daily commands.
 
 After rotating the token file, recreate the project in the same shell so
-the new file is mounted.
+the new file is mounted. Gate it exactly like the restart block above:
 
 ```bash
-docker --context colima-erpx-foundation compose -p erpx-local-tunnel -f ops/cloudflare/erpx-local/compose.yaml up -d --force-recreate
+unset DOCKER_HOST DOCKER_CONTEXT
+test "$(docker --context orbstack context inspect -f '{{.Endpoints.docker.Host}}' orbstack)" = "unix://$HOME/.orbstack/run/docker.sock" && docker --context orbstack compose -p erpx-local-tunnel -f ops/cloudflare/erpx-local/compose.yaml up -d --force-recreate
 ```
 
 Wait until `ps` shows the tunnel as healthy. Then re-run the five public
@@ -186,48 +203,54 @@ you bootstrap it. Bootstrap alone does not clear a disabled override. Keep
 any overlap brief. While both connectors run, the edge may pick either one
 for each tunnel connection.
 
-Preferred path. The script bootstraps the host connector when it is not
-loaded. It then checks local health and public health. It then removes the
-Docker project.
+Preferred daily path is the manual equivalent below: enable and bootstrap
+the host connector, check local health and public health, then remove the
+Docker project on the explicit `orbstack` context.
+`ops/macos/migrate-dev-tunnel.sh --rollback` is cutover-era tooling and
+still pins the retired `colima-erpx-foundation` context in tracked
+source; do not rely on it for daily rollback until a retarget lands and
+is verified. The label is never enabled by the script; always enable it
+first.
 
-```bash
-sudo launchctl enable system/com.erpx.tunnel
-sudo ops/macos/migrate-dev-tunnel.sh --rollback --token-file="$HOME/.config/erpx-development/erpx-local.token"
-```
+Order:
 
-The script does not enable the label itself. Always enable the label first
-and pass the working token path explicitly. If the script reports that
-Docker removal is a manual step, do the down step below only after the
-health checks pass.
-
-Actual script order:
-
-1. Enable the label. This step is manual and comes before the script.
+1. Enable the label. This step is manual and comes first.
 2. Bootstrap the host connector if it is not loaded.
 3. Check local health on `3100` and `3197`.
 4. Wait for the five public health endpoints to return 200 and for
    `erpx-internal.jesadakorn.com` to return 404.
-5. Remove the Docker project with Compose down.
+5. Remove the Docker project with Compose down on `--context orbstack`.
 
-Manual equivalent in the same order:
+Daily manual path in that order:
 
 ```bash
-export DOCKER_CONTEXT=colima-erpx-foundation
+unset DOCKER_HOST DOCKER_CONTEXT
 export ERPX_LOCAL_TUNNEL_TOKEN_DIR="$HOME/.config/erpx-development"
 export ERPX_LOCAL_TUNNEL_TOKEN_FILE="$HOME/.config/erpx-development/erpx-local.token"
 export ERPX_LOCAL_TUNNEL_USER="$(id -u):$(id -g)"
-sudo launchctl enable system/com.erpx.tunnel
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.erpx.tunnel.plist
+test "$(docker --context orbstack context inspect -f '{{.Endpoints.docker.Host}}' orbstack)" = "unix://$HOME/.orbstack/run/docker.sock" && sudo launchctl enable system/com.erpx.tunnel && sudo launchctl bootstrap system /Library/LaunchDaemons/com.erpx.tunnel.plist
 launchctl print system/com.erpx.tunnel
 ```
 
 Stop here if bootstrap fails or the service does not print as loaded.
-Leave the Docker connector running in that case. Check the five public
-health endpoints and the retired hostname. Check local health on `3100`
-and `3197`. Only then remove the Docker project.
+Leave the Docker connector running in that case. Observe the local and
+public codes first (host-only, no Docker); run the `down` block below
+only after observing 200 on both local checks and all five public checks
+and 404 on the retired hostname:
 
 ```bash
-docker --context colima-erpx-foundation compose -p erpx-local-tunnel -f ops/cloudflare/erpx-local/compose.yaml down
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3100/api/health
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3197/api/health
+for h in acme.jesadakorn.com northstar.jesadakorn.com admin.jesadakorn.com account-dev-erpx.jesadakorn.com console-dev-erpx.jesadakorn.com
+do
+  curl -s -o /dev/null -w "$h %{http_code}\n" "https://$h/api/health"
+done
+curl -s -o /dev/null -w '%{http_code}\n' https://erpx-internal.jesadakorn.com/api/health
+```
+
+```bash
+unset DOCKER_HOST DOCKER_CONTEXT
+test "$(docker --context orbstack context inspect -f '{{.Endpoints.docker.Host}}' orbstack)" = "unix://$HOME/.orbstack/run/docker.sock" && docker --context orbstack compose -p erpx-local-tunnel -f ops/cloudflare/erpx-local/compose.yaml down
 ```
 
 Then verify the Docker project is down. Verify exactly one connector is
