@@ -1865,3 +1865,269 @@ async fn money_batch_encoded_row_persists_retry_and_rollback_postgres() {
     })
     .await;
 }
+
+fn batch500_row(source_type: &str, amount_kind: &str, source_id: &str) -> Vec<Value> {
+    vec![
+        json!("co"),
+        json!(source_type),
+        json!(source_id),
+        json!(amount_kind),
+        json!("2026-11-01"),
+        json!("USD"),
+        json!(2),
+        json!("1"),
+        json!("1"),
+        Value::Null,
+        json!(false),
+        json!(1_000_000_000_000_i64),
+    ]
+}
+
+fn batch500_values(
+    source_type: &str,
+    amount_kind: &str,
+    tail: &str,
+    prefix: &str,
+    rows: usize,
+) -> Vec<Value> {
+    let mut values = Vec::with_capacity(rows * 12);
+    for index in 0..rows {
+        values.extend(batch500_row(
+            source_type,
+            amount_kind,
+            &format!("{prefix}{index}:{tail}"),
+        ));
+    }
+    values
+}
+
+async fn batch500_type_totals(pool: &DatabasePool, source_type: &str) -> (i64, String) {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let row = sqlx::query(
+        "SELECT count(*) AS n, coalesce(sum(amount_units),0)::text AS amount \
+         FROM money_transaction_snapshots WHERE company_id=$1 AND source_type=$2",
+    )
+    .bind("co")
+    .bind(source_type)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let n: i64 = row.get("n");
+    let amount: String = row.get("amount");
+    (n, amount)
+}
+
+async fn batch500_row_state(
+    pool: &DatabasePool,
+    source_id: &str,
+) -> (String, String, String, String, String, String, String, i64) {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let row = sqlx::query(
+        "SELECT source_type,source_id,amount_kind,currency,transaction_date::text AS day,amount_units::text AS amount,usd_units::text AS usd,captured_at FROM money_transaction_snapshots WHERE company_id=$1 AND source_id=$2",
+    )
+    .bind("co")
+    .bind(source_id)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    (
+        row.get("source_type"),
+        row.get("source_id"),
+        row.get("amount_kind"),
+        row.get("currency"),
+        row.get("day"),
+        row.get("amount"),
+        row.get("usd"),
+        row.get("captured_at"),
+    )
+}
+
+#[tokio::test]
+async fn money_batch_500_per_encoding_persists_retry_last_row_rollback_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let thai = "\u{0e01}".repeat(100);
+        let thai_tail = "\u{0e01}".repeat(196);
+        let control = "\u{1}".repeat(100);
+        let control_tail = "\u{1}".repeat(190);
+        let emoji = "\u{1f600}".repeat(50);
+        let emoji_tail = "\u{1f600}".repeat(98);
+        let segments = [
+            (
+                thai.as_str(),
+                thai.as_str(),
+                thai_tail.as_str(),
+                "money-batch-thai-key",
+            ),
+            (
+                control.as_str(),
+                control.as_str(),
+                control_tail.as_str(),
+                "money-batch-control-key",
+            ),
+            (
+                emoji.as_str(),
+                emoji.as_str(),
+                emoji_tail.as_str(),
+                "money-batch-emoji-key",
+            ),
+        ];
+        let mut batches = Vec::new();
+        for (source_type, amount_kind, tail, key) in segments {
+            batches.push((
+                batch500_values(source_type, amount_kind, tail, "", 500),
+                source_type,
+                amount_kind,
+                key,
+            ));
+        }
+        assert_eq!(totals48(&pool, "co").await, (0, "0".to_owned()));
+        for (values, _, _, key) in &batches {
+            assert_eq!(values.len(), 6000);
+            assert_eq!(ledger48(&pool, key).await, (0, 0, 0));
+        }
+        let thai_values = batches[0].0.clone();
+        let control_values = batches[1].0.clone();
+        let emoji_values = batches[2].0.clone();
+        let thai_key = batches[0].3.to_owned();
+        let control_key = batches[1].3.to_owned();
+        let emoji_key = batches[2].3.to_owned();
+        let committed: Result<u64, PgTransactionError<BusinessError>> =
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), move |connection| {
+                    let thai_values = thai_values.clone();
+                    let control_values = control_values.clone();
+                    let emoji_values = emoji_values.clone();
+                    let thai_key = thai_key.clone();
+                    let control_key = control_key.clone();
+                    let emoji_key = emoji_key.clone();
+                    Box::pin(async move {
+                        let mut rows = 0;
+                        rows += exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            thai_values,
+                            &thai_key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        rows += exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            control_values,
+                            &control_key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        rows += exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            emoji_values,
+                            &emoji_key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        Ok(rows)
+                    })
+                })
+                .await;
+        assert_eq!(committed.unwrap(), 1500);
+        for (source_type, amount_kind, tail, key) in segments {
+            assert_eq!(
+                batch500_type_totals(&pool, source_type).await,
+                (500, "500".to_owned())
+            );
+            assert_eq!(ledger48(&pool, key).await, (1, 1, 1));
+            for index in [0, 250, 499] {
+                let source_id = format!("{index}:{tail}");
+                assert_eq!(count48(&pool, &source_id).await, 1);
+                assert_eq!(
+                    batch500_row_state(&pool, &source_id).await,
+                    (
+                        source_type.to_owned(),
+                        source_id.clone(),
+                        amount_kind.to_owned(),
+                        "USD".to_owned(),
+                        "2026-11-01".to_owned(),
+                        "1".to_owned(),
+                        "1".to_owned(),
+                        1_000_000_000_000_i64,
+                    )
+                );
+            }
+        }
+        assert_eq!(totals48(&pool, "co").await, (1500, "1500".to_owned()));
+        for (index, (_, _, _, key)) in segments.iter().enumerate() {
+            let retry = exec48(
+                &pool,
+                "money_snapshot_batch_insert",
+                batches[index].0.clone(),
+                key,
+                "maker-1",
+                "assign-maker",
+            )
+            .await;
+            assert_unavailable48(&retry);
+        }
+        assert_eq!(totals48(&pool, "co").await, (1500, "1500".to_owned()));
+        for (source_type, _, _, key) in segments {
+            assert_eq!(
+                batch500_type_totals(&pool, source_type).await,
+                (500, "500".to_owned())
+            );
+            assert_eq!(ledger48(&pool, key).await, (1, 1, 1));
+        }
+        let rollback_key = "money-batch-rollback-key";
+        let rollback_last_key = "money-batch-rollback-last-key";
+        let rollback_first = batch500_values(&thai, &thai, &thai_tail, "r", 499);
+        let rollback_first_id = format!("r0:{thai_tail}");
+        let rollback_last = batch500_row(&thai, &thai, &rollback_first_id);
+        let unit_key = rollback_key.to_owned();
+        let unit_last_key = rollback_last_key.to_owned();
+        let rolled: Result<u64, PgTransactionError<BusinessError>> =
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), move |connection| {
+                    let rollback_first = rollback_first.clone();
+                    let rollback_last = rollback_last.clone();
+                    let unit_key = unit_key.clone();
+                    let unit_last_key = unit_last_key.clone();
+                    Box::pin(async move {
+                        exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            rollback_first,
+                            &unit_key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            rollback_last,
+                            &unit_last_key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        Ok(500_u64)
+                    })
+                })
+                .await;
+        assert_unavailable48(&rolled);
+        assert_eq!(count48(&pool, &rollback_first_id).await, 0);
+        assert_eq!(count48(&pool, &format!("r250:{thai_tail}")).await, 0);
+        assert_eq!(count48(&pool, &format!("r498:{thai_tail}")).await, 0);
+        assert_eq!(ledger48(&pool, rollback_key).await, (0, 0, 0));
+        assert_eq!(ledger48(&pool, rollback_last_key).await, (0, 0, 0));
+        assert_eq!(
+            batch500_type_totals(&pool, &thai).await,
+            (500, "500".to_owned())
+        );
+        assert_eq!(totals48(&pool, "co").await, (1500, "1500".to_owned()));
+    })
+    .await;
+}
