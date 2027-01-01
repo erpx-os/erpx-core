@@ -102,7 +102,7 @@ pub fn parse_workspace(body: &str) -> Result<CatalogWorkspace, CatalogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plans::revise::latest_revision;
+    use crate::port::model::latest_revision;
 
     fn workspace_body() -> String {
         serde_json::json!({

@@ -1,6 +1,4 @@
-use crate::port::CatalogError;
-
-use super::revise::ReviseInput;
+use crate::port::model::{CatalogError, ReviseInput};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviseIntent {

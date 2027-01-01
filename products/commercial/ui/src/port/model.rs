@@ -46,6 +46,23 @@ pub struct CatalogWorkspace {
     pub can_manage: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviseInput {
+    pub expected_version: i64,
+    pub reason: String,
+    pub plan_id: String,
+    pub support_satang: i64,
+    pub plan_revision: i64,
+}
+
+pub fn latest_revision(plans: &[CatalogPlan], plan_id: &str) -> Option<i64> {
+    plans
+        .iter()
+        .filter(|plan| plan.id == plan_id)
+        .map(|plan| plan.revision)
+        .max()
+}
+
 pub fn latest_plans(plans: &[CatalogPlan]) -> Vec<CatalogPlan> {
     let mut latest: BTreeMap<String, CatalogPlan> = BTreeMap::new();
     for plan in plans {
@@ -67,7 +84,7 @@ pub fn latest_plans(plans: &[CatalogPlan]) -> Vec<CatalogPlan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plans::revise::{ReviseInput, latest_revision, revise_body, revise_key};
+    use crate::plans::revise::{revise_body, revise_key};
     use erpx_client::wire::valid_command_key;
     use serde_json::Value;
 

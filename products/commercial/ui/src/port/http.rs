@@ -3,9 +3,9 @@ use erpx_client::wire::{error_code, error_message, escape, valid_command_key};
 use erpx_client::{Context, Transport};
 use serde_json::Value;
 
-use crate::plans::revise::{ReviseInput, revise_body};
+use crate::plans::revise::revise_body;
 
-use super::model::{CatalogError, CatalogWorkspace};
+use super::model::{CatalogError, CatalogWorkspace, ReviseInput};
 use super::traits::{CatalogCommand, CatalogQuery, Fut};
 use super::wire::{malformed, parse_workspace};
 
@@ -323,10 +323,12 @@ mod tests {
         assert!(calls[0].2.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case("idempotency-key") && value == &key
         }));
-        assert!(calls[0]
-            .2
-            .iter()
-            .any(|(name, value)| name == "content-type" && value == "application/json"));
+        assert!(
+            calls[0]
+                .2
+                .iter()
+                .any(|(name, value)| name == "content-type" && value == "application/json")
+        );
         let body: Value = serde_json::from_str(&calls[0].3).unwrap();
         assert_eq!(body["supportSatang"], 180_000);
         assert_eq!(

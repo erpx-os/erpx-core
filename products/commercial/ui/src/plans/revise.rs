@@ -1,25 +1,10 @@
 use erpx_client::wire::command_key;
 
-use crate::port::{CatalogError, CatalogPlan, CatalogWorkspace, PLAN_IDS};
+pub use crate::port::model::{ReviseInput, latest_revision};
+
+use crate::port::model::{CatalogError, CatalogWorkspace, PLAN_IDS};
 
 use super::view::amount_satang;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReviseInput {
-    pub expected_version: i64,
-    pub reason: String,
-    pub plan_id: String,
-    pub support_satang: i64,
-    pub plan_revision: i64,
-}
-
-pub fn latest_revision(plans: &[CatalogPlan], plan_id: &str) -> Option<i64> {
-    plans
-        .iter()
-        .filter(|plan| plan.id == plan_id)
-        .map(|plan| plan.revision)
-        .max()
-}
 
 fn js_trim(value: &str) -> &str {
     value.trim_matches(|character: char| {
@@ -120,7 +105,7 @@ pub(crate) fn revise_input_for(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::port::CatalogPlan;
+    use crate::port::model::CatalogPlan;
 
     #[test]
     fn revise_input_rejects_workspace_without_account_version() {
