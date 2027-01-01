@@ -3633,6 +3633,182 @@ async fn billing_refund_bank_confirmation_postgres_legs() {
 }
 
 #[tokio::test]
+async fn billing_refund_revoked_originator_confirmation_postgres_legs() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let input = RefundConfirmationInput {
+            expected_version: 1,
+            bank_transaction_id: "bank-nrev24".to_owned(),
+            bank_version: 1,
+            period_id: "per-1".to_owned(),
+            bank_reference: "BKREF-N24".to_owned(),
+            evidence: "Statement line matched".to_owned(),
+            attachment_set_ids: Vec::new(),
+        };
+        let key = CommandKey::new("nrev24-confirm-001").unwrap();
+        let ports = RefundCommandPorts::default();
+        let treasury = refund_treasury();
+        let facts = refund_treasury_facts();
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let mut tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_billing_corrections(id,company_id,billing_run_id,invoice_id,number,entry_date,period_id,input_json,result_json,source_hash,source_json,subtotal_minor,tax_minor,total_minor,credited_minor,refund_minor,status,prepared_by,reason,created_at,updated_at) VALUES ('corr-nrev24','co','bill-1','inv-1','BC-N24','2026-06-15','per-1','{}','{}','corr-nrev24-hash','{}',10000,0,10000,0,10000,'draft','maker-1','Bank confirmation fixture',1,1); \
+             INSERT INTO finance_refund_obligations(id,company_id,branch_id,department_id,return_id,billing_correction_id,invoice_id,party_id,direction,currency,chart_id,balance_account_id,amount_minor,outstanding_minor,status,beneficiary_name,beneficiary_account,approval_reason,created_by,approved_by,approved_at,version,created_at,updated_at) VALUES ('ref-nrev24','co',NULL,NULL,NULL,'corr-nrev24','inv-1','cust-1','outgoing','THB','ch-1','acc-rec',4000,4000,'approved','Beneficiary','123-456','Verified beneficiary','maker-1','approver-1',2,2,1,1); \
+             INSERT INTO finance_refund_instructions(id,obligation_id,company_id,amount_minor,planned_date,bank_account,cash_account_id,status,export_hash,export_command_id,exported_at,bank_reference,evidence,payment_id,bank_transaction_id,prepared_by,resolved_by,version,created_at,updated_at) VALUES ('rins-nrev24','ref-nrev24','co',4000,'2026-06-01','bank-acc-1','acc-def','exported','export-hash-nrev24',NULL,NULL,NULL,NULL,NULL,NULL,'treasury-1',NULL,1,1,1); \
+             INSERT INTO finance_bank_statements(id,company_id,bank_account,statement_number,statement_date,opening_minor,closing_minor,status,source_hash,version,imported_by,created_at) VALUES ('stmt-nrev24','co','bank-acc-1','ST-N24','2026-06-02',0,-4000,'imported','stmt-hash-nrev24',1,'treasury-1',1); \
+             INSERT INTO finance_bank_transactions(id,statement_id,company_id,transaction_date,external_id,description,amount_minor,currency,match_status,matched_type,matched_id,version) VALUES ('bank-nrev24','stmt-nrev24','co','2026-06-02','ext-nrev24-1','Refund payout',-4000,'THB','unmatched',NULL,NULL,1);",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        lock_finance_refund_command_sources(&mut tx).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-nrev24','co','THB','2026-01-01',36,'maker-1',1,'');",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let revoked = sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='assign-maker' AND company_id='co'",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        let confirmed = confirm_refund_instruction(
+            &mut tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-nrev24",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(confirmed.id, "rins-nrev24");
+        assert_eq!(confirmed.status, "confirmed");
+        assert_eq!(confirmed.version, 2);
+        assert_eq!(confirmed.payment_id, "refund-payment-nrev24-confirm-001");
+        assert_eq!(confirmed.bank_transaction_id, "bank-nrev24");
+        assert_eq!(confirmed.fx_journal_id, None);
+        assert_eq!(confirmed.base_carrying_minor, 4000);
+        assert_eq!(confirmed.cash_base_minor, 4000);
+        assert_eq!(confirmed.realized_fx_minor, 0);
+        let settled: (String, i64, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version FROM finance_refund_obligations WHERE id='ref-nrev24'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(settled, ("settled".to_owned(), 0, 3));
+        let deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,user_id,record_version FROM staff_notifications WHERE record_type='refund' AND record_id='ref-nrev24' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            deliveries,
+            vec![(
+                "nrev24-confirm-001-approver-1".to_owned(),
+                "approver-1".to_owned(),
+                3,
+            )]
+        );
+        let approver_staff: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE record_type='refund' AND record_id='ref-nrev24' AND user_id='approver-1' AND message='Refund bank evidence matched: review the remaining obligation'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(approver_staff, 1);
+        let maker_staff: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE record_type='refund' AND record_id='ref-nrev24' AND user_id='maker-1' AND message='Refund bank evidence matched: review the remaining obligation'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(maker_staff, 0);
+        tx.commit().await.unwrap();
+        let mut replay_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut replay_tx)
+            .await
+            .unwrap();
+        let replayed = confirm_refund_instruction(
+            &mut replay_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-nrev24",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, confirmed);
+        let after: (String, i64, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version FROM finance_refund_obligations WHERE id='ref-nrev24'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(after, settled);
+        let after_deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,user_id,record_version FROM staff_notifications WHERE record_type='refund' AND record_id='ref-nrev24' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+        )
+        .fetch_all(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(after_deliveries, deliveries);
+        let maker_after_replay: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE record_type='refund' AND record_id='ref-nrev24' AND user_id='maker-1'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(maker_after_replay, 0);
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='nrev24-confirm-001' AND operation='finance.refund.confirm'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count, 1);
+        let matched: (String, Option<String>, i64, String, i64) = sqlx::query_as(
+            "SELECT t.match_status,t.matched_id,t.version,i.status,i.version FROM finance_bank_transactions t JOIN finance_refund_instructions i ON i.bank_transaction_id=t.id WHERE t.id='bank-nrev24'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            matched,
+            (
+                "matched".to_owned(),
+                Some("refund-payment-nrev24-confirm-001".to_owned()),
+                2,
+                "confirmed".to_owned(),
+                2,
+            )
+        );
+    })
+    .await;
+}
+
+
+#[tokio::test]
 async fn billing_refund_prepare_instruction_postgres_legs() {
     fixture::with_database(4, |pool| async move {
         seed(&pool).await;
