@@ -726,7 +726,13 @@ where
     ];
     let outcome = execute_command(RECEIPT_KIND, values, command.as_str(), now, &mut repository)
         .await
-        .map_err(Error::from)?;
+        .map_err(|error| {
+            if error.code == "FINANCE_OWNER_WRITE_UNAVAILABLE" {
+                unavailable()
+            } else {
+                Error::from(error)
+            }
+        })?;
     if outcome.result.as_ref() != Some(&expected) {
         return Err(unavailable());
     }

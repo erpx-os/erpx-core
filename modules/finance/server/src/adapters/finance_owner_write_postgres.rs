@@ -70,7 +70,7 @@ use erpx_collaboration_server::public::notification_statement::{
 };
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, Connection, PgConnection};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 
 /// Adapter bound to one caller-owned connection and resolved Company for the
 /// lifetime of a command.
@@ -1778,6 +1778,115 @@ fn parent_insert_denial(kind: &str, affected: u64) -> Option<BusinessError> {
     }
 }
 
+struct StoredReceipt {
+    operation: String,
+    actor_id: String,
+    request_hash: String,
+    record_id: String,
+    result_json: Option<String>,
+    authority_json: Option<String>,
+}
+
+fn expected_receipt_facts(
+    envelope: &OwnerWriteEnvelope,
+    kind: &str,
+    key: &str,
+) -> (String, Option<String>, String) {
+    (
+        envelope
+            .operation
+            .clone()
+            .unwrap_or_else(|| format!("finance.owner.{kind}")),
+        envelope.request_hash.clone(),
+        envelope.record_id.clone().unwrap_or_else(|| key.to_owned()),
+    )
+}
+
+fn present_receipt_error(
+    stored: &StoredReceipt,
+    operation: &str,
+    actor_id: &str,
+    request_hash: Option<&str>,
+    record_id: &str,
+    result: Option<&Value>,
+    authority: Option<&Value>,
+) -> BusinessError {
+    let result_matches = match result {
+        None => true,
+        Some(expected) => {
+            let Some(text) = stored.result_json.as_deref() else {
+                return unavailable();
+            };
+            let Ok(stored_result) = serde_json::from_str::<Value>(text) else {
+                return unavailable();
+            };
+            stored_result == *expected
+        }
+    };
+    let authority_matches = match authority {
+        None => true,
+        Some(expected) => {
+            let Some(text) = stored.authority_json.as_deref() else {
+                return unavailable();
+            };
+            let Ok(stored_authority) = serde_json::from_str::<Value>(text) else {
+                return unavailable();
+            };
+            stored_authority == *expected
+        }
+    };
+    let hash_matches = match request_hash {
+        None => true,
+        Some(expected) => stored.request_hash == expected,
+    };
+    if stored.operation == operation
+        && stored.actor_id == actor_id
+        && hash_matches
+        && stored.record_id == record_id
+        && result_matches
+        && authority_matches
+    {
+        BusinessError::new(
+            FailureKind::Conflict,
+            "CONFLICT",
+            "The record changed, a reference is unavailable, or this value already exists. Refresh and review again.",
+        )
+    } else {
+        BusinessError::new(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_CONFLICT",
+            "This command key belongs to a different request.",
+        )
+    }
+}
+
+async fn read_stored_receipt(
+    connection: &mut PgConnection,
+    key: &str,
+) -> Result<Option<StoredReceipt>, BusinessError> {
+    let key_literal = quote(key)?;
+    let row = sqlx::query(AssertSqlSafe(format!(
+        "SELECT operation,actor_id,request_hash,record_id,result_json::text AS result_json,authority_json::text AS authority_json \
+         FROM command_receipts WHERE command_id={key_literal}"
+    )))
+    .fetch_optional(connection)
+    .await
+    .map_err(statement_error)?;
+    row.map(|row| {
+        Ok(StoredReceipt {
+            operation: row.try_get("operation").map_err(statement_error)?,
+            actor_id: row.try_get("actor_id").map_err(statement_error)?,
+            request_hash: row
+                .try_get("request_hash")
+                .map_err(statement_error)?,
+            record_id: row.try_get("record_id").map_err(statement_error)?,
+            result_json: row.try_get("result_json").map_err(statement_error)?,
+            authority_json: row.try_get("authority_json").map_err(statement_error)?,
+        })
+    })
+    .transpose()
+}
+
 fn parent_select_insert(kind: &str) -> Option<(&'static str, &'static [usize])> {
     match kind {
         "finance_stmt_29" | "finance_stmt_32" | "expense_reversal_lines" => {
@@ -1908,6 +2017,22 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
                 ));
             }
             validate(kind, &values)?;
+            if self.envelope.present() {
+                self.envelope.validate()?;
+                if let Some(stored) = read_stored_receipt(&mut *self.connection, key).await? {
+                    let (operation, request_hash, record_id) =
+                        expected_receipt_facts(&self.envelope, kind, key);
+                    return Err(present_receipt_error(
+                        &stored,
+                        &operation,
+                        &self.actor_user,
+                        request_hash.as_deref(),
+                        &record_id,
+                        self.envelope.result.as_ref(),
+                        self.envelope.authority.as_ref(),
+                    ));
+                }
+            }
             let collaboration = collaboration_statements(
                 &mut *self.connection,
                 &self.company,
@@ -1958,15 +2083,12 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             // path as the DML and never sends a text bind where jsonb is expected.
             let envelope = self.envelope.clone();
             envelope.validate()?;
-            let operation_text = envelope
-                .operation
-                .unwrap_or_else(|| format!("finance.owner.{kind}"));
-            let hash_text = envelope
-                .request_hash
-                .unwrap_or_else(|| format!("{kind}:{key}:{now}"));
-            let record_text = envelope.record_id.unwrap_or_else(|| key.to_owned());
+            let (operation_text, hash_fact, record_text) =
+                expected_receipt_facts(&envelope, kind, key);
+            let hash_text = hash_fact.unwrap_or_else(|| format!("{kind}:{key}:{now}"));
             let result_text = envelope
                 .result
+                .clone()
                 .map(|value| value.to_string())
                 .unwrap_or_else(|| {
                     serde_json::json!({"ok":true,"kind":kind,"rows":rows}).to_string()
@@ -1983,7 +2105,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             let actor_assignment = quote(&self.actor_assignment)?;
             let attribution = format!("{}::jsonb", quote(&result_text)?);
             let authority = quote(&authority_text)?;
-            sqlx::query(AssertSqlSafe(format!(
+            let receipt_insert = sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
                  VALUES({key_literal},{operation},{actor_user},{request_hash},{record_literal},{attribution},{now},{authority}) \
                  ON CONFLICT(command_id) DO NOTHING"
@@ -1991,6 +2113,24 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             .execute(&mut *self.connection)
             .await
             .map_err(statement_error)?;
+            if self.envelope.present() && receipt_insert.rows_affected() == 0 {
+                match read_stored_receipt(&mut *self.connection, key).await? {
+                    Some(stored) => {
+                        let (operation, request_hash, record_id) =
+                            expected_receipt_facts(&self.envelope, kind, key);
+                        return Err(present_receipt_error(
+                            &stored,
+                            &operation,
+                            &self.actor_user,
+                            request_hash.as_deref(),
+                            &record_id,
+                            self.envelope.result.as_ref(),
+                            self.envelope.authority.as_ref(),
+                        ));
+                    }
+                    None => return Err(unavailable()),
+                }
+            }
 
             sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO audit_events(id,command_id,actor_id,assignment_id,action,record_type,record_id,record_version,purpose,created_at,authority_json) \
@@ -2362,6 +2502,172 @@ mod tests {
         }
         assert!(parent_insert_denial("finance_stmt_1", 0).is_none());
         assert!(parent_insert_denial("run_insert", 0).is_none());
+    }
+
+    #[test]
+    fn present_receipt_error_distinguishes_exact_and_mismatched_receipts() {
+        let stored = StoredReceipt {
+            operation: "money.preference.set".to_owned(),
+            actor_id: "user-1".to_owned(),
+            request_hash: "a".repeat(64),
+            record_id: "company:user".to_owned(),
+            result_json: Some("{ \"currency\" : \"THB\" }".to_owned()),
+            authority_json: Some("{\"role\":\"maker\",\"companyId\":\"co\"}".to_owned()),
+        };
+        let result = json!({"currency": "THB"});
+        let authority = json!({"companyId": "co", "role": "maker"});
+        let hash = "a".repeat(64);
+        let error = present_receipt_error(
+            &stored,
+            "money.preference.set",
+            "user-1",
+            Some(&hash),
+            "company:user",
+            Some(&result),
+            Some(&authority),
+        );
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "CONFLICT");
+        for (hash_ask, result_ask, authority_ask) in [
+            (None, None, None),
+            (Some(hash.as_str()), None, None),
+            (None, Some(&result), None),
+            (None, None, Some(&authority)),
+            (Some(hash.as_str()), Some(&result), Some(&authority)),
+        ] {
+            let error = present_receipt_error(
+                &stored,
+                "money.preference.set",
+                "user-1",
+                hash_ask,
+                "company:user",
+                result_ask,
+                authority_ask,
+            );
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "CONFLICT");
+        }
+        let stored_other_hash = StoredReceipt {
+            operation: "money.preference.set".to_owned(),
+            actor_id: "user-1".to_owned(),
+            request_hash: "c".repeat(64),
+            record_id: "company:user".to_owned(),
+            result_json: Some(json!({"currency": "THB"}).to_string()),
+            authority_json: Some(json!({"companyId": "co", "role": "maker"}).to_string()),
+        };
+        let error = present_receipt_error(
+            &stored_other_hash,
+            "money.preference.set",
+            "user-1",
+            None,
+            "company:user",
+            Some(&result),
+            Some(&authority),
+        );
+        assert_eq!(error.code, "CONFLICT");
+        let wrong_result = json!({"currency": "USD"});
+        let wrong_authority = json!({"companyId": "other", "role": "maker"});
+        let wrong_hash = "b".repeat(64);
+        for error in [
+            present_receipt_error(
+                &stored,
+                "money.preference.set",
+                "user-2",
+                Some(&hash),
+                "company:user",
+                Some(&result),
+                Some(&authority),
+            ),
+            present_receipt_error(
+                &stored,
+                "money.preference.set",
+                "user-1",
+                Some(&wrong_hash),
+                "company:user",
+                Some(&result),
+                Some(&authority),
+            ),
+            present_receipt_error(
+                &stored,
+                "money.preference.set",
+                "user-1",
+                Some(&hash),
+                "company:other",
+                Some(&result),
+                Some(&authority),
+            ),
+            present_receipt_error(
+                &stored,
+                "money.preference.set",
+                "user-1",
+                Some(&hash),
+                "company:user",
+                Some(&wrong_result),
+                Some(&authority),
+            ),
+            present_receipt_error(
+                &stored,
+                "money.preference.set",
+                "user-1",
+                Some(&hash),
+                "company:user",
+                Some(&result),
+                Some(&wrong_authority),
+            ),
+        ] {
+            assert_eq!(error.kind, FailureKind::Conflict);
+            assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+        }
+        let stored_null_result = StoredReceipt {
+            operation: "money.preference.set".to_owned(),
+            actor_id: "user-1".to_owned(),
+            request_hash: "a".repeat(64),
+            record_id: "company:user".to_owned(),
+            result_json: None,
+            authority_json: Some(json!({"companyId": "co", "role": "maker"}).to_string()),
+        };
+        let error = present_receipt_error(
+            &stored_null_result,
+            "money.preference.set",
+            "user-1",
+            Some(&hash),
+            "company:user",
+            Some(&result),
+            Some(&authority),
+        );
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
+        let error = present_receipt_error(
+            &stored_null_result,
+            "money.preference.set",
+            "user-1",
+            Some(&hash),
+            "company:user",
+            None,
+            Some(&authority),
+        );
+        assert_eq!(error.code, "CONFLICT");
+    }
+
+    #[test]
+    fn expected_receipt_facts_mirror_writer_defaults() {
+        let envelope = OwnerWriteEnvelope::default();
+        assert_eq!(
+            expected_receipt_facts(&envelope, "finance_stmt_1", "key-1"),
+            (
+                "finance.owner.finance_stmt_1".to_owned(),
+                None,
+                "key-1".to_owned(),
+            )
+        );
+        let envelope = OwnerWriteEnvelope {
+            request_hash: Some("a".repeat(64)),
+            ..OwnerWriteEnvelope::default()
+        };
+        assert_eq!(
+            expected_receipt_facts(&envelope, "finance_stmt_1", "key-1").1,
+            Some("a".repeat(64))
+        );
     }
 
     #[test]
