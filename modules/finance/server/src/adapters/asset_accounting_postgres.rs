@@ -20,7 +20,6 @@
 //! (`commit_activate`/`commit_disposal`). The session authority and the
 //! posting-setup (configuration) prerequisite are likewise traits with
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
@@ -492,7 +491,6 @@ pub struct PgAssetAccountingPorts {
     options: PgAssetAccountingPortsOptions,
     slot: Arc<tokio::sync::Mutex<Option<Transaction<'static, sqlx::Postgres>>>>,
     gate: Arc<tokio::sync::Mutex<()>>,
-    id_counter: AtomicI64,
 }
 
 impl PgAssetAccountingPorts {
@@ -503,7 +501,6 @@ impl PgAssetAccountingPorts {
             options,
             slot: Arc::new(tokio::sync::Mutex::new(None)),
             gate: Arc::new(tokio::sync::Mutex::new(())),
-            id_counter: AtomicI64::new(0),
         }
     }
 
@@ -514,8 +511,21 @@ impl PgAssetAccountingPorts {
             options: PgAssetAccountingPortsOptions::default(),
             slot: Arc::new(tokio::sync::Mutex::new(None)),
             gate: Arc::new(tokio::sync::Mutex::new(())),
-            id_counter: AtomicI64::new(0),
         }
+    }
+
+    async fn connection_ready_on(connection: &mut PgConnection) -> Result<(), BusinessError> {
+        if !connection.is_in_transaction() {
+            return Err(unavailable());
+        }
+        let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| unavailable())?;
+        if isolation != "serializable" {
+            return Err(unavailable());
+        }
+        Ok(())
     }
 
     async fn connection_ready(&self) -> Result<(), BusinessError> {
@@ -523,17 +533,7 @@ impl PgAssetAccountingPorts {
         let Some(connection) = slot.as_mut() else {
             return Err(unavailable());
         };
-        if !connection.is_in_transaction() {
-            return Err(unavailable());
-        }
-        let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
-            .fetch_one(&mut **connection)
-            .await
-            .map_err(|_| unavailable())?;
-        if isolation != "serializable" {
-            return Err(unavailable());
-        }
-        Ok(())
+        Self::connection_ready_on(&mut **connection).await
     }
 
     /// Row guard realized on the unit connection (the TS `assetGuards`
@@ -583,6 +583,35 @@ impl PgAssetAccountingPorts {
     /// Run one admitted `collab_asset_*` plan plus its receipt envelope on
     /// the slot connection. This locks the slot briefly per commit.
     #[allow(clippy::too_many_arguments)]
+    async fn execute_plan_on(
+        &self,
+        connection: &mut PgConnection,
+        kind: &'static str,
+        values: Vec<Value>,
+        key: &str,
+        now: i64,
+        actor: &AssetAccountingActor,
+        operation: &str,
+        record_id: &str,
+        input: &Value,
+        result: Value,
+    ) -> Result<Value, BusinessError> {
+        let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
+        let mut repository = PgFinanceOwnerWriteRepository::new(&mut *connection, company);
+        let envelope = repository.envelope_mut();
+        envelope.operation = Some(operation.to_owned());
+        envelope.record_id = Some(record_id.to_owned());
+        envelope.request_hash = Some(preflight_hash(key, operation, record_id, input));
+        envelope.result = Some(result.clone());
+        envelope.authority = Some(json!({
+            "companyId": actor.company_id,
+            "userId": actor.user_id,
+        }));
+        execute_command(kind, values, key, now, &mut repository).await?;
+        Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn execute_plan(
         &self,
         kind: &'static str,
@@ -595,23 +624,23 @@ impl PgAssetAccountingPorts {
         input: &Value,
         result: Value,
     ) -> Result<Value, BusinessError> {
-        let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
         let mut slot = self.slot.lock().await;
         let Some(connection) = slot.as_mut() else {
             return Err(unavailable());
         };
-        let mut repository = PgFinanceOwnerWriteRepository::new(connection, company);
-        let envelope = repository.envelope_mut();
-        envelope.operation = Some(operation.to_owned());
-        envelope.record_id = Some(record_id.to_owned());
-        envelope.request_hash = Some(preflight_hash(key, operation, record_id, input));
-        envelope.result = Some(result.clone());
-        envelope.authority = Some(json!({
-            "companyId": actor.company_id,
-            "userId": actor.user_id,
-        }));
-        execute_command(kind, values, key, now, &mut repository).await?;
-        Ok(result)
+        self.execute_plan_on(&mut **connection, kind, values, key, now, actor, operation, record_id, input, result).await
+    }
+
+    async fn record_decision_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        record: AssetDecisionRecord<'_>,
+    ) -> Result<(), BusinessError> {
+        let Some(port) = &self.options.decision else {
+            return Err(unavailable());
+        };
+        port.record(&mut *connection, actor, record).await
     }
 
     async fn record_decision(
@@ -626,7 +655,532 @@ impl PgAssetAccountingPorts {
         let Some(connection) = slot.as_mut() else {
             return Err(unavailable());
         };
-        port.record(connection, actor, record).await
+        self.record_decision_on(&mut **connection, actor, record).await
+    }
+    async fn replay_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        key: &str,
+        operation: &str,
+        record_id: &str,
+        input: &Value,
+    ) -> Result<Option<Value>, BusinessError> {
+        let expected = preflight_hash(key, operation, record_id, input);
+        let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT request_hash, result_json::text, authority_json FROM command_receipts \
+             WHERE command_id=$1 AND operation=$2 AND record_id=$3",
+        )
+        .bind(key)
+        .bind(operation)
+        .bind(record_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        match row {
+            None => Ok(None),
+            Some((hash, result, authority)) => {
+                let stored_company = authority
+                    .as_deref()
+                    .and_then(|value| serde_json::from_str::<Value>(value).ok())
+                    .and_then(|value| {
+                        value
+                            .get("companyId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                let result = result
+                    .map(|value| {
+                        serde_json::from_str::<Value>(&value).map_err(|_| unavailable())
+                    })
+                    .transpose()?;
+                replay_decision(
+                    Some(hash),
+                    result,
+                    &expected,
+                    stored_company,
+                    &actor.company_id,
+                )
+            }
+        }
+    }
+
+    async fn asset_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        id: &str,
+    ) -> Result<Option<Asset>, BusinessError> {
+        let row: Option<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(a) FROM finance_assets a WHERE id=$1 AND company_id=$2",
+        )
+        .bind(id)
+        .bind(&actor.company_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        row.map(|value| serde_json::from_value(value).map_err(|_| unavailable()))
+            .transpose()
+    }
+
+    async fn account_rows_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        ids: &AssetAccountIds,
+    ) -> Result<Vec<AssetAccount>, BusinessError> {
+        let rows = sqlx::query(
+            "SELECT id,chart_id,category FROM finance_accounts \
+             WHERE company_id=$1 AND status='active' AND id IN ($2,$3,$4)",
+        )
+        .bind(&actor.company_id)
+        .bind(&ids.cost)
+        .bind(&ids.accumulated)
+        .bind(&ids.expense)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        rows.iter()
+            .map(|row| {
+                Ok(AssetAccount {
+                    id: row.try_get("id").map_err(|_| unavailable())?,
+                    chart_id: row.try_get("chart_id").map_err(|_| unavailable())?,
+                    category: row.try_get("category").map_err(|_| unavailable())?,
+                })
+            })
+            .collect::<Result<Vec<_>, BusinessError>>()
+    }
+
+    async fn secondary_chart_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        chart_id: &str,
+    ) -> Result<bool, BusinessError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM finance_book_rules \
+             WHERE company_id=$1 AND secondary_chart_id=$2 AND status='approved')",
+        )
+        .bind(&actor.company_id)
+        .bind(chart_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())
+    }
+
+    async fn reviewed_policy_on(
+        &self,
+        connection: &mut PgConnection,
+        asset_id: &str,
+    ) -> Result<bool, BusinessError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM finance_asset_policy_editions \
+             WHERE asset_id=$1 AND status IN ('active','superseded'))",
+        )
+        .bind(asset_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())
+    }
+    async fn pending_disposal_on(
+        &self,
+        connection: &mut PgConnection,
+        asset_id: &str,
+    ) -> Result<bool, BusinessError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM finance_asset_disposals \
+             WHERE asset_id=$1 AND status='draft')",
+        )
+        .bind(asset_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())
+    }
+
+    async fn depreciation_history_on(
+        &self,
+        connection: &mut PgConnection,
+        asset_id: &str,
+    ) -> Result<Vec<DepreciationHistoryRow>, BusinessError> {
+        let rows = sqlx::query(
+            "SELECT ordinal,amount_minor FROM finance_asset_depreciations \
+             WHERE asset_id=$1 ORDER BY ordinal",
+        )
+        .bind(asset_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        rows.iter()
+            .map(|row| {
+                Ok(DepreciationHistoryRow {
+                    ordinal: row.try_get("ordinal").map_err(|_| unavailable())?,
+                    amount_minor: row.try_get("amount_minor").map_err(|_| unavailable())?,
+                })
+            })
+            .collect::<Result<Vec<_>, BusinessError>>()
+    }
+
+    async fn latest_depreciation_on(
+        &self,
+        connection: &mut PgConnection,
+        asset_id: &str,
+    ) -> Result<Option<String>, BusinessError> {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT MAX(entry_date)::text FROM finance_asset_depreciations WHERE asset_id=$1",
+        )
+        .bind(asset_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())
+    }
+
+    async fn disposal_accounts_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        chart_id: &str,
+        input: &AssetDisposalInput,
+    ) -> Result<Vec<DisposalAccount>, BusinessError> {
+        let rows = sqlx::query(
+            "SELECT id,category FROM finance_accounts \
+             WHERE company_id=$1 AND chart_id=$2 AND status='active' AND id IN ($3,$4,$5)",
+        )
+        .bind(&actor.company_id)
+        .bind(chart_id)
+        .bind(&input.proceeds_account_id)
+        .bind(&input.gain_account_id)
+        .bind(&input.loss_account_id)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        rows.iter()
+            .map(|row| {
+                Ok(DisposalAccount {
+                    id: row.try_get("id").map_err(|_| unavailable())?,
+                    category: row.try_get("category").map_err(|_| unavailable())?,
+                })
+            })
+            .collect::<Result<Vec<_>, BusinessError>>()
+    }
+
+    async fn disposal_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        id: &str,
+    ) -> Result<Option<Disposal>, BusinessError> {
+        let row: Option<Value> = sqlx::query_scalar(
+            "SELECT to_jsonb(d) FROM finance_asset_disposals d WHERE id=$1 AND company_id=$2",
+        )
+        .bind(id)
+        .bind(&actor.company_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        row.map(|value| serde_json::from_value(value).map_err(|_| unavailable()))
+            .transpose()
+    }
+    async fn retained_policy_hash_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        disposal_id: &str,
+    ) -> Result<Option<String>, BusinessError> {
+        let row: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT policy_source_hash FROM finance_asset_disposals \
+             WHERE id=$1 AND company_id=$2",
+        )
+        .bind(disposal_id)
+        .bind(&actor.company_id)
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        Ok(row.flatten())
+    }
+
+    async fn prepare_policy_disposal_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        asset_id: &str,
+        input: &AssetPolicyDisposalInput,
+        key: &str,
+        status: PolicyDisposalStatus,
+    ) -> Result<AssetPolicyDisposal, BusinessError> {
+        let Some(port) = &self.options.policy else {
+            return Err(unavailable());
+        };
+        port.prepare(&mut *connection, actor, asset_id, input, key, status)
+            .await
+    }
+
+    async fn prepare_journal_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        input: &JournalPreparationInput,
+        key: &str,
+    ) -> Result<PreparedJournal, BusinessError> {
+        let Some(port) = &self.options.journal else {
+            return Err(unavailable());
+        };
+        port.prepare(&mut *connection, actor, input, key).await
+    }
+
+    async fn prepare_money_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        input: &MoneySnapshotInput,
+    ) -> Result<(), BusinessError> {
+        let Some(port) = &self.options.money else {
+            return Err(unavailable());
+        };
+        port.prepare(&mut *connection, actor, input).await
+    }
+
+    async fn prepare_decision_on(
+        &self,
+        connection: &mut PgConnection,
+        actor: &AssetAccountingActor,
+        disposal_id: &str,
+        asset: &Asset,
+        disposal: &Disposal,
+    ) -> Result<(), BusinessError> {
+        Self::guard_asset(&mut *connection, actor, asset).await?;
+        Self::guard_disposal(&mut *connection, actor, disposal).await?;
+        if disposal.id != disposal_id {
+            return Err(changed());
+        }
+        Ok(())
+    }
+    async fn commit_create_on(
+        &self,
+        connection: &mut PgConnection,
+        facts: CommitCreate,
+    ) -> Result<Value, BusinessError> {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM finance_assets WHERE id=$1)")
+                .bind(&facts.id)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|_| unavailable())?;
+        if exists {
+            return Err(changed());
+        }
+        let input = input_json(&facts.input);
+        self.execute_plan_on(
+            &mut *connection,
+            "collab_asset_create",
+            create_plan(&facts),
+            &facts.key,
+            facts.now,
+            &facts.actor,
+            "finance.asset.create",
+            &facts.id.clone(),
+            &input,
+            facts.result,
+        )
+        .await
+    }
+
+    async fn commit_edit_on(
+        &self,
+        connection: &mut PgConnection,
+        facts: CommitEdit,
+    ) -> Result<Value, BusinessError> {
+        Self::guard_asset(&mut *connection, &facts.actor, &facts.asset).await?;
+        let input = input_json(&facts.input);
+        self.execute_plan_on(
+            &mut *connection,
+            "collab_asset_edit",
+            edit_plan(&facts),
+            &facts.key,
+            facts.now,
+            &facts.actor,
+            "finance.asset.edit",
+            &facts.id.clone(),
+            &input,
+            facts.result,
+        )
+        .await
+    }
+
+    async fn commit_cancel_on(
+        &self,
+        connection: &mut PgConnection,
+        facts: CommitCancel,
+    ) -> Result<Value, BusinessError> {
+        Self::guard_asset(&mut *connection, &facts.actor, &facts.asset).await?;
+        let input = input_json(&facts.input);
+        self.execute_plan_on(
+            &mut *connection,
+            "collab_asset_cancel",
+            cancel_plan(&facts),
+            &facts.key,
+            facts.now,
+            &facts.actor,
+            "finance.asset.cancel",
+            &facts.id.clone(),
+            &input,
+            facts.result,
+        )
+        .await
+    }
+
+    async fn commit_activate_on(
+        &self,
+        connection: &mut PgConnection,
+        facts: CommitActivate,
+    ) -> Result<Value, BusinessError> {
+        if self.options.decision.is_none() {
+            return Err(unavailable());
+        }
+        Self::guard_asset(&mut *connection, &facts.actor, &facts.asset).await?;
+        let input = input_json(&facts.input);
+        let result = self
+            .execute_plan_on(
+                &mut *connection,
+                "collab_asset_activate",
+                activate_plan(&facts),
+                &facts.key,
+                facts.now,
+                &facts.actor,
+                "finance.asset.activate",
+                &facts.id.clone(),
+                &input,
+                facts.result,
+            )
+            .await?;
+        self.record_decision_on(
+            &mut *connection,
+            &facts.actor,
+            AssetDecisionRecord {
+                decision_id: &facts.decision_id,
+                key: &facts.key,
+                record_id: &facts.id,
+                action: "activate",
+                reviewed_version: facts.asset.version,
+                decision_hash: &facts.decision_hash,
+                now: facts.now,
+            },
+        )
+        .await?;
+        Ok(result)
+    }
+    async fn commit_depreciation_on(
+        &self,
+        connection: &mut PgConnection,
+        facts: CommitDepreciation,
+    ) -> Result<Value, BusinessError> {
+        Self::guard_asset(&mut *connection, &facts.actor, &facts.asset).await?;
+        let policy_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM finance_asset_policy_editions \
+             WHERE asset_id=$1 AND status IN ('active','superseded'))",
+        )
+        .bind(&facts.id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        let draft_disposal_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM finance_asset_disposals \
+             WHERE asset_id=$1 AND status='draft')",
+        )
+        .bind(&facts.id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        if let Some(error) = depreciation_guard_error(policy_exists, draft_disposal_exists) {
+            return Err(error);
+        }
+        let input = input_json(&facts.input);
+        self.execute_plan_on(
+            &mut *connection,
+            "collab_asset_depreciate",
+            depreciation_plan(&facts),
+            &facts.key,
+            facts.now,
+            &facts.actor,
+            "finance.asset.depreciate",
+            &facts.id.clone(),
+            &input,
+            facts.result,
+        )
+        .await
+    }
+
+    async fn commit_prepare_disposal_on(
+        &self,
+        connection: &mut PgConnection,
+        facts: CommitPrepareDisposal,
+    ) -> Result<Value, BusinessError> {
+        Self::guard_asset(&mut *connection, &facts.actor, &facts.asset).await?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM finance_asset_disposals WHERE id=$1)",
+        )
+        .bind(&facts.disposal_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| unavailable())?;
+        if exists {
+            return Err(changed());
+        }
+        let input = input_json(&facts.input);
+        self.execute_plan_on(
+            &mut *connection,
+            "collab_asset_disposal_prepare",
+            disposal_prepare_plan(&facts),
+            &facts.key,
+            facts.now,
+            &facts.actor,
+            "finance.asset.disposal.prepare",
+            &facts.disposal_id.clone(),
+            &input,
+            facts.result,
+        )
+        .await
+    }
+
+    async fn commit_disposal_on(
+        &self,
+        connection: &mut PgConnection,
+        facts: CommitDisposal,
+    ) -> Result<Value, BusinessError> {
+        if self.options.decision.is_none() {
+            return Err(unavailable());
+        }
+        Self::guard_asset(&mut *connection, &facts.actor, &facts.asset).await?;
+        Self::guard_disposal(&mut *connection, &facts.actor, &facts.disposal).await?;
+        let input = input_json(&facts.input);
+        let result = self
+            .execute_plan_on(
+                &mut *connection,
+                "collab_asset_disposal_decide",
+                disposal_decide_plan(&facts),
+                &facts.key,
+                facts.now,
+                &facts.actor,
+                facts.operation,
+                &facts.id.clone(),
+                &input,
+                facts.result,
+            )
+            .await?;
+        self.record_decision_on(
+            &mut *connection,
+            &facts.actor,
+            AssetDecisionRecord {
+                decision_id: &facts.decision_id,
+                key: &facts.key,
+                record_id: &facts.id,
+                action: facts.action.as_str(),
+                reviewed_version: facts.disposal.version,
+                decision_hash: &facts.decision_hash,
+                now: facts.now,
+            },
+        )
+        .await?;
+        Ok(result)
     }
 }
 
@@ -672,8 +1226,6 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             if let Some(transaction) = slot.take() {
                 match &outcome {
                     Ok(_) => {
-                        // A failed COMMIT (e.g. a serializable abort) must
-                        // not report success for work that did not persist.
                         transaction.commit().await.map_err(|_| unavailable())?;
                     }
                     Err(_) => {
@@ -696,8 +1248,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
     }
 
     fn new_id(&self) -> String {
-        let next = self.id_counter.fetch_add(1, Ordering::SeqCst) + 1;
-        format!("00000000-0000-4000-8000-{next:012}")
+        uuid::Uuid::new_v4().to_string()
     }
 
     fn replay<'a>(
@@ -709,47 +1260,11 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
         input: &'a Value,
     ) -> AssetPortFuture<'a, Option<Value>> {
         Box::pin(async move {
-            let expected = preflight_hash(key, operation, record_id, input);
             let mut slot = self.slot.lock().await;
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT request_hash, result_json::text, authority_json FROM command_receipts \
-                 WHERE command_id=$1 AND operation=$2 AND record_id=$3",
-            )
-            .bind(key)
-            .bind(operation)
-            .bind(record_id)
-            .fetch_optional(&mut **connection)
-            .await
-            .map_err(|_| unavailable())?;
-            match row {
-                None => Ok(None),
-                Some((hash, result, authority)) => {
-                    let stored_company = authority
-                        .as_deref()
-                        .and_then(|value| serde_json::from_str::<Value>(value).ok())
-                        .and_then(|value| {
-                            value
-                                .get("companyId")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        });
-                    let result = result
-                        .map(|value| {
-                            serde_json::from_str::<Value>(&value).map_err(|_| unavailable())
-                        })
-                        .transpose()?;
-                    replay_decision(
-                        Some(hash),
-                        result,
-                        &expected,
-                        stored_company,
-                        &actor.company_id,
-                    )
-                }
-            }
+            self.replay_on(&mut **connection, actor, key, operation, record_id, input).await
         })
     }
 
@@ -763,16 +1278,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let row: Option<Value> = sqlx::query_scalar(
-                "SELECT to_jsonb(a) FROM finance_assets a WHERE id=$1 AND company_id=$2",
-            )
-            .bind(id)
-            .bind(&actor.company_id)
-            .fetch_optional(&mut **connection)
-            .await
-            .map_err(|_| unavailable())?;
-            row.map(|value| serde_json::from_value(value).map_err(|_| unavailable()))
-                .transpose()
+            self.asset_on(&mut **connection, actor, id).await
         })
     }
 
@@ -786,26 +1292,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let rows = sqlx::query(
-                "SELECT id,chart_id,category FROM finance_accounts \
-                 WHERE company_id=$1 AND status='active' AND id IN ($2,$3,$4)",
-            )
-            .bind(&actor.company_id)
-            .bind(&ids.cost)
-            .bind(&ids.accumulated)
-            .bind(&ids.expense)
-            .fetch_all(&mut **connection)
-            .await
-            .map_err(|_| unavailable())?;
-            rows.iter()
-                .map(|row| {
-                    Ok(AssetAccount {
-                        id: row.try_get("id").map_err(|_| unavailable())?,
-                        chart_id: row.try_get("chart_id").map_err(|_| unavailable())?,
-                        category: row.try_get("category").map_err(|_| unavailable())?,
-                    })
-                })
-                .collect::<Result<Vec<_>, BusinessError>>()
+            self.account_rows_on(&mut **connection, actor, ids).await
         })
     }
 
@@ -819,15 +1306,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM finance_book_rules \
-                 WHERE company_id=$1 AND secondary_chart_id=$2 AND status='approved')",
-            )
-            .bind(&actor.company_id)
-            .bind(chart_id)
-            .fetch_one(&mut **connection)
-            .await
-            .map_err(|_| unavailable())
+            self.secondary_chart_on(&mut **connection, actor, chart_id).await
         })
     }
 
@@ -841,14 +1320,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM finance_asset_policy_editions \
-                 WHERE asset_id=$1 AND status IN ('active','superseded'))",
-            )
-            .bind(asset_id)
-            .fetch_one(&mut **connection)
-            .await
-            .map_err(|_| unavailable())
+            self.reviewed_policy_on(&mut **connection, asset_id).await
         })
     }
 
@@ -862,14 +1334,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM finance_asset_disposals \
-                 WHERE asset_id=$1 AND status='draft')",
-            )
-            .bind(asset_id)
-            .fetch_one(&mut **connection)
-            .await
-            .map_err(|_| unavailable())
+            self.pending_disposal_on(&mut **connection, asset_id).await
         })
     }
 
@@ -883,22 +1348,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let rows = sqlx::query(
-                "SELECT ordinal,amount_minor FROM finance_asset_depreciations \
-                 WHERE asset_id=$1 ORDER BY ordinal",
-            )
-            .bind(asset_id)
-            .fetch_all(&mut **connection)
-            .await
-            .map_err(|_| unavailable())?;
-            rows.iter()
-                .map(|row| {
-                    Ok(DepreciationHistoryRow {
-                        ordinal: row.try_get("ordinal").map_err(|_| unavailable())?,
-                        amount_minor: row.try_get("amount_minor").map_err(|_| unavailable())?,
-                    })
-                })
-                .collect::<Result<Vec<_>, BusinessError>>()
+            self.depreciation_history_on(&mut **connection, asset_id).await
         })
     }
 
@@ -912,13 +1362,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            sqlx::query_scalar::<_, Option<String>>(
-                "SELECT MAX(entry_date)::text FROM finance_asset_depreciations WHERE asset_id=$1",
-            )
-            .bind(asset_id)
-            .fetch_one(&mut **connection)
-            .await
-            .map_err(|_| unavailable())
+            self.latest_depreciation_on(&mut **connection, asset_id).await
         })
     }
 
@@ -933,26 +1377,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let rows = sqlx::query(
-                "SELECT id,category FROM finance_accounts \
-                 WHERE company_id=$1 AND chart_id=$2 AND status='active' AND id IN ($3,$4,$5)",
-            )
-            .bind(&actor.company_id)
-            .bind(chart_id)
-            .bind(&input.proceeds_account_id)
-            .bind(&input.gain_account_id)
-            .bind(&input.loss_account_id)
-            .fetch_all(&mut **connection)
-            .await
-            .map_err(|_| unavailable())?;
-            rows.iter()
-                .map(|row| {
-                    Ok(DisposalAccount {
-                        id: row.try_get("id").map_err(|_| unavailable())?,
-                        category: row.try_get("category").map_err(|_| unavailable())?,
-                    })
-                })
-                .collect::<Result<Vec<_>, BusinessError>>()
+            self.disposal_accounts_on(&mut **connection, actor, chart_id, input).await
         })
     }
 
@@ -966,16 +1391,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let row: Option<Value> = sqlx::query_scalar(
-                "SELECT to_jsonb(d) FROM finance_asset_disposals d WHERE id=$1 AND company_id=$2",
-            )
-            .bind(id)
-            .bind(&actor.company_id)
-            .fetch_optional(&mut **connection)
-            .await
-            .map_err(|_| unavailable())?;
-            row.map(|value| serde_json::from_value(value).map_err(|_| unavailable()))
-                .transpose()
+            self.disposal_on(&mut **connection, actor, id).await
         })
     }
 
@@ -989,16 +1405,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let row: Option<Option<String>> = sqlx::query_scalar(
-                "SELECT policy_source_hash FROM finance_asset_disposals \
-                 WHERE id=$1 AND company_id=$2",
-            )
-            .bind(disposal_id)
-            .bind(&actor.company_id)
-            .fetch_optional(&mut **connection)
-            .await
-            .map_err(|_| unavailable())?;
-            Ok(row.flatten())
+            self.retained_policy_hash_on(&mut **connection, actor, disposal_id).await
         })
     }
 
@@ -1011,15 +1418,11 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
         status: PolicyDisposalStatus,
     ) -> AssetPortFuture<'a, AssetPolicyDisposal> {
         Box::pin(async move {
-            let Some(port) = &self.options.policy else {
-                return Err(unavailable());
-            };
             let mut slot = self.slot.lock().await;
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            port.prepare(connection, actor, asset_id, input, key, status)
-                .await
+            self.prepare_policy_disposal_on(&mut **connection, actor, asset_id, input, key, status).await
         })
     }
 
@@ -1030,14 +1433,11 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
         key: &'a str,
     ) -> AssetPortFuture<'a, PreparedJournal> {
         Box::pin(async move {
-            let Some(port) = &self.options.journal else {
-                return Err(unavailable());
-            };
             let mut slot = self.slot.lock().await;
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            port.prepare(connection, actor, input, key).await
+            self.prepare_journal_on(&mut **connection, actor, input, key).await
         })
     }
 
@@ -1047,14 +1447,11 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
         input: &'a MoneySnapshotInput,
     ) -> AssetPortFuture<'a, ()> {
         Box::pin(async move {
-            let Some(port) = &self.options.money else {
-                return Err(unavailable());
-            };
             let mut slot = self.slot.lock().await;
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            port.prepare(connection, actor, input).await
+            self.prepare_money_on(&mut **connection, actor, input).await
         })
     }
 
@@ -1071,187 +1468,57 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            Self::guard_asset(connection, actor, asset).await?;
-            Self::guard_disposal(connection, actor, disposal).await?;
-            if disposal.id != disposal_id {
-                return Err(changed());
-            }
-            Ok(())
+            self.prepare_decision_on(&mut **connection, actor, disposal_id, asset, disposal).await
         })
     }
 
     fn commit_create<'a>(&'a self, facts: CommitCreate) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
-            {
-                let mut slot = self.slot.lock().await;
-                let Some(connection) = slot.as_mut() else {
-                    return Err(unavailable());
-                };
-                let exists: bool =
-                    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM finance_assets WHERE id=$1)")
-                        .bind(&facts.id)
-                        .fetch_one(&mut **connection)
-                        .await
-                        .map_err(|_| unavailable())?;
-                if exists {
-                    return Err(changed());
-                }
-            }
-            let input = input_json(&facts.input);
-            self.execute_plan(
-                "collab_asset_create",
-                create_plan(&facts),
-                &facts.key,
-                facts.now,
-                &facts.actor,
-                "finance.asset.create",
-                &facts.id.clone(),
-                &input,
-                facts.result,
-            )
-            .await
+            let mut slot = self.slot.lock().await;
+            let Some(connection) = slot.as_mut() else {
+                return Err(unavailable());
+            };
+            self.commit_create_on(&mut **connection, facts).await
         })
     }
 
     fn commit_edit<'a>(&'a self, facts: CommitEdit) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
-            {
-                let mut slot = self.slot.lock().await;
-                let Some(connection) = slot.as_mut() else {
-                    return Err(unavailable());
-                };
-                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
-            }
-            let input = input_json(&facts.input);
-            self.execute_plan(
-                "collab_asset_edit",
-                edit_plan(&facts),
-                &facts.key,
-                facts.now,
-                &facts.actor,
-                "finance.asset.edit",
-                &facts.id.clone(),
-                &input,
-                facts.result,
-            )
-            .await
+            let mut slot = self.slot.lock().await;
+            let Some(connection) = slot.as_mut() else {
+                return Err(unavailable());
+            };
+            self.commit_edit_on(&mut **connection, facts).await
         })
     }
 
     fn commit_cancel<'a>(&'a self, facts: CommitCancel) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
-            {
-                let mut slot = self.slot.lock().await;
-                let Some(connection) = slot.as_mut() else {
-                    return Err(unavailable());
-                };
-                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
-            }
-            let input = input_json(&facts.input);
-            self.execute_plan(
-                "collab_asset_cancel",
-                cancel_plan(&facts),
-                &facts.key,
-                facts.now,
-                &facts.actor,
-                "finance.asset.cancel",
-                &facts.id.clone(),
-                &input,
-                facts.result,
-            )
-            .await
+            let mut slot = self.slot.lock().await;
+            let Some(connection) = slot.as_mut() else {
+                return Err(unavailable());
+            };
+            self.commit_cancel_on(&mut **connection, facts).await
         })
     }
 
     fn commit_activate<'a>(&'a self, facts: CommitActivate) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
-            if self.options.decision.is_none() {
+            let mut slot = self.slot.lock().await;
+            let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
-            }
-            {
-                let mut slot = self.slot.lock().await;
-                let Some(connection) = slot.as_mut() else {
-                    return Err(unavailable());
-                };
-                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
-            }
-            let input = input_json(&facts.input);
-            let result = self
-                .execute_plan(
-                    "collab_asset_activate",
-                    activate_plan(&facts),
-                    &facts.key,
-                    facts.now,
-                    &facts.actor,
-                    "finance.asset.activate",
-                    &facts.id.clone(),
-                    &input,
-                    facts.result,
-                )
-                .await?;
-            self.record_decision(
-                &facts.actor,
-                AssetDecisionRecord {
-                    decision_id: &facts.decision_id,
-                    key: &facts.key,
-                    record_id: &facts.id,
-                    action: "activate",
-                    reviewed_version: facts.asset.version,
-                    decision_hash: &facts.decision_hash,
-                    now: facts.now,
-                },
-            )
-            .await?;
-            Ok(result)
+            };
+            self.commit_activate_on(&mut **connection, facts).await
         })
     }
 
     fn commit_depreciation<'a>(&'a self, facts: CommitDepreciation) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
-            {
-                let mut slot = self.slot.lock().await;
-                let Some(connection) = slot.as_mut() else {
-                    return Err(unavailable());
-                };
-                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
-                // TS commit batch re-asserts the policy-absent and
-                // draft-disposal-absent guards after the asset guard, so a
-                // policy edition or draft disposal landing after the
-                // application's pre-checks still blocks the commit.
-                let policy_exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM finance_asset_policy_editions \
-                     WHERE asset_id=$1 AND status IN ('active','superseded'))",
-                )
-                .bind(&facts.id)
-                .fetch_one(&mut **connection)
-                .await
-                .map_err(|_| unavailable())?;
-                let draft_disposal_exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM finance_asset_disposals \
-                     WHERE asset_id=$1 AND status='draft')",
-                )
-                .bind(&facts.id)
-                .fetch_one(&mut **connection)
-                .await
-                .map_err(|_| unavailable())?;
-                if let Some(error) = depreciation_guard_error(policy_exists, draft_disposal_exists)
-                {
-                    return Err(error);
-                }
-            }
-            let input = input_json(&facts.input);
-            self.execute_plan(
-                "collab_asset_depreciate",
-                depreciation_plan(&facts),
-                &facts.key,
-                facts.now,
-                &facts.actor,
-                "finance.asset.depreciate",
-                &facts.id.clone(),
-                &input,
-                facts.result,
-            )
-            .await
+            let mut slot = self.slot.lock().await;
+            let Some(connection) = slot.as_mut() else {
+                return Err(unavailable());
+            };
+            self.commit_depreciation_on(&mut **connection, facts).await
         })
     }
 
@@ -1260,80 +1527,325 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
         facts: CommitPrepareDisposal,
     ) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
-            {
-                let mut slot = self.slot.lock().await;
-                let Some(connection) = slot.as_mut() else {
-                    return Err(unavailable());
-                };
-                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM finance_asset_disposals WHERE id=$1)",
-                )
-                .bind(&facts.disposal_id)
-                .fetch_one(&mut **connection)
-                .await
-                .map_err(|_| unavailable())?;
-                if exists {
-                    return Err(changed());
-                }
-            }
-            let input = input_json(&facts.input);
-            self.execute_plan(
-                "collab_asset_disposal_prepare",
-                disposal_prepare_plan(&facts),
-                &facts.key,
-                facts.now,
-                &facts.actor,
-                "finance.asset.disposal.prepare",
-                &facts.disposal_id.clone(),
-                &input,
-                facts.result,
-            )
-            .await
+            let mut slot = self.slot.lock().await;
+            let Some(connection) = slot.as_mut() else {
+                return Err(unavailable());
+            };
+            self.commit_prepare_disposal_on(&mut **connection, facts).await
         })
     }
 
     fn commit_disposal<'a>(&'a self, facts: CommitDisposal) -> AssetPortFuture<'a, Value> {
         Box::pin(async move {
-            if self.options.decision.is_none() {
+            let mut slot = self.slot.lock().await;
+            let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
-            }
-            {
-                let mut slot = self.slot.lock().await;
-                let Some(connection) = slot.as_mut() else {
-                    return Err(unavailable());
-                };
-                Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
-                Self::guard_disposal(connection, &facts.actor, &facts.disposal).await?;
-            }
-            let input = input_json(&facts.input);
-            let result = self
-                .execute_plan(
-                    "collab_asset_disposal_decide",
-                    disposal_decide_plan(&facts),
-                    &facts.key,
-                    facts.now,
-                    &facts.actor,
-                    facts.operation,
-                    &facts.id.clone(),
-                    &input,
-                    facts.result,
-                )
-                .await?;
-            self.record_decision(
-                &facts.actor,
-                AssetDecisionRecord {
-                    decision_id: &facts.decision_id,
-                    key: &facts.key,
-                    record_id: &facts.id,
-                    action: facts.action.as_str(),
-                    reviewed_version: facts.disposal.version,
-                    decision_hash: &facts.decision_hash,
-                    now: facts.now,
-                },
-            )
-            .await?;
-            Ok(result)
+            };
+            self.commit_disposal_on(&mut **connection, facts).await
+        })
+    }
+}
+
+pub struct ScopedAssetAccountingPorts<'c> {
+    inner: &'c PgAssetAccountingPorts,
+    connection: tokio::sync::Mutex<&'c mut PgConnection>,
+}
+
+impl<'c> ScopedAssetAccountingPorts<'c> {
+    pub fn new(inner: &'c PgAssetAccountingPorts, connection: &'c mut PgConnection) -> Self {
+        Self {
+            inner,
+            connection: tokio::sync::Mutex::new(connection),
+        }
+    }
+}
+
+impl AssetAccountingPorts for ScopedAssetAccountingPorts<'_> {
+    fn require(
+        &self,
+        actor: &AssetAccountingActor,
+        permission: AssetPermission,
+    ) -> Result<AssetAccountingActor, BusinessError> {
+        self.inner.require(actor, permission)
+    }
+
+    fn ready<'a>(&'a self, _actor: &'a AssetAccountingActor) -> AssetPortFuture<'a, ()> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            PgAssetAccountingPorts::connection_ready_on(&mut **guarded).await
+        })
+    }
+
+    fn transaction<'a>(
+        &'a self,
+        _actor: &'a AssetAccountingActor,
+        work: AssetWork<'a>,
+    ) -> AssetPortFuture<'a, Value> {
+        Box::pin(async move { work().await })
+    }
+
+    fn now(&self) -> i64 {
+        self.inner.now()
+    }
+
+    fn new_id(&self) -> String {
+        self.inner.new_id()
+    }
+
+    fn replay<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        key: &'a str,
+        operation: &'a str,
+        record_id: &'a str,
+        input: &'a Value,
+    ) -> AssetPortFuture<'a, Option<Value>> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .replay_on(&mut **guarded, actor, key, operation, record_id, input)
+                .await
+        })
+    }
+
+    fn asset<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        id: &'a str,
+    ) -> AssetPortFuture<'a, Option<Asset>> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.asset_on(&mut **guarded, actor, id).await
+        })
+    }
+
+    fn account_rows<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        ids: &'a AssetAccountIds,
+    ) -> AssetPortFuture<'a, Vec<AssetAccount>> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.account_rows_on(&mut **guarded, actor, ids).await
+        })
+    }
+
+    fn secondary_chart<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        chart_id: &'a str,
+    ) -> AssetPortFuture<'a, bool> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .secondary_chart_on(&mut **guarded, actor, chart_id)
+                .await
+        })
+    }
+
+    fn reviewed_policy<'a>(
+        &'a self,
+        _actor: &'a AssetAccountingActor,
+        asset_id: &'a str,
+    ) -> AssetPortFuture<'a, bool> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .reviewed_policy_on(&mut **guarded, asset_id)
+                .await
+        })
+    }
+
+    fn pending_disposal<'a>(
+        &'a self,
+        _actor: &'a AssetAccountingActor,
+        asset_id: &'a str,
+    ) -> AssetPortFuture<'a, bool> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .pending_disposal_on(&mut **guarded, asset_id)
+                .await
+        })
+    }
+
+    fn depreciation_history<'a>(
+        &'a self,
+        _actor: &'a AssetAccountingActor,
+        asset_id: &'a str,
+    ) -> AssetPortFuture<'a, Vec<DepreciationHistoryRow>> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .depreciation_history_on(&mut **guarded, asset_id)
+                .await
+        })
+    }
+
+    fn latest_depreciation<'a>(
+        &'a self,
+        _actor: &'a AssetAccountingActor,
+        asset_id: &'a str,
+    ) -> AssetPortFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .latest_depreciation_on(&mut **guarded, asset_id)
+                .await
+        })
+    }
+
+    fn disposal_accounts<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        chart_id: &'a str,
+        input: &'a AssetDisposalInput,
+    ) -> AssetPortFuture<'a, Vec<DisposalAccount>> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .disposal_accounts_on(&mut **guarded, actor, chart_id, input)
+                .await
+        })
+    }
+
+    fn disposal<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        id: &'a str,
+    ) -> AssetPortFuture<'a, Option<Disposal>> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.disposal_on(&mut **guarded, actor, id).await
+        })
+    }
+
+    fn retained_policy_hash<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        disposal_id: &'a str,
+    ) -> AssetPortFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .retained_policy_hash_on(&mut **guarded, actor, disposal_id)
+                .await
+        })
+    }
+
+    fn prepare_policy_disposal<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        asset_id: &'a str,
+        input: &'a AssetPolicyDisposalInput,
+        key: &'a str,
+        status: PolicyDisposalStatus,
+    ) -> AssetPortFuture<'a, AssetPolicyDisposal> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .prepare_policy_disposal_on(&mut **guarded, actor, asset_id, input, key, status)
+                .await
+        })
+    }
+
+    fn prepare_journal<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        input: &'a JournalPreparationInput,
+        key: &'a str,
+    ) -> AssetPortFuture<'a, PreparedJournal> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .prepare_journal_on(&mut **guarded, actor, input, key)
+                .await
+        })
+    }
+
+    fn prepare_money<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        input: &'a MoneySnapshotInput,
+    ) -> AssetPortFuture<'a, ()> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .prepare_money_on(&mut **guarded, actor, input)
+                .await
+        })
+    }
+
+    fn prepare_decision<'a>(
+        &'a self,
+        actor: &'a AssetAccountingActor,
+        disposal_id: &'a str,
+        _key: &'a str,
+        asset: &'a Asset,
+        disposal: &'a Disposal,
+    ) -> AssetPortFuture<'a, ()> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .prepare_decision_on(&mut **guarded, actor, disposal_id, asset, disposal)
+                .await
+        })
+    }
+
+    fn commit_create<'a>(&'a self, facts: CommitCreate) -> AssetPortFuture<'a, Value> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.commit_create_on(&mut **guarded, facts).await
+        })
+    }
+
+    fn commit_edit<'a>(&'a self, facts: CommitEdit) -> AssetPortFuture<'a, Value> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.commit_edit_on(&mut **guarded, facts).await
+        })
+    }
+
+    fn commit_cancel<'a>(&'a self, facts: CommitCancel) -> AssetPortFuture<'a, Value> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.commit_cancel_on(&mut **guarded, facts).await
+        })
+    }
+
+    fn commit_activate<'a>(&'a self, facts: CommitActivate) -> AssetPortFuture<'a, Value> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.commit_activate_on(&mut **guarded, facts).await
+        })
+    }
+
+    fn commit_depreciation<'a>(
+        &'a self,
+        facts: CommitDepreciation,
+    ) -> AssetPortFuture<'a, Value> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.commit_depreciation_on(&mut **guarded, facts).await
+        })
+    }
+
+    fn commit_prepare_disposal<'a>(
+        &'a self,
+        facts: CommitPrepareDisposal,
+    ) -> AssetPortFuture<'a, Value> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner
+                .commit_prepare_disposal_on(&mut **guarded, facts)
+                .await
+        })
+    }
+
+    fn commit_disposal<'a>(&'a self, facts: CommitDisposal) -> AssetPortFuture<'a, Value> {
+        Box::pin(async move {
+            let mut guarded = self.connection.lock().await;
+            self.inner.commit_disposal_on(&mut **guarded, facts).await
         })
     }
 }
@@ -1875,6 +2387,22 @@ mod tests {
         assert_ne!(ports.new_id(), ports.new_id());
     }
 
+    #[test]
+    fn new_id_is_unique_across_instances_and_keeps_uuid_format() {
+        let first = PgAssetAccountingPorts::fail_closed();
+        let second = PgAssetAccountingPorts::fail_closed();
+        let a = first.new_id();
+        let b = second.new_id();
+        assert_ne!(a, b);
+        assert_ne!(a, first.new_id());
+        for id in [&a, &b] {
+            assert_eq!(id.len(), 36);
+            assert_eq!(id.as_bytes()[14], b'4');
+            assert!(matches!(id.as_bytes()[19], b'8' | b'9' | b'a' | b'b'));
+            assert_eq!(id.matches('-').count(), 4);
+        }
+    }
+
     fn money_input() -> MoneySnapshotInput {
         MoneySnapshotInput {
             source_type: "finance_asset".to_owned(),
@@ -1912,7 +2440,6 @@ mod tests {
             },
             slot: Arc::new(tokio::sync::Mutex::new(None)),
             gate: Arc::new(tokio::sync::Mutex::new(())),
-            id_counter: AtomicI64::new(0),
         };
         assert_eq!(
             ports.require(&actor(), AssetPermission::Write).unwrap(),

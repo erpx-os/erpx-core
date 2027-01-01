@@ -713,7 +713,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(replayed, created);
-        assert_eq!(memory.asset("asset-key-000001").unwrap().version, 1);
+        assert_eq!(InMemoryAssetAccountingPorts::asset(&*memory, "asset-key-000001").unwrap().version, 1);
         // Same key, different request: idempotency conflict.
         let mut changed = create_body();
         changed["name"] = json!("Other pump");
@@ -914,7 +914,7 @@ mod tests {
         assert_eq!(posted["companyId"], json!("acme:co"));
         assert_eq!(posted["assetVersion"], json!(6));
         assert_eq!(posted["secondaryJournalIds"], json!(["secondary-1"]));
-        let asset = memory.asset("asset-key-000001").unwrap();
+        let asset = InMemoryAssetAccountingPorts::asset(&*memory, "asset-key-000001").unwrap();
         assert_eq!(asset.status, "retired");
         assert_eq!(asset.version, 6);
         let disposal_journal = memory
@@ -950,7 +950,7 @@ mod tests {
         assert_eq!(replayed, posted);
         assert_eq!(memory.journals().len(), journal_count);
         assert_eq!(memory.decisions().len(), decision_count);
-        assert_eq!(memory.asset("asset-key-000001").unwrap().version, 6);
+        assert_eq!(InMemoryAssetAccountingPorts::asset(&*memory, "asset-key-000001").unwrap().version, 6);
         // A decided disposal is final (version check passes first).
         let decide_final = json!({"expectedVersion": 2, "reason": "sold to buyer"}).to_string();
         let error = call(&reviewer, &decide_command, &decide_final, "key-000015")
@@ -1258,7 +1258,7 @@ mod tests {
         assert_eq!(cancelled["status"], json!("cancelled"));
         assert_eq!(cancelled["companyId"], json!("acme:co"));
         assert_eq!(cancelled["assetVersion"], json!(4));
-        assert_eq!(memory.asset("asset-live").unwrap().status, "in_service");
+        assert_eq!(InMemoryAssetAccountingPorts::asset(&*memory, "asset-live").unwrap().status, "in_service");
 
         // Unknown disposal.
         let error = call(

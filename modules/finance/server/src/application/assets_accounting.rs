@@ -374,6 +374,36 @@ pub trait AssetAccountingPorts: Send + Sync {
     fn commit_disposal<'a>(&'a self, facts: CommitDisposal) -> AssetPortFuture<'a, Value>;
 }
 
+impl<T: AssetAccountingPorts + ?Sized> AssetAccountingPorts for Arc<T> {
+    fn require(&self, actor: &AssetAccountingActor, permission: AssetPermission) -> Result<AssetAccountingActor, BusinessError> { (**self).require(actor, permission) }
+    fn ready<'a>(&'a self, actor: &'a AssetAccountingActor) -> AssetPortFuture<'a, ()> { (**self).ready(actor) }
+    fn transaction<'a>(&'a self, actor: &'a AssetAccountingActor, work: AssetWork<'a>) -> AssetPortFuture<'a, Value> { (**self).transaction(actor, work) }
+    fn now(&self) -> i64 { (**self).now() }
+    fn new_id(&self) -> String { (**self).new_id() }
+    fn replay<'a>(&'a self, actor: &'a AssetAccountingActor, key: &'a str, operation: &'a str, record_id: &'a str, input: &'a Value) -> AssetPortFuture<'a, Option<Value>> { (**self).replay(actor, key, operation, record_id, input) }
+    fn asset<'a>(&'a self, actor: &'a AssetAccountingActor, id: &'a str) -> AssetPortFuture<'a, Option<Asset>> { (**self).asset(actor, id) }
+    fn account_rows<'a>(&'a self, actor: &'a AssetAccountingActor, ids: &'a AssetAccountIds) -> AssetPortFuture<'a, Vec<AssetAccount>> { (**self).account_rows(actor, ids) }
+    fn secondary_chart<'a>(&'a self, actor: &'a AssetAccountingActor, chart_id: &'a str) -> AssetPortFuture<'a, bool> { (**self).secondary_chart(actor, chart_id) }
+    fn reviewed_policy<'a>(&'a self, actor: &'a AssetAccountingActor, asset_id: &'a str) -> AssetPortFuture<'a, bool> { (**self).reviewed_policy(actor, asset_id) }
+    fn pending_disposal<'a>(&'a self, actor: &'a AssetAccountingActor, asset_id: &'a str) -> AssetPortFuture<'a, bool> { (**self).pending_disposal(actor, asset_id) }
+    fn depreciation_history<'a>(&'a self, actor: &'a AssetAccountingActor, asset_id: &'a str) -> AssetPortFuture<'a, Vec<DepreciationHistoryRow>> { (**self).depreciation_history(actor, asset_id) }
+    fn latest_depreciation<'a>(&'a self, actor: &'a AssetAccountingActor, asset_id: &'a str) -> AssetPortFuture<'a, Option<String>> { (**self).latest_depreciation(actor, asset_id) }
+    fn disposal_accounts<'a>(&'a self, actor: &'a AssetAccountingActor, chart_id: &'a str, input: &'a AssetDisposalInput) -> AssetPortFuture<'a, Vec<DisposalAccount>> { (**self).disposal_accounts(actor, chart_id, input) }
+    fn disposal<'a>(&'a self, actor: &'a AssetAccountingActor, id: &'a str) -> AssetPortFuture<'a, Option<Disposal>> { (**self).disposal(actor, id) }
+    fn retained_policy_hash<'a>(&'a self, actor: &'a AssetAccountingActor, disposal_id: &'a str) -> AssetPortFuture<'a, Option<String>> { (**self).retained_policy_hash(actor, disposal_id) }
+    fn prepare_policy_disposal<'a>(&'a self, actor: &'a AssetAccountingActor, asset_id: &'a str, input: &'a AssetPolicyDisposalInput, key: &'a str, status: PolicyDisposalStatus) -> AssetPortFuture<'a, AssetPolicyDisposal> { (**self).prepare_policy_disposal(actor, asset_id, input, key, status) }
+    fn prepare_journal<'a>(&'a self, actor: &'a AssetAccountingActor, input: &'a JournalPreparationInput, key: &'a str) -> AssetPortFuture<'a, PreparedJournal> { (**self).prepare_journal(actor, input, key) }
+    fn prepare_money<'a>(&'a self, actor: &'a AssetAccountingActor, input: &'a MoneySnapshotInput) -> AssetPortFuture<'a, ()> { (**self).prepare_money(actor, input) }
+    fn prepare_decision<'a>(&'a self, actor: &'a AssetAccountingActor, disposal_id: &'a str, key: &'a str, asset: &'a Asset, disposal: &'a Disposal) -> AssetPortFuture<'a, ()> { (**self).prepare_decision(actor, disposal_id, key, asset, disposal) }
+    fn commit_create<'a>(&'a self, facts: CommitCreate) -> AssetPortFuture<'a, Value> { (**self).commit_create(facts) }
+    fn commit_edit<'a>(&'a self, facts: CommitEdit) -> AssetPortFuture<'a, Value> { (**self).commit_edit(facts) }
+    fn commit_cancel<'a>(&'a self, facts: CommitCancel) -> AssetPortFuture<'a, Value> { (**self).commit_cancel(facts) }
+    fn commit_activate<'a>(&'a self, facts: CommitActivate) -> AssetPortFuture<'a, Value> { (**self).commit_activate(facts) }
+    fn commit_depreciation<'a>(&'a self, facts: CommitDepreciation) -> AssetPortFuture<'a, Value> { (**self).commit_depreciation(facts) }
+    fn commit_prepare_disposal<'a>(&'a self, facts: CommitPrepareDisposal) -> AssetPortFuture<'a, Value> { (**self).commit_prepare_disposal(facts) }
+    fn commit_disposal<'a>(&'a self, facts: CommitDisposal) -> AssetPortFuture<'a, Value> { (**self).commit_disposal(facts) }
+}
+
 /// Posting-prerequisite setups (chart/account/period/rate). The validated
 /// normalized input is handed over unchanged; persistence, context-key
 /// freshness and the idempotency receipt belong to this port's unit.
@@ -421,12 +451,12 @@ fn decision_hash<T: Serialize, U: Serialize>(first: &T, second: &U) -> String {
 /// TS `createAssets` over `AssetAccountingPorts`. Inputs must already be
 /// validated and normalized by the domain validators (the backend adapter
 /// does this before dispatch); check order and codes mirror TS exactly.
-pub struct AssetAccountingService {
-    ports: Arc<dyn AssetAccountingPorts>,
+pub struct AssetAccountingService<P: AssetAccountingPorts = Arc<dyn AssetAccountingPorts>> {
+    ports: P,
 }
 
-impl AssetAccountingService {
-    pub fn new(ports: Arc<dyn AssetAccountingPorts>) -> Self {
+impl<P: AssetAccountingPorts + Clone> AssetAccountingService<P> {
+    pub fn new(ports: P) -> Self {
         Self { ports }
     }
 
@@ -559,7 +589,7 @@ fn dimensions_of(dimensions: &Option<BTreeMap<String, String>>) -> BTreeMap<Stri
     dimensions.clone().unwrap_or_default()
 }
 
-impl AssetAccountingService {
+impl<P: AssetAccountingPorts + Clone> AssetAccountingService<P> {
     pub async fn create_asset(
         &self,
         actor: &AssetAccountingActor,

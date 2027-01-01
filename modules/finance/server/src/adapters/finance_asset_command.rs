@@ -236,15 +236,11 @@ impl AssetPrepareDisposalInput {
     }
 }
 
-fn service(ports: &Arc<dyn AssetAccountingPorts>) -> AssetAccountingService {
-    AssetAccountingService::new(ports.clone())
-}
-
 /// Create a draft asset. Retained order: purchase (accounting or
 /// asset-recognition), then the service (write permission, replay,
 /// account/money proofs, commit).
-pub async fn create_financial_asset(
-    ports: &Arc<dyn AssetAccountingPorts>,
+pub async fn create_financial_asset_on<P: AssetAccountingPorts + Clone>(
+    ports: P,
     actor: &AssetAccountingActor,
     facts: &AssetCommandFacts,
     key: &str,
@@ -252,7 +248,7 @@ pub async fn create_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    let mut result = service(ports).create_asset(actor, &validated, key).await?;
+    let mut result = AssetAccountingService::new(ports).create_asset(actor, &validated, key).await?;
     match result.as_object_mut() {
         Some(object) => {
             object.insert(
@@ -271,10 +267,20 @@ pub async fn create_financial_asset(
     Ok(result)
 }
 
+pub async fn create_financial_asset(
+    ports: &Arc<dyn AssetAccountingPorts>,
+    actor: &AssetAccountingActor,
+    facts: &AssetCommandFacts,
+    key: &str,
+    input: AssetCreateInput,
+) -> Result<Value, BusinessError> {
+    create_financial_asset_on(ports.clone(), actor, facts, key, input).await
+}
+
 /// Edit a draft asset. Retained order: purchase (accounting or
 /// asset-recognition), then the service.
-pub async fn edit_financial_asset(
-    ports: &Arc<dyn AssetAccountingPorts>,
+pub async fn edit_financial_asset_on<P: AssetAccountingPorts + Clone>(
+    ports: P,
     actor: &AssetAccountingActor,
     facts: &AssetCommandFacts,
     asset_id: &str,
@@ -283,7 +289,7 @@ pub async fn edit_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    let mut result = service(ports).edit_asset(actor, asset_id, &validated, key).await?;
+    let mut result = AssetAccountingService::new(ports).edit_asset(actor, asset_id, &validated, key).await?;
     match result.as_object_mut() {
         Some(object) => {
             object.insert(
@@ -302,10 +308,21 @@ pub async fn edit_financial_asset(
     Ok(result)
 }
 
+pub async fn edit_financial_asset(
+    ports: &Arc<dyn AssetAccountingPorts>,
+    actor: &AssetAccountingActor,
+    facts: &AssetCommandFacts,
+    asset_id: &str,
+    key: &str,
+    input: AssetEditInputMirror,
+) -> Result<Value, BusinessError> {
+    edit_financial_asset_on(ports.clone(), actor, facts, asset_id, key, input).await
+}
+
 /// Cancel a draft asset. Retained order: purchase (accounting or
 /// asset-recognition), then the service.
-pub async fn cancel_financial_asset(
-    ports: &Arc<dyn AssetAccountingPorts>,
+pub async fn cancel_financial_asset_on<P: AssetAccountingPorts + Clone>(
+    ports: P,
     actor: &AssetAccountingActor,
     facts: &AssetCommandFacts,
     asset_id: &str,
@@ -314,7 +331,7 @@ pub async fn cancel_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    let mut result = service(ports)
+    let mut result = AssetAccountingService::new(ports)
         .cancel_draft_asset(actor, asset_id, &validated, key)
         .await?;
     match result.as_object_mut() {
@@ -335,10 +352,21 @@ pub async fn cancel_financial_asset(
     Ok(result)
 }
 
+pub async fn cancel_financial_asset(
+    ports: &Arc<dyn AssetAccountingPorts>,
+    actor: &AssetAccountingActor,
+    facts: &AssetCommandFacts,
+    asset_id: &str,
+    key: &str,
+    input: AssetCancelInput,
+) -> Result<Value, BusinessError> {
+    cancel_financial_asset_on(ports.clone(), actor, facts, asset_id, key, input).await
+}
+
 /// Activate (recognize) an asset. Retained order: purchase (accounting
 /// or asset-recognition), then the service.
-pub async fn activate_financial_asset(
-    ports: &Arc<dyn AssetAccountingPorts>,
+pub async fn activate_financial_asset_on<P: AssetAccountingPorts + Clone>(
+    ports: P,
     actor: &AssetAccountingActor,
     facts: &AssetCommandFacts,
     asset_id: &str,
@@ -347,7 +375,7 @@ pub async fn activate_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    let mut result = service(ports)
+    let mut result = AssetAccountingService::new(ports)
         .activate_asset(actor, asset_id, &validated, key)
         .await?;
     match result.as_object_mut() {
@@ -368,10 +396,21 @@ pub async fn activate_financial_asset(
     Ok(result)
 }
 
+pub async fn activate_financial_asset(
+    ports: &Arc<dyn AssetAccountingPorts>,
+    actor: &AssetAccountingActor,
+    facts: &AssetCommandFacts,
+    asset_id: &str,
+    key: &str,
+    input: AssetActivateInput,
+) -> Result<Value, BusinessError> {
+    activate_financial_asset_on(ports.clone(), actor, facts, asset_id, key, input).await
+}
+
 /// Depreciate an active asset. Retained order: purchase (`finance.accounting`
 /// only, no alternative), then the service.
-pub async fn depreciate_financial_asset(
-    ports: &Arc<dyn AssetAccountingPorts>,
+pub async fn depreciate_financial_asset_on<P: AssetAccountingPorts + Clone>(
+    ports: P,
     actor: &AssetAccountingActor,
     facts: &AssetCommandFacts,
     asset_id: &str,
@@ -380,7 +419,7 @@ pub async fn depreciate_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    let mut result = service(ports)
+    let mut result = AssetAccountingService::new(ports)
         .depreciate_asset(actor, asset_id, &validated, key)
         .await?;
     match result.as_object_mut() {
@@ -401,10 +440,21 @@ pub async fn depreciate_financial_asset(
     Ok(result)
 }
 
+pub async fn depreciate_financial_asset(
+    ports: &Arc<dyn AssetAccountingPorts>,
+    actor: &AssetAccountingActor,
+    facts: &AssetCommandFacts,
+    asset_id: &str,
+    key: &str,
+    input: AssetDepreciateInput,
+) -> Result<Value, BusinessError> {
+    depreciate_financial_asset_on(ports.clone(), actor, facts, asset_id, key, input).await
+}
+
 /// Prepare an asset disposal. Retained order: purchase (accounting or
 /// asset-disposal), then the service.
-pub async fn prepare_financial_asset_disposal(
-    ports: &Arc<dyn AssetAccountingPorts>,
+pub async fn prepare_financial_asset_disposal_on<P: AssetAccountingPorts + Clone>(
+    ports: P,
     actor: &AssetAccountingActor,
     facts: &AssetCommandFacts,
     asset_id: &str,
@@ -413,7 +463,7 @@ pub async fn prepare_financial_asset_disposal(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    let mut result = service(ports)
+    let mut result = AssetAccountingService::new(ports)
         .prepare_asset_disposal(actor, asset_id, &validated, key)
         .await?;
     match result.as_object_mut() {
@@ -434,10 +484,21 @@ pub async fn prepare_financial_asset_disposal(
     Ok(result)
 }
 
+pub async fn prepare_financial_asset_disposal(
+    ports: &Arc<dyn AssetAccountingPorts>,
+    actor: &AssetAccountingActor,
+    facts: &AssetCommandFacts,
+    asset_id: &str,
+    key: &str,
+    input: AssetPrepareDisposalInput,
+) -> Result<Value, BusinessError> {
+    prepare_financial_asset_disposal_on(ports.clone(), actor, facts, asset_id, key, input).await
+}
+
 /// Decide a prepared disposal (`post` / `cancel`). Retained order:
 /// purchase (accounting or asset-disposal), then the service.
-pub async fn decide_financial_asset_disposal(
-    ports: &Arc<dyn AssetAccountingPorts>,
+pub async fn decide_financial_asset_disposal_on<P: AssetAccountingPorts + Clone>(
+    ports: P,
     actor: &AssetAccountingActor,
     facts: &AssetCommandFacts,
     disposal_id: &str,
@@ -447,7 +508,7 @@ pub async fn decide_financial_asset_disposal(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    let mut result = service(ports)
+    let mut result = AssetAccountingService::new(ports)
         .decide_asset_disposal(actor, disposal_id, action, &validated, key)
         .await?;
     match result.as_object_mut() {
@@ -466,6 +527,18 @@ pub async fn decide_financial_asset_disposal(
         }
     }
     Ok(result)
+}
+
+pub async fn decide_financial_asset_disposal(
+    ports: &Arc<dyn AssetAccountingPorts>,
+    actor: &AssetAccountingActor,
+    facts: &AssetCommandFacts,
+    disposal_id: &str,
+    action: DisposalAction,
+    key: &str,
+    input: AssetCancelInput,
+) -> Result<Value, BusinessError> {
+    decide_financial_asset_disposal_on(ports.clone(), actor, facts, disposal_id, action, key, input).await
 }
 
 #[cfg(test)]

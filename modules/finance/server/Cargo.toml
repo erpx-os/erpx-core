@@ -33,6 +33,7 @@ erpx-platform-administration-server.workspace = true
 # the library graph (same pattern as erpx-assets-server below).
 erpx-commerce-server.workspace = true
 sqlx.workspace = true
+uuid.workspace = true
 icu_collator.workspace = true
 icu_locale.workspace = true
 num-bigint.workspace = true
@@ -49,7 +50,6 @@ erpx-assets-server.workspace = true
 [dev-dependencies]
 base64.workspace = true
 tokio.workspace = true
-uuid.workspace = true
 erpx-field-service-server.workspace = true
 
 [[test]]

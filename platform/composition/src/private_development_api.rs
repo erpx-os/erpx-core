@@ -24102,9 +24102,7 @@ finance_intercompany_command_targets.push(
                         pools[i + 1].raw().clone(),
                     ),
                 );
-                let asset_ports: Arc<
-                    dyn erpx_finance_server::public::asset_accounting::AssetAccountingPorts,
-                > = Arc::new(
+                let asset_ports = Arc::new(
                     erpx_finance_server::public::asset_accounting::PgAssetAccountingPorts::new(
                         pools[i + 1].raw().clone(),
                         erpx_finance_server::public::asset_accounting::PgAssetAccountingPortsOptions {

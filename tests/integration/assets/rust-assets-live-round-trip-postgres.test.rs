@@ -5970,6 +5970,1206 @@ async fn assets_live_depreciation_then_disposal_reverses_accumulated_and_rejects
     .await;
 }
 
+fn production_depreciate_router(p: &review::Prepared) -> axum::Router {
+    let asset_ports_inner = Arc::new(
+        erpx_platform_composition::financial_asset_ports::FinancialAssetPorts::new(
+            HoldingId::new("h001").unwrap(),
+            p.system.scenario.clock.clone(),
+            p.system.holdings[0].raw().clone(),
+        ),
+    );
+    let ports =
+        Arc::new(
+            erpx_finance_server::public::asset_accounting::PgAssetAccountingPorts::new(
+                p.system.holdings[0].raw().clone(),
+                erpx_finance_server::public::asset_accounting::PgAssetAccountingPortsOptions {
+                    authorization: Some(asset_ports_inner.clone()),
+                    journal: Some(asset_ports_inner.clone()),
+                    money: Some(asset_ports_inner.clone()),
+                    policy: Some(asset_ports_inner.clone()),
+                    decision: Some(asset_ports_inner.clone()),
+                    fixed_now: None,
+                },
+            ),
+        );
+    let backend: Arc<
+        dyn erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpBackend,
+    > = Arc::new(erpx_platform_composition::finance_asset_command::FinanceAssetCommandBackend {
+        policy: Arc::new(review::account::fixture::account::policy()),
+        scopes: Arc::new(
+            erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders,
+        ),
+        authorizer: p.authorizer.clone(),
+        holding: HoldingId::new("h001").unwrap(),
+        catalogue: Arc::new(
+            erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+        ),
+        clock: p.system.scenario.clock.clone(),
+        purchase_mode: erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled,
+        ports,
+    });
+    erpx_finance_server::public::finance_asset_command_http::finance_asset_command_http_router(
+        vec![
+            erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend,
+            },
+        ],
+    )
+    .unwrap()
+}
+
+async fn dep50_seed_in_service(
+    p: &review::Prepared,
+    addr: std::net::SocketAddr,
+    run: &str,
+    tag: &str,
+    accum: &str,
+    expense: &str,
+) -> String {
+    let create_key = format!("dep50-{tag}-create-{run}");
+    let asset_id = format!("asset-{create_key}");
+    let create_body = serde_json::json!({
+        "assetNumber": format!("FA-DEP50-{tag}-{run}"),
+        "name": "Production Backend Depreciation Asset",
+        "accountId": "cash",
+        "depreciationAccountId": accum,
+        "depreciationExpenseAccountId": expense,
+        "currency": "THB",
+        "cost": "1200.00",
+        "residual": "0",
+        "usefulLifeMonths": 3,
+        "inServiceDate": "2026-01-15"
+    })
+    .to_string();
+    let mut ch = hdrs(p, "4", Some(&create_key));
+    ch.push(("content-type".to_owned(), "application/json".to_owned()));
+    let (status, created) = call(
+        addr,
+        "POST",
+        "/api/v1/holdings/acme/assets/financial-assets",
+        ch,
+        Some(create_body),
+    )
+    .await;
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["data"]["id"], asset_id.as_str(), "{created}");
+    let recognize_key = format!("dep50-{tag}-recognize-{run}");
+    let recognize_body = serde_json::json!({
+        "expectedVersion": 1,
+        "periodId": "period",
+        "entryDate": "2026-01-15",
+        "offsetAccountId": "sales",
+        "evidenceRef": format!("EV-DEP50-{tag}-{run}")
+    })
+    .to_string();
+    let mut rh = deny_reviewer_hdrs(p, Some(&recognize_key));
+    rh.push(("content-type".to_owned(), "application/json".to_owned()));
+    let (status, recognized) = call(
+        addr,
+        "POST",
+        &format!("/api/v1/holdings/acme/assets/financial-assets/{asset_id}/recognize"),
+        rh,
+        Some(recognize_body),
+    )
+    .await;
+    assert_eq!(status, 201, "{recognized}");
+    assert_eq!(recognized["data"]["version"], 2, "{recognized}");
+    asset_id
+}
+
+#[tokio::test]
+async fn assetcase50_production_depreciation_rollback_retry_replay_and_final_validation() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ASSETS_LIVE_DEPRECIATION_PRODUCTION_BACKEND_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        let full_perms: [&str; 8] = [
+            "finance.read",
+            "finance.write",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let accum = format!("accum-dep50-{run}");
+        let expense = format!("expense-dep50-{run}");
+        sqlx::query(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Depreciation Expense','expense',0,0)",
+        )
+        .bind(&accum)
+        .bind(&expense)
+        .execute(pool)
+        .await
+        .unwrap();
+        let addr = serve(
+            deny_financial_command_router(&p).merge(production_depreciate_router(&p)),
+        )
+        .await;
+        let asset_a = dep50_seed_in_service(&p, addr, &run, "a", &accum, &expense).await;
+        let asset_b = dep50_seed_in_service(&p, addr, &run, "b", &accum, &expense).await;
+        let dep_key_a = format!("dep50a-depreciate-{run}");
+        let dep_path_a = format!("/api/v1/holdings/acme/finance/assets/{asset_a}/depreciate");
+        let dep_body_a =
+            serde_json::json!({"expectedVersion": 2, "periodId": "period", "entryDate": "2026-01-31"})
+                .to_string();
+        let source_a = format!("{asset_a}:2026-01");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TABLE IF EXISTS dep50_rb_target; CREATE TABLE dep50_rb_target(command_id text PRIMARY KEY); CREATE FUNCTION dep50_rb() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS (SELECT 1 FROM dep50_rb_target WHERE command_id=NEW.command_id) THEN RAISE EXCEPTION 'ASSET_DEPRECIATION_OUTBOX_LATE_FAILURE' USING ERRCODE='23514'; END IF; RETURN NEW; END $$; CREATE TRIGGER dep50_rb_trg BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION dep50_rb()").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO dep50_rb_target(command_id) VALUES($1)")
+            .bind(&dep_key_a)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let mut dh = hdrs(&p, "4", Some(&dep_key_a));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, failed_a) = call(addr, "POST", &dep_path_a, dh, Some(dep_body_a.clone())).await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER dep50_rb_trg ON outbox_events; DROP FUNCTION dep50_rb(); DROP TABLE dep50_rb_target").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status, 503, "DEP50_OUTBOX_FAILURE_STATUS: {failed_a}");
+        let money_a0: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_a).fetch_one(pool).await.unwrap();
+        assert_eq!(money_a0, 0, "DEP50_OUTBOX_FAILURE_MONEY");
+        let (version_a0, accumulated_a0, status_a0): (i64, i64, String) = sqlx::query_as("SELECT version,accumulated_depreciation_minor,status FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_a).fetch_one(pool).await.unwrap();
+        assert_eq!((version_a0, accumulated_a0), (2, 0), "DEP50_OUTBOX_FAILURE_ASSET");
+        assert_eq!(status_a0, "in_service", "DEP50_OUTBOX_FAILURE_ASSET_STATUS");
+        let ledger_a0: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_asset_depreciations WHERE asset_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$2),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$3),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$3),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$3),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$3)").bind(&asset_a).bind(&source_a).bind(&dep_key_a).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_a0, (0, 0, 0, 0, 0, 0), "DEP50_OUTBOX_FAILURE_LEDGER");
+        let mut dh = hdrs(&p, "4", Some(&dep_key_a));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, posted_a) = call(addr, "POST", &dep_path_a, dh, Some(dep_body_a.clone())).await;
+        assert_eq!(status, 200, "{posted_a}");
+        assert_eq!(posted_a["data"]["status"], "posted", "{posted_a}");
+        assert_eq!(posted_a["data"]["version"], 3, "{posted_a}");
+        assert_eq!(posted_a["data"]["amount"], "400.00", "{posted_a}");
+        assert!(
+            !posted_a["data"]["journalId"].as_str().unwrap_or_default().is_empty(),
+            "{posted_a}"
+        );
+        let mut dh = hdrs(&p, "4", Some(&dep_key_a));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_a) = call(addr, "POST", &dep_path_a, dh, Some(dep_body_a)).await;
+        assert_eq!(status, 200, "{replayed_a}");
+        assert_eq!(replayed_a["data"], posted_a["data"], "{replayed_a}");
+        let money_a1: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_a).fetch_one(pool).await.unwrap();
+        assert_eq!(money_a1, 1, "DEP50_OUTBOX_RETRY_MONEY");
+        let ledger_a1: (i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$1),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$1),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$1)").bind(&dep_key_a).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_a1, (1, 1, 1, 1), "DEP50_OUTBOX_RETRY_LEDGER");
+        let dep_key_b = format!("dep50b-depreciate-{run}");
+        let dep_path_b = format!("/api/v1/holdings/acme/finance/assets/{asset_b}/depreciate");
+        let dep_body_b =
+            serde_json::json!({"expectedVersion": 2, "periodId": "period", "entryDate": "2026-01-31"})
+                .to_string();
+        let source_b = format!("{asset_b}:2026-01");
+        let disposal_b = format!("asset-disposal-dep50b-{run}");
+        let mut tx = pool.begin().await.unwrap();
+        let evidence_b = format!("EV-DEP50B-{run}");
+        sqlx::raw_sql("DROP TABLE IF EXISTS dep50_fv_target; CREATE TABLE dep50_fv_target(source_id text PRIMARY KEY,disposal_id text NOT NULL,asset_id text NOT NULL,evidence_ref text NOT NULL); CREATE FUNCTION dep50_fv() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE t record; BEGIN SELECT * INTO t FROM dep50_fv_target; IF NEW.source_type='asset_depreciation' AND NEW.source_id=t.source_id THEN INSERT INTO finance_asset_disposals(id,asset_id,company_id,asset_version,period_id,entry_date,proceeds_minor,proceeds_account_id,gain_account_id,loss_account_id,evidence_ref,status,journal_id,created_by,decided_by,version,created_at,updated_at) VALUES(t.disposal_id,t.asset_id,'company',2,'period','2026-01-31',0,NULL,'cash','cash',t.evidence_ref,'draft',NULL,'fixture-a',NULL,1,0,0); END IF; RETURN NEW; END $$; CREATE TRIGGER dep50_fv_trg BEFORE INSERT ON money_transaction_snapshots FOR EACH ROW EXECUTE FUNCTION dep50_fv()").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO dep50_fv_target(source_id,disposal_id,asset_id,evidence_ref) VALUES($1,$2,$3,$4)").bind(&source_b).bind(&disposal_b).bind(&asset_b).bind(&evidence_b).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut dh = hdrs(&p, "4", Some(&dep_key_b));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, failed_b) = call(addr, "POST", &dep_path_b, dh, Some(dep_body_b.clone())).await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER dep50_fv_trg ON money_transaction_snapshots; DROP FUNCTION dep50_fv(); DROP TABLE dep50_fv_target").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status, 409, "DEP50_FINAL_VALIDATION_STATUS: {failed_b}");
+        assert_eq!(
+            failed_b["error"]["code"], "ASSET_DISPOSAL_PENDING",
+            "DEP50_FINAL_VALIDATION_CODE: {failed_b}"
+        );
+        let money_b0: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_b).fetch_one(pool).await.unwrap();
+        assert_eq!(money_b0, 0, "DEP50_FINAL_VALIDATION_MONEY");
+        let (version_b0, accumulated_b0, status_b0): (i64, i64, String) = sqlx::query_as("SELECT version,accumulated_depreciation_minor,status FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_b).fetch_one(pool).await.unwrap();
+        assert_eq!((version_b0, accumulated_b0), (2, 0), "DEP50_FINAL_VALIDATION_ASSET");
+        assert_eq!(status_b0, "in_service", "DEP50_FINAL_VALIDATION_ASSET_STATUS");
+        let ledger_b0: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_asset_depreciations WHERE asset_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$2),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$3),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$3),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$3),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$3)").bind(&asset_b).bind(&source_b).bind(&dep_key_b).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_b0, (0, 0, 0, 0, 0, 0), "DEP50_FINAL_VALIDATION_LEDGER");
+        let disposals_b0: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM finance_asset_disposals WHERE asset_id=$1 AND company_id='company'").bind(&asset_b).fetch_one(pool).await.unwrap();
+        assert_eq!(disposals_b0, 0, "DEP50_FINAL_VALIDATION_DISPOSAL_ROLLED_BACK");
+        let mut dh = hdrs(&p, "4", Some(&dep_key_b));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, posted_b) = call(addr, "POST", &dep_path_b, dh, Some(dep_body_b.clone())).await;
+        assert_eq!(status, 200, "{posted_b}");
+        assert_eq!(posted_b["data"]["status"], "posted", "{posted_b}");
+        assert_eq!(posted_b["data"]["version"], 3, "{posted_b}");
+        assert_eq!(posted_b["data"]["amount"], "400.00", "{posted_b}");
+        let mut dh = hdrs(&p, "4", Some(&dep_key_b));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_b) = call(addr, "POST", &dep_path_b, dh, Some(dep_body_b)).await;
+        assert_eq!(status, 200, "{replayed_b}");
+        assert_eq!(replayed_b["data"], posted_b["data"], "{replayed_b}");
+        let money_b1: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_b).fetch_one(pool).await.unwrap();
+        assert_eq!(money_b1, 1, "DEP50_FINAL_VALIDATION_RETRY_MONEY");
+        let receipts_b1: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1").bind(&dep_key_b).fetch_one(pool).await.unwrap();
+        assert_eq!(receipts_b1, 1, "DEP50_FINAL_VALIDATION_RETRY_RECEIPT");
+    })
+    .await;
+}
+
+fn adis04_disposal_router(
+    p: &review::Prepared,
+    purchase_mode: erpx_commercial_server::public::purchases::PackageEnforcementMode,
+) -> axum::Router {
+    let asset_ports_inner = Arc::new(
+        erpx_platform_composition::financial_asset_ports::FinancialAssetPorts::new(
+            HoldingId::new("h001").unwrap(),
+            p.system.scenario.clock.clone(),
+            p.system.holdings[0].raw().clone(),
+        ),
+    );
+    let ports =
+        Arc::new(
+            erpx_finance_server::public::asset_accounting::PgAssetAccountingPorts::new(
+                p.system.holdings[0].raw().clone(),
+                erpx_finance_server::public::asset_accounting::PgAssetAccountingPortsOptions {
+                    authorization: Some(asset_ports_inner.clone()),
+                    journal: Some(asset_ports_inner.clone()),
+                    money: Some(asset_ports_inner.clone()),
+                    policy: Some(asset_ports_inner.clone()),
+                    decision: Some(asset_ports_inner.clone()),
+                    fixed_now: None,
+                },
+            ),
+        );
+    let backend: Arc<
+        dyn erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpBackend,
+    > = Arc::new(erpx_platform_composition::finance_asset_command::FinanceAssetCommandBackend {
+        policy: Arc::new(review::account::fixture::account::policy()),
+        scopes: Arc::new(
+            erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders,
+        ),
+        authorizer: p.authorizer.clone(),
+        holding: HoldingId::new("h001").unwrap(),
+        catalogue: Arc::new(
+            erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+        ),
+        clock: p.system.scenario.clock.clone(),
+        purchase_mode,
+        ports,
+    });
+    erpx_finance_server::public::finance_asset_command_http::finance_asset_command_http_router(
+        vec![
+            erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend,
+            },
+        ],
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn adis04_production_disposal_retry_replay_both_purchase_modes() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ADIS04_PRODUCTION_DISPOSAL_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        let full_perms: [&str; 8] = [
+            "finance.read",
+            "finance.write",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let accum = format!("accum-adis04-{run}");
+        let expense = format!("expense-adis04-{run}");
+        let gain = format!("gain-adis04-{run}");
+        let proceeds_acct = format!("proceeds-adis04-{run}");
+        sqlx::query(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Disposal Loss','expense',0,0),($3,'company','chart','700','Disposal Gain','other_income',0,0),($4,'company','chart','102','Disposal Proceeds','asset',0,0)",
+        )
+        .bind(&accum)
+        .bind(&expense)
+        .bind(&gain)
+        .bind(&proceeds_acct)
+        .execute(pool)
+        .await
+        .unwrap();
+        let disabled_addr = serve(deny_financial_command_router(&p).merge(adis04_disposal_router(
+            &p,
+            erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled,
+        )))
+        .await;
+        let asset_a = dep50_seed_in_service(&p, disabled_addr, &run, "adis04a", &accum, &expense).await;
+        let predated_a_key = format!("adis04a-predated-{run}");
+        let predated_a_body = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-01",
+            "proceeds": "100.00",
+            "proceedsAccountId": proceeds_acct.clone(),
+            "gainAccountId": gain.clone(),
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-ADIS04-PREDATED-A-{run}")
+        })
+        .to_string();
+        let mut ph_a = hdrs(&p, "4", Some(&predated_a_key));
+        ph_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, predated_a) = call(
+            disabled_addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/finance/assets/{asset_a}/disposals"),
+            ph_a,
+            Some(predated_a_body),
+        )
+        .await;
+        assert_eq!(status, 422, "ADIS04_PREDATED_A_STATUS: {predated_a}");
+        assert_eq!(
+            predated_a["error"]["code"], "ASSET_DISPOSAL_DATE",
+            "ADIS04_PREDATED_A_CODE: {predated_a}"
+        );
+        assert!(predated_a.get("data").is_none(), "{predated_a}");
+        let predated_a_counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM finance_asset_disposals WHERE asset_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),(SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company' AND version=2 AND status='in_service')",
+        )
+        .bind(&asset_a)
+        .bind(&predated_a_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(predated_a_counts, (0, 0, 1), "ADIS04_PREDATED_A_LEDGER");
+
+        let prepare_a_key = format!("adis04a-prepare-{run}");
+        let disposal_a_id = format!("asset-disposal-{prepare_a_key}");
+        let prepare_a_body = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-31",
+            "proceeds": "100.00",
+            "proceedsAccountId": proceeds_acct.clone(),
+            "gainAccountId": gain.clone(),
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-ADIS04-A-{run}")
+        })
+        .to_string();
+        let prepare_a_path = format!("/api/v1/holdings/acme/finance/assets/{asset_a}/disposals");
+        let mut pah_a = hdrs(&p, "4", Some(&prepare_a_key));
+        pah_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, prepared_a) = call(disabled_addr, "POST", &prepare_a_path, pah_a, Some(prepare_a_body.clone())).await;
+        assert_eq!(status, 201, "{prepared_a}");
+        assert_eq!(prepared_a["data"]["id"], disposal_a_id.as_str(), "{prepared_a}");
+        assert_eq!(prepared_a["data"]["assetId"], asset_a.as_str(), "{prepared_a}");
+        assert_eq!(prepared_a["data"]["status"], "draft", "{prepared_a}");
+        assert_eq!(prepared_a["data"]["version"], 1, "{prepared_a}");
+        let mut pah_a = hdrs(&p, "4", Some(&prepare_a_key));
+        pah_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_prepare_a) = call(disabled_addr, "POST", &prepare_a_path, pah_a, Some(prepare_a_body.clone())).await;
+        assert_eq!(status, 201, "{replayed_prepare_a}");
+        assert_eq!(replayed_prepare_a["data"], prepared_a["data"], "{replayed_prepare_a}");
+        let disposals_a: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM finance_asset_disposals WHERE asset_id=$1").bind(&asset_a).fetch_one(pool).await.unwrap();
+        assert_eq!(disposals_a, 1, "ADIS04_PREPARE_A_REPLAY_SINGLE");
+        let cancel_a_key = format!("adis04a-cancel-{run}");
+        let cancel_a_body = serde_json::json!({"expectedVersion": 1, "reason": "Superseded draft"}).to_string();
+        let cancel_a_path = format!("/api/v1/holdings/acme/finance/asset-disposals/{disposal_a_id}/cancel");
+        let mut cah_a = hdrs(&p, "4", Some(&cancel_a_key));
+        cah_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, cancelled_a) = call(disabled_addr, "POST", &cancel_a_path, cah_a, Some(cancel_a_body.clone())).await;
+        assert_eq!(status, 200, "{cancelled_a}");
+        assert_eq!(cancelled_a["data"]["id"], disposal_a_id.as_str(), "{cancelled_a}");
+        assert_eq!(cancelled_a["data"]["status"], "cancelled", "{cancelled_a}");
+        assert_eq!(cancelled_a["data"]["version"], 2, "{cancelled_a}");
+        assert_eq!(cancelled_a["data"]["assetVersion"], 2, "{cancelled_a}");
+        assert!(cancelled_a["data"]["journalId"].is_null(), "{cancelled_a}");
+        let mut cah_a = hdrs(&p, "4", Some(&cancel_a_key));
+        cah_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_cancel_a) = call(disabled_addr, "POST", &cancel_a_path, cah_a, Some(cancel_a_body.clone())).await;
+        assert_eq!(status, 200, "{replayed_cancel_a}");
+        assert_eq!(replayed_cancel_a["data"], cancelled_a["data"], "{replayed_cancel_a}");
+        let (asset_a_status, asset_a_version): (String, i64) = sqlx::query_as("SELECT status,version FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_a).fetch_one(pool).await.unwrap();
+        assert_eq!((asset_a_status.as_str(), asset_a_version), ("in_service", 2), "ADIS04_CANCEL_A_ASSET_UNCHANGED");
+        let asset_b = dep50_seed_in_service(&p, disabled_addr, &run, "adis04b", &accum, &expense).await;
+        let prepare_b_key = format!("adis04b-prepare-{run}");
+        let disposal_b_id = format!("asset-disposal-{prepare_b_key}");
+        let prepare_b_body = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-31",
+            "proceeds": "100.00",
+            "proceedsAccountId": proceeds_acct.clone(),
+            "gainAccountId": gain.clone(),
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-ADIS04-B-{run}")
+        })
+        .to_string();
+        let mut pbh_b = hdrs(&p, "4", Some(&prepare_b_key));
+        pbh_b.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, prepared_b) = call(
+            disabled_addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/finance/assets/{asset_b}/disposals"),
+            pbh_b,
+            Some(prepare_b_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{prepared_b}");
+        assert_eq!(prepared_b["data"]["id"], disposal_b_id.as_str(), "{prepared_b}");
+        assert_eq!(prepared_b["data"]["status"], "draft", "{prepared_b}");
+        let post_b_key = format!("adis04b-post-{run}");
+        let post_b_body = serde_json::json!({"expectedVersion": 1, "reason": "Production disposal posting"}).to_string();
+        let post_b_path = format!("/api/v1/holdings/acme/finance/asset-disposals/{disposal_b_id}/post");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TABLE IF EXISTS adis04_rb_target; CREATE TABLE adis04_rb_target(command_id text PRIMARY KEY); CREATE FUNCTION adis04_rb() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS (SELECT 1 FROM adis04_rb_target WHERE command_id=NEW.command_id) THEN RAISE EXCEPTION 'ASSET_DISPOSAL_OUTBOX_LATE_FAILURE' USING ERRCODE='23514'; END IF; RETURN NEW; END $$; CREATE TRIGGER adis04_rb_trg BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION adis04_rb()").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO adis04_rb_target(command_id) VALUES($1)").bind(&post_b_key).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut pbpost_h = deny_reviewer_hdrs(&p, Some(&post_b_key));
+        pbpost_h.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, failed_b) = call(disabled_addr, "POST", &post_b_path, pbpost_h, Some(post_b_body.clone())).await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER adis04_rb_trg ON outbox_events; DROP FUNCTION adis04_rb(); DROP TABLE adis04_rb_target").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status, 503, "ADIS04_POST_B_OUTBOX_FAILURE_STATUS: {failed_b}");
+        let failed_b_ledger: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$2),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$2),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$2)").bind(&disposal_b_id).bind(&post_b_key).fetch_one(pool).await.unwrap();
+        assert_eq!(failed_b_ledger, (0, 0, 0, 0, 0, 0), "ADIS04_POST_B_OUTBOX_FAILURE_LEDGER");
+        let (disposal_b_status, disposal_b_version, asset_b_status, asset_b_version): (String, i64, String, i64) = sqlx::query_as("SELECT d.status,d.version,a.status,a.version FROM finance_asset_disposals d JOIN finance_assets a ON a.id=d.asset_id WHERE d.id=$1").bind(&disposal_b_id).fetch_one(pool).await.unwrap();
+        assert_eq!((disposal_b_status.as_str(), disposal_b_version), ("draft", 1), "ADIS04_POST_B_FAILURE_DISPOSAL");
+        assert_eq!((asset_b_status.as_str(), asset_b_version), ("in_service", 2), "ADIS04_POST_B_FAILURE_ASSET");
+        let mut pbpost_h = deny_reviewer_hdrs(&p, Some(&post_b_key));
+        pbpost_h.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, posted_b) = call(disabled_addr, "POST", &post_b_path, pbpost_h, Some(post_b_body.clone())).await;
+        assert_eq!(status, 200, "{posted_b}");
+        assert_eq!(posted_b["data"]["id"], disposal_b_id.as_str(), "{posted_b}");
+        assert_eq!(posted_b["data"]["status"], "posted", "{posted_b}");
+        assert_eq!(posted_b["data"]["version"], 2, "{posted_b}");
+        assert_eq!(posted_b["data"]["assetVersion"], 3, "{posted_b}");
+        let disp_b_journal = posted_b["data"]["journalId"].as_str().expect("adis04 disposal journal id").to_owned();
+        assert!(!disp_b_journal.is_empty(), "{posted_b}");
+        let mut pbpost_h = deny_reviewer_hdrs(&p, Some(&post_b_key));
+        pbpost_h.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_post_b) = call(disabled_addr, "POST", &post_b_path, pbpost_h, Some(post_b_body.clone())).await;
+        assert_eq!(status, 200, "{replayed_post_b}");
+        assert_eq!(replayed_post_b["data"], posted_b["data"], "{replayed_post_b}");
+        let disp_b_lines: Vec<(String, i64, i64)> = sqlx::query_as("SELECT account_id,sum(debit_minor)::bigint,sum(credit_minor)::bigint FROM finance_journal_lines WHERE journal_id=$1 GROUP BY account_id ORDER BY account_id").bind(&disp_b_journal).fetch_all(pool).await.unwrap();
+        assert_eq!(disp_b_lines.len(), 3, "ADIS04_POST_B_LINES: {disp_b_lines:?}");
+        assert!(disp_b_lines.contains(&("cash".to_owned(), 0, 120000)), "ADIS04_POST_B_COST_CREDIT: {disp_b_lines:?}");
+        assert!(disp_b_lines.contains(&(proceeds_acct.clone(), 10000, 0)), "ADIS04_POST_B_PROCEEDS_DEBIT: {disp_b_lines:?}");
+        assert!(disp_b_lines.contains(&(expense.clone(), 110000, 0)), "ADIS04_POST_B_LOSS_DEBIT: {disp_b_lines:?}");
+        assert!(!disp_b_lines.iter().any(|row| row.0 == gain), "ADIS04_POST_B_NO_GAIN_LINE: {disp_b_lines:?}");
+        let (retired_b_status, retired_b_version): (String, i64) = sqlx::query_as("SELECT status,version FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_b).fetch_one(pool).await.unwrap();
+        assert_eq!((retired_b_status.as_str(), retired_b_version), ("retired", 3), "ADIS04_POST_B_RETIRED");
+        let posted_b_counts: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2)").bind(&disposal_b_id).bind(&post_b_key).fetch_one(pool).await.unwrap();
+        assert_eq!(posted_b_counts, (1, 1), "ADIS04_POST_B_RETRY_ONCE");
+        let enforced_addr = serve(deny_financial_command_router(&p).merge(adis04_disposal_router(
+            &p,
+            erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced,
+        )))
+        .await;
+        let asset_c = dep50_seed_in_service(&p, enforced_addr, &run, "adis04c", &accum, &expense).await;
+        let asset_d = dep50_seed_in_service(&p, enforced_addr, &run, "adis04d", &accum, &expense).await;
+        deny_seed_purchase(&p, &run).await;
+        let predated_c_key = format!("adis04c-predated-{run}");
+        let predated_c_body = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-01",
+            "proceeds": "100.00",
+            "proceedsAccountId": proceeds_acct.clone(),
+            "gainAccountId": gain.clone(),
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-ADIS04-PREDATED-C-{run}")
+        })
+        .to_string();
+        let mut ph_c = hdrs(&p, "4", Some(&predated_c_key));
+        ph_c.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, predated_c) = call(
+            enforced_addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/finance/assets/{asset_c}/disposals"),
+            ph_c,
+            Some(predated_c_body),
+        )
+        .await;
+        assert_eq!(status, 422, "ADIS04_PREDATED_C_ENFORCED_STATUS: {predated_c}");
+        assert_eq!(
+            predated_c["error"]["code"], "ASSET_DISPOSAL_DATE",
+            "ADIS04_PREDATED_C_ENFORCED_CODE: {predated_c}"
+        );
+        let predated_c_counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM finance_asset_disposals WHERE asset_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2)",
+        )
+        .bind(&asset_c)
+        .bind(&predated_c_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(predated_c_counts, (0, 0), "ADIS04_PREDATED_C_ENFORCED_LEDGER");
+        let prepare_c_key = format!("adis04c-prepare-{run}");
+        let disposal_c_id = format!("asset-disposal-{prepare_c_key}");
+        let prepare_c_body = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-31",
+            "proceeds": "100.00",
+            "proceedsAccountId": proceeds_acct.clone(),
+            "gainAccountId": gain.clone(),
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-ADIS04-C-{run}")
+        })
+        .to_string();
+        let prepare_c_path = format!("/api/v1/holdings/acme/finance/assets/{asset_c}/disposals");
+        let mut pah_c = hdrs(&p, "4", Some(&prepare_c_key));
+        pah_c.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, prepared_c) = call(enforced_addr, "POST", &prepare_c_path, pah_c, Some(prepare_c_body.clone())).await;
+        assert_eq!(status, 201, "{prepared_c}");
+        assert_eq!(prepared_c["data"]["id"], disposal_c_id.as_str(), "{prepared_c}");
+        assert_eq!(prepared_c["data"]["status"], "draft", "{prepared_c}");
+        let mut pah_c = hdrs(&p, "4", Some(&prepare_c_key));
+        pah_c.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_prepare_c) = call(enforced_addr, "POST", &prepare_c_path, pah_c, Some(prepare_c_body.clone())).await;
+        assert_eq!(status, 201, "{replayed_prepare_c}");
+        assert_eq!(replayed_prepare_c["data"], prepared_c["data"], "{replayed_prepare_c}");
+        let disposals_c: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM finance_asset_disposals WHERE asset_id=$1").bind(&asset_c).fetch_one(pool).await.unwrap();
+        assert_eq!(disposals_c, 1, "ADIS04_PREPARE_C_REPLAY_SINGLE_ENFORCED");
+        let cancel_c_key = format!("adis04c-cancel-{run}");
+        let cancel_c_body = serde_json::json!({"expectedVersion": 1, "reason": "Superseded draft"}).to_string();
+        let cancel_c_path = format!("/api/v1/holdings/acme/finance/asset-disposals/{disposal_c_id}/cancel");
+        let mut cah_c = hdrs(&p, "4", Some(&cancel_c_key));
+        cah_c.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, cancelled_c) = call(enforced_addr, "POST", &cancel_c_path, cah_c, Some(cancel_c_body.clone())).await;
+        assert_eq!(status, 200, "{cancelled_c}");
+        assert_eq!(cancelled_c["data"]["status"], "cancelled", "{cancelled_c}");
+        assert_eq!(cancelled_c["data"]["assetVersion"], 2, "{cancelled_c}");
+        let mut cah_c = hdrs(&p, "4", Some(&cancel_c_key));
+        cah_c.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_cancel_c) = call(enforced_addr, "POST", &cancel_c_path, cah_c, Some(cancel_c_body.clone())).await;
+        assert_eq!(status, 200, "{replayed_cancel_c}");
+        assert_eq!(replayed_cancel_c["data"], cancelled_c["data"], "{replayed_cancel_c}");
+        let prepare_d_key = format!("adis04d-prepare-{run}");
+        let disposal_d_id = format!("asset-disposal-{prepare_d_key}");
+        let prepare_d_body = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-31",
+            "proceeds": "100.00",
+            "proceedsAccountId": proceeds_acct.clone(),
+            "gainAccountId": gain.clone(),
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-ADIS04-D-{run}")
+        })
+        .to_string();
+        let mut pah_d = hdrs(&p, "4", Some(&prepare_d_key));
+        pah_d.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, prepared_d) = call(
+            enforced_addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/finance/assets/{asset_d}/disposals"),
+            pah_d,
+            Some(prepare_d_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{prepared_d}");
+        assert_eq!(prepared_d["data"]["id"], disposal_d_id.as_str(), "{prepared_d}");
+        let post_d_key = format!("adis04d-post-{run}");
+        let post_d_body = serde_json::json!({"expectedVersion": 1, "reason": "Production disposal posting"}).to_string();
+        let post_d_path = format!("/api/v1/holdings/acme/finance/asset-disposals/{disposal_d_id}/post");
+        let mut pdpost_h = deny_reviewer_hdrs(&p, Some(&post_d_key));
+        pdpost_h.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, posted_d) = call(enforced_addr, "POST", &post_d_path, pdpost_h, Some(post_d_body.clone())).await;
+        assert_eq!(status, 200, "{posted_d}");
+        assert_eq!(posted_d["data"]["status"], "posted", "{posted_d}");
+        assert_eq!(posted_d["data"]["version"], 2, "{posted_d}");
+        assert_eq!(posted_d["data"]["assetVersion"], 3, "{posted_d}");
+        assert!(!posted_d["data"]["journalId"].as_str().unwrap_or_default().is_empty(), "{posted_d}");
+        let mut pdpost_h = deny_reviewer_hdrs(&p, Some(&post_d_key));
+        pdpost_h.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_post_d) = call(enforced_addr, "POST", &post_d_path, pdpost_h, Some(post_d_body.clone())).await;
+        assert_eq!(status, 200, "{replayed_post_d}");
+        assert_eq!(replayed_post_d["data"], posted_d["data"], "{replayed_post_d}");
+        let (asset_d_status, asset_d_version): (String, i64) = sqlx::query_as("SELECT status,version FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_d).fetch_one(pool).await.unwrap();
+        assert_eq!((asset_d_status.as_str(), asset_d_version), ("retired", 3), "ADIS04_POST_D_ENFORCED_RETIRED");
+        let posted_d_counts: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2)").bind(&disposal_d_id).bind(&post_d_key).fetch_one(pool).await.unwrap();
+        assert_eq!(posted_d_counts, (1, 1, 1), "ADIS04_POST_D_ENFORCED_ONCE");
+    })
+    .await;
+}
+
+fn aenf13_depreciate_router(
+    p: &review::Prepared,
+    purchase_mode: erpx_commercial_server::public::purchases::PackageEnforcementMode,
+) -> axum::Router {
+    let asset_ports_inner = Arc::new(
+        erpx_platform_composition::financial_asset_ports::FinancialAssetPorts::new(
+            HoldingId::new("h001").unwrap(),
+            p.system.scenario.clock.clone(),
+            p.system.holdings[0].raw().clone(),
+        ),
+    );
+    let ports =
+        Arc::new(
+            erpx_finance_server::public::asset_accounting::PgAssetAccountingPorts::new(
+                p.system.holdings[0].raw().clone(),
+                erpx_finance_server::public::asset_accounting::PgAssetAccountingPortsOptions {
+                    authorization: Some(asset_ports_inner.clone()),
+                    journal: Some(asset_ports_inner.clone()),
+                    money: Some(asset_ports_inner.clone()),
+                    policy: Some(asset_ports_inner.clone()),
+                    decision: Some(asset_ports_inner.clone()),
+                    fixed_now: None,
+                },
+            ),
+        );
+    let backend: Arc<
+        dyn erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpBackend,
+    > = Arc::new(erpx_platform_composition::finance_asset_command::FinanceAssetCommandBackend {
+        policy: Arc::new(review::account::fixture::account::policy()),
+        scopes: Arc::new(
+            erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders,
+        ),
+        authorizer: p.authorizer.clone(),
+        holding: HoldingId::new("h001").unwrap(),
+        catalogue: Arc::new(
+            erpx_commercial_server::public::purchases::current_package_catalogue().unwrap(),
+        ),
+        clock: p.system.scenario.clock.clone(),
+        purchase_mode,
+        ports,
+    });
+    erpx_finance_server::public::finance_asset_command_http::finance_asset_command_http_router(
+        vec![
+            erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpTarget {
+                host: "acme.example.test".to_owned(),
+                holding_slug: "acme".to_owned(),
+                origin: "https://acme.example.test".to_owned(),
+                backend,
+            },
+        ],
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn aenf13_production_depreciation_enforced_denied_then_rollback_retry_replay() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("AENF13_PRODUCTION_DEPRECIATION_ENFORCED_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        let full_perms: [&str; 8] = [
+            "finance.read",
+            "finance.write",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let accum = format!("accum-aenf13-{run}");
+        let expense = format!("expense-aenf13-{run}");
+        sqlx::query(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Depreciation Expense','expense',0,0)",
+        )
+        .bind(&accum)
+        .bind(&expense)
+        .execute(pool)
+        .await
+        .unwrap();
+        let enforced_addr = serve(deny_financial_command_router(&p).merge(aenf13_depreciate_router(
+            &p,
+            erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced,
+        )))
+        .await;
+        let asset_a = dep50_seed_in_service(&p, enforced_addr, &run, "aenf13a", &accum, &expense).await;
+        let asset_b = dep50_seed_in_service(&p, enforced_addr, &run, "aenf13b", &accum, &expense).await;
+        let dep_key_a = format!("aenf13a-depreciate-{run}");
+        let dep_path_a = format!("/api/v1/holdings/acme/finance/assets/{asset_a}/depreciate");
+        let dep_body_a =
+            serde_json::json!({"expectedVersion": 2, "periodId": "period", "entryDate": "2026-01-31"})
+                .to_string();
+        let source_a = format!("{asset_a}:2026-01");
+        let mut dh = hdrs(&p, "4", Some(&dep_key_a));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied_a) = call(enforced_addr, "POST", &dep_path_a, dh, Some(dep_body_a.clone())).await;
+        assert_eq!(status, 403, "AENF13_ENFORCED_DENIED_STATUS: {denied_a}");
+        assert_eq!(
+            denied_a["error"]["code"], "PACKAGE_REQUIRED",
+            "AENF13_ENFORCED_DENIED_CODE: {denied_a}"
+        );
+        let money_a0: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_a).fetch_one(pool).await.unwrap();
+        assert_eq!(money_a0, 0, "AENF13_ENFORCED_DENIED_MONEY");
+        let (version_a0, accumulated_a0, status_a0): (i64, i64, String) = sqlx::query_as("SELECT version,accumulated_depreciation_minor,status FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_a).fetch_one(pool).await.unwrap();
+        assert_eq!((version_a0, accumulated_a0), (2, 0), "AENF13_ENFORCED_DENIED_ASSET");
+        assert_eq!(status_a0, "in_service", "AENF13_ENFORCED_DENIED_ASSET_STATUS");
+        let ledger_a0: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_asset_depreciations WHERE asset_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$2),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$3),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$3),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$3),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$3)").bind(&asset_a).bind(&source_a).bind(&dep_key_a).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_a0, (0, 0, 0, 0, 0, 0), "AENF13_ENFORCED_DENIED_LEDGER");
+        review::grant(&p.pool, p.system.scenario.clock.now().get()).await;
+        let finance_grant: (i64, String, i64) = sqlx::query_as("SELECT count(*)::bigint,coalesce(max(state),'absent'),coalesce(max(package_version),0)::bigint FROM company_package_grants WHERE company_id='company' AND package_id='finance'").fetch_one(pool).await.unwrap();
+        assert_eq!(finance_grant, (1, "active".to_owned(), 1), "AENF13_ENFORCED_FINANCE_GRANT");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TABLE IF EXISTS aenf13_rb_target; CREATE TABLE aenf13_rb_target(command_id text PRIMARY KEY); CREATE FUNCTION aenf13_rb() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS (SELECT 1 FROM aenf13_rb_target WHERE command_id=NEW.command_id) THEN RAISE EXCEPTION 'ASSET_DEPRECIATION_OUTBOX_LATE_FAILURE' USING ERRCODE='23514'; END IF; RETURN NEW; END $$; CREATE TRIGGER aenf13_rb_trg BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION aenf13_rb()").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO aenf13_rb_target(command_id) VALUES($1)")
+            .bind(&dep_key_a)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let mut dh = hdrs(&p, "4", Some(&dep_key_a));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, failed_a) = call(enforced_addr, "POST", &dep_path_a, dh, Some(dep_body_a.clone())).await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER aenf13_rb_trg ON outbox_events; DROP FUNCTION aenf13_rb(); DROP TABLE aenf13_rb_target").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status, 503, "AENF13_ENFORCED_OUTBOX_FAILURE_STATUS: {failed_a}");
+        let money_a1: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_a).fetch_one(pool).await.unwrap();
+        assert_eq!(money_a1, 0, "AENF13_ENFORCED_OUTBOX_FAILURE_MONEY");
+        let (version_a1, accumulated_a1, status_a1): (i64, i64, String) = sqlx::query_as("SELECT version,accumulated_depreciation_minor,status FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_a).fetch_one(pool).await.unwrap();
+        assert_eq!((version_a1, accumulated_a1), (2, 0), "AENF13_ENFORCED_OUTBOX_FAILURE_ASSET");
+        assert_eq!(status_a1, "in_service", "AENF13_ENFORCED_OUTBOX_FAILURE_ASSET_STATUS");
+        let ledger_a1: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_asset_depreciations WHERE asset_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$2),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$3),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$3),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$3),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$3)").bind(&asset_a).bind(&source_a).bind(&dep_key_a).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_a1, (0, 0, 0, 0, 0, 0), "AENF13_ENFORCED_OUTBOX_FAILURE_LEDGER");
+        let mut dh = hdrs(&p, "4", Some(&dep_key_a));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, posted_a) = call(enforced_addr, "POST", &dep_path_a, dh, Some(dep_body_a.clone())).await;
+        assert_eq!(status, 200, "{posted_a}");
+        assert_eq!(posted_a["data"]["status"], "posted", "{posted_a}");
+        assert_eq!(posted_a["data"]["version"], 3, "{posted_a}");
+        assert_eq!(posted_a["data"]["amount"], "400.00", "{posted_a}");
+        assert!(
+            !posted_a["data"]["journalId"].as_str().unwrap_or_default().is_empty(),
+            "{posted_a}"
+        );
+        let mut dh = hdrs(&p, "4", Some(&dep_key_a));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_a) = call(enforced_addr, "POST", &dep_path_a, dh, Some(dep_body_a)).await;
+        assert_eq!(status, 200, "{replayed_a}");
+        assert_eq!(replayed_a["data"], posted_a["data"], "{replayed_a}");
+        let money_a2: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_a).fetch_one(pool).await.unwrap();
+        assert_eq!(money_a2, 1, "AENF13_ENFORCED_OUTBOX_RETRY_MONEY");
+        let ledger_a2: (i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$1),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$1),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$1)").bind(&dep_key_a).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_a2, (1, 1, 1, 1), "AENF13_ENFORCED_OUTBOX_RETRY_LEDGER");
+        let dep_key_b = format!("aenf13b-depreciate-{run}");
+        let dep_path_b = format!("/api/v1/holdings/acme/finance/assets/{asset_b}/depreciate");
+        let dep_body_b =
+            serde_json::json!({"expectedVersion": 2, "periodId": "period", "entryDate": "2026-01-31"})
+                .to_string();
+        let source_b = format!("{asset_b}:2026-01");
+        let disposal_b = format!("asset-disposal-aenf13b-{run}");
+        let mut tx = pool.begin().await.unwrap();
+        let evidence_b = format!("EV-AENF13B-{run}");
+        sqlx::raw_sql("DROP TABLE IF EXISTS aenf13_fv_target; CREATE TABLE aenf13_fv_target(source_id text PRIMARY KEY,disposal_id text NOT NULL,asset_id text NOT NULL,evidence_ref text NOT NULL); CREATE FUNCTION aenf13_fv() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE t record; BEGIN SELECT * INTO t FROM aenf13_fv_target; IF NEW.source_type='asset_depreciation' AND NEW.source_id=t.source_id THEN INSERT INTO finance_asset_disposals(id,asset_id,company_id,asset_version,period_id,entry_date,proceeds_minor,proceeds_account_id,gain_account_id,loss_account_id,evidence_ref,status,journal_id,created_by,decided_by,version,created_at,updated_at) VALUES(t.disposal_id,t.asset_id,'company',2,'period','2026-01-31',0,NULL,'cash','cash',t.evidence_ref,'draft',NULL,'fixture-a',NULL,1,0,0); END IF; RETURN NEW; END $$; CREATE TRIGGER aenf13_fv_trg BEFORE INSERT ON money_transaction_snapshots FOR EACH ROW EXECUTE FUNCTION aenf13_fv()").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO aenf13_fv_target(source_id,disposal_id,asset_id,evidence_ref) VALUES($1,$2,$3,$4)").bind(&source_b).bind(&disposal_b).bind(&asset_b).bind(&evidence_b).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut dh = hdrs(&p, "4", Some(&dep_key_b));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, failed_b) = call(enforced_addr, "POST", &dep_path_b, dh, Some(dep_body_b.clone())).await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER aenf13_fv_trg ON money_transaction_snapshots; DROP FUNCTION aenf13_fv(); DROP TABLE aenf13_fv_target").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status, 409, "AENF13_ENFORCED_FINAL_VALIDATION_STATUS: {failed_b}");
+        assert_eq!(
+            failed_b["error"]["code"], "ASSET_DISPOSAL_PENDING",
+            "AENF13_ENFORCED_FINAL_VALIDATION_CODE: {failed_b}"
+        );
+        let money_b0: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_b).fetch_one(pool).await.unwrap();
+        assert_eq!(money_b0, 0, "AENF13_ENFORCED_FINAL_VALIDATION_MONEY");
+        let (version_b0, accumulated_b0, status_b0): (i64, i64, String) = sqlx::query_as("SELECT version,accumulated_depreciation_minor,status FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_b).fetch_one(pool).await.unwrap();
+        assert_eq!((version_b0, accumulated_b0), (2, 0), "AENF13_ENFORCED_FINAL_VALIDATION_ASSET");
+        assert_eq!(status_b0, "in_service", "AENF13_ENFORCED_FINAL_VALIDATION_ASSET_STATUS");
+        let ledger_b0: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_asset_depreciations WHERE asset_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$2),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$3),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$3),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$3),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$3)").bind(&asset_b).bind(&source_b).bind(&dep_key_b).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_b0, (0, 0, 0, 0, 0, 0), "AENF13_ENFORCED_FINAL_VALIDATION_LEDGER");
+        let disposals_b0: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM finance_asset_disposals WHERE asset_id=$1 AND company_id='company'").bind(&asset_b).fetch_one(pool).await.unwrap();
+        assert_eq!(disposals_b0, 0, "AENF13_ENFORCED_FINAL_VALIDATION_DISPOSAL_ROLLED_BACK");
+        let mut dh = hdrs(&p, "4", Some(&dep_key_b));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, posted_b) = call(enforced_addr, "POST", &dep_path_b, dh, Some(dep_body_b.clone())).await;
+        assert_eq!(status, 200, "{posted_b}");
+        assert_eq!(posted_b["data"]["status"], "posted", "{posted_b}");
+        assert_eq!(posted_b["data"]["version"], 3, "{posted_b}");
+        assert_eq!(posted_b["data"]["amount"], "400.00", "{posted_b}");
+        let mut dh = hdrs(&p, "4", Some(&dep_key_b));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_b) = call(enforced_addr, "POST", &dep_path_b, dh, Some(dep_body_b)).await;
+        assert_eq!(status, 200, "{replayed_b}");
+        assert_eq!(replayed_b["data"], posted_b["data"], "{replayed_b}");
+        let money_b1: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source_b).fetch_one(pool).await.unwrap();
+        assert_eq!(money_b1, 1, "AENF13_ENFORCED_FINAL_VALIDATION_RETRY_MONEY");
+        let receipts_b1: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1").bind(&dep_key_b).fetch_one(pool).await.unwrap();
+        assert_eq!(receipts_b1, 1, "AENF13_ENFORCED_FINAL_VALIDATION_RETRY_RECEIPT");
+    })
+    .await;
+}
+
+fn alife26_create_body(run: &str, tag: &str, accum: &str, expense: &str, cost: &str) -> String {
+    serde_json::json!({
+        "assetNumber": format!("FA-ALIFE26-{tag}-{run}"),
+        "name": "Registered Lifecycle Asset",
+        "accountId": "cash",
+        "depreciationAccountId": accum,
+        "depreciationExpenseAccountId": expense,
+        "currency": "THB",
+        "cost": cost,
+        "residual": "0",
+        "usefulLifeMonths": 12,
+        "inServiceDate": "2026-01-15"
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn registered_asset_lifecycle_transaction_integrity() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ALIFE26_REGISTERED_LIFECYCLE_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        let full_perms: [&str; 8] = [
+            "finance.read",
+            "finance.write",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let accum = format!("accum-alife26-{run}");
+        let expense = format!("expense-alife26-{run}");
+        sqlx::query(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Depreciation Expense','expense',0,0)",
+        )
+        .bind(&accum)
+        .bind(&expense)
+        .execute(pool)
+        .await
+        .unwrap();
+        let disabled_addr = serve(deny_financial_command_router(&p).merge(adis04_disposal_router(
+            &p,
+            erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled,
+        )))
+        .await;
+        let enforced_addr = serve(deny_financial_command_router(&p).merge(adis04_disposal_router(
+            &p,
+            erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced,
+        )))
+        .await;
+        let create_key_f = format!("alife26f-create-{run}");
+        let asset_f = format!("asset-{create_key_f}");
+        let create_body_f = alife26_create_body(&run, "f", &accum, &expense, "1000.00");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TABLE IF EXISTS alife26_rb_target; CREATE TABLE alife26_rb_target(command_id text PRIMARY KEY); CREATE FUNCTION alife26_rb() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS (SELECT 1 FROM alife26_rb_target WHERE command_id=NEW.command_id) THEN RAISE EXCEPTION 'ASSET_CREATE_OUTBOX_LATE_FAILURE' USING ERRCODE='23514'; END IF; RETURN NEW; END $$; CREATE TRIGGER alife26_rb_trg BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION alife26_rb()").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO alife26_rb_target(command_id) VALUES($1)")
+            .bind(&create_key_f)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let mut ch_f = hdrs(&p, "4", Some(&create_key_f));
+        ch_f.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, failed_f) = call(
+            disabled_addr,
+            "POST",
+            "/api/v1/holdings/acme/finance/assets",
+            ch_f,
+            Some(create_body_f.clone()),
+        )
+        .await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER alife26_rb_trg ON outbox_events; DROP FUNCTION alife26_rb(); DROP TABLE alife26_rb_target").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status, 503, "ALIFE26_I5_OUTBOX_FAILURE_STATUS: {failed_f}");
+        assert!(failed_f.get("data").is_none(), "{failed_f}");
+        let ledger_f0: (i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company'),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$2),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$2),(SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='finance_asset' AND source_id=$1)").bind(&asset_f).bind(&create_key_f).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_f0, (0, 0, 0, 0, 0), "ALIFE26_I5_OUTBOX_FAILURE_LEDGER");
+        let mut ch_f = hdrs(&p, "4", Some(&create_key_f));
+        ch_f.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created_f) = call(
+            disabled_addr,
+            "POST",
+            "/api/v1/holdings/acme/finance/assets",
+            ch_f,
+            Some(create_body_f.clone()),
+        )
+        .await;
+        assert_eq!(status, 201, "{created_f}");
+        assert_eq!(created_f["data"]["id"], asset_f.as_str(), "{created_f}");
+        assert_eq!(created_f["data"]["status"], "draft", "{created_f}");
+        assert_eq!(created_f["data"]["version"], 1, "{created_f}");
+        assert_eq!(created_f["data"]["cost"], "1000.00", "{created_f}");
+        assert_eq!(created_f["data"]["companyId"], "company", "{created_f}");
+        let mut ch_f = hdrs(&p, "4", Some(&create_key_f));
+        ch_f.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_f) = call(
+            disabled_addr,
+            "POST",
+            "/api/v1/holdings/acme/finance/assets",
+            ch_f,
+            Some(create_body_f),
+        )
+        .await;
+        assert_eq!(status, 201, "{replayed_f}");
+        assert_eq!(replayed_f["data"], created_f["data"], "{replayed_f}");
+        let ledger_f1: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company'),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$2),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$2),(SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='finance_asset' AND source_id=$1),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$2)").bind(&asset_f).bind(&create_key_f).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_f1, (1, 1, 1, 1, 1, 1), "ALIFE26_I5_RETRY_LEDGER");
+        let create_key_a = format!("alife26a-create-{run}");
+        let asset_a = format!("asset-{create_key_a}");
+        let create_body_a = alife26_create_body(&run, "a", &accum, &expense, "1000.00");
+        let mut ch_a = hdrs(&p, "4", Some(&create_key_a));
+        ch_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created_a) = call(
+            disabled_addr,
+            "POST",
+            "/api/v1/holdings/acme/finance/assets",
+            ch_a,
+            Some(create_body_a.clone()),
+        )
+        .await;
+        assert_eq!(status, 201, "{created_a}");
+        assert_eq!(created_a["data"]["id"], asset_a.as_str(), "{created_a}");
+        assert_eq!(created_a["data"]["status"], "draft", "{created_a}");
+        assert_eq!(created_a["data"]["version"], 1, "{created_a}");
+        assert_eq!(created_a["data"]["cost"], "1000.00", "{created_a}");
+        assert_eq!(created_a["data"]["companyId"], "company", "{created_a}");
+        let edit_key_a = format!("alife26a-edit-{run}");
+        let edit_body_a = serde_json::json!({
+            "assetNumber": format!("FA-ALIFE26-a-{run}"),
+            "name": "Registered Lifecycle Asset Edited",
+            "accountId": "cash",
+            "depreciationAccountId": accum.clone(),
+            "depreciationExpenseAccountId": expense.clone(),
+            "currency": "THB",
+            "cost": "1200.00",
+            "residual": "0",
+            "usefulLifeMonths": 12,
+            "inServiceDate": "2026-01-15",
+            "expectedVersion": 1,
+            "reason": "Correct registered lifecycle cost"
+        })
+        .to_string();
+        let edit_path_a = format!("/api/v1/holdings/acme/finance/assets/{asset_a}/edit");
+        let mut eh_a = hdrs(&p, "4", Some(&edit_key_a));
+        eh_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, edited_a) = call(disabled_addr, "POST", &edit_path_a, eh_a, Some(edit_body_a.clone())).await;
+        assert_eq!(status, 200, "{edited_a}");
+        assert_eq!(edited_a["data"]["id"], asset_a.as_str(), "{edited_a}");
+        assert_eq!(edited_a["data"]["status"], "draft", "{edited_a}");
+        assert_eq!(edited_a["data"]["version"], 2, "{edited_a}");
+        assert_eq!(edited_a["data"]["cost"], "1200.00", "{edited_a}");
+        assert_eq!(edited_a["data"]["companyId"], "company", "{edited_a}");
+        let mut eh_a = hdrs(&p, "4", Some(&edit_key_a));
+        eh_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_edit_a) = call(disabled_addr, "POST", &edit_path_a, eh_a, Some(edit_body_a.clone())).await;
+        assert_eq!(status, 200, "{replayed_edit_a}");
+        assert_eq!(replayed_edit_a["data"], edited_a["data"], "{replayed_edit_a}");
+        let stale_key_a = format!("alife26a-stale-{run}");
+        let mut eh_stale = hdrs(&p, "4", Some(&stale_key_a));
+        eh_stale.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, stale_a) = call(disabled_addr, "POST", &edit_path_a, eh_stale, Some(edit_body_a.clone())).await;
+        assert_eq!(status, 409, "ALIFE26_I1_STALE_EDIT_STATUS: {stale_a}");
+        assert_eq!(stale_a["error"]["code"], "ASSET_CHANGED", "ALIFE26_I1_STALE_EDIT_CODE: {stale_a}");
+        assert!(stale_a.get("data").is_none(), "{stale_a}");
+        let stale_ledger_a: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1),(SELECT version FROM finance_assets WHERE id=$2 AND company_id='company'),(SELECT cost_minor FROM finance_assets WHERE id=$2 AND company_id='company')").bind(&stale_key_a).bind(&asset_a).fetch_one(pool).await.unwrap();
+        assert_eq!(stale_ledger_a, (0, 2, 120000), "ALIFE26_I1_STALE_EDIT_LEDGER");
+        let activate_key_a = format!("alife26a-activate-{run}");
+        let activate_body_a = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-15",
+            "offsetAccountId": "sales",
+            "evidenceRef": format!("EV-ALIFE26-A-{run}")
+        })
+        .to_string();
+        let activate_path_a = format!("/api/v1/holdings/acme/finance/assets/{asset_a}/activate");
+        let mut ah_a = hdrs(&p, "4", Some(&activate_key_a));
+        ah_a.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, self_a) = call(disabled_addr, "POST", &activate_path_a, ah_a, Some(activate_body_a.clone())).await;
+        assert_eq!(status, 403, "ALIFE26_I1_SELF_APPROVAL_STATUS: {self_a}");
+        assert_eq!(self_a["error"]["code"], "SELF_APPROVAL", "ALIFE26_I1_SELF_APPROVAL_CODE: {self_a}");
+        assert!(self_a.get("data").is_none(), "{self_a}");
+        let self_ledger_a: (i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_acquisition' AND source_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$2),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$2)").bind(&asset_a).bind(&activate_key_a).fetch_one(pool).await.unwrap();
+        assert_eq!(self_ledger_a, (0, 0, 0, 0), "ALIFE26_I1_SELF_APPROVAL_LEDGER");
+        let (self_status, self_version): (String, i64) = sqlx::query_as("SELECT status,version FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_a).fetch_one(pool).await.unwrap();
+        assert_eq!((self_status.as_str(), self_version), ("draft", 2), "ALIFE26_I1_SELF_APPROVAL_ROW");
+        let reviewer_key_a = format!("alife26a-activate-reviewer-{run}");
+        let mut ah_rev = deny_reviewer_hdrs(&p, Some(&reviewer_key_a));
+        ah_rev.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, activated_a) = call(disabled_addr, "POST", &activate_path_a, ah_rev, Some(activate_body_a.clone())).await;
+        assert_eq!(status, 200, "{activated_a}");
+        assert_eq!(activated_a["data"]["id"], asset_a.as_str(), "{activated_a}");
+        assert_eq!(activated_a["data"]["status"], "in_service", "{activated_a}");
+        assert_eq!(activated_a["data"]["version"], 3, "{activated_a}");
+        assert_eq!(activated_a["data"]["companyId"], "company", "{activated_a}");
+        let journal_a = activated_a["data"]["journalId"].as_str().expect("alife26 activate journal id").to_owned();
+        assert!(!journal_a.is_empty(), "{activated_a}");
+        let mut ah_rev = deny_reviewer_hdrs(&p, Some(&reviewer_key_a));
+        ah_rev.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_activate_a) = call(disabled_addr, "POST", &activate_path_a, ah_rev, Some(activate_body_a)).await;
+        assert_eq!(status, 200, "{replayed_activate_a}");
+        assert_eq!(replayed_activate_a["data"], activated_a["data"], "{replayed_activate_a}");
+        let (activated_status, activated_version, activated_journal): (String, i64, Option<String>) = sqlx::query_as("SELECT status,version,activation_journal_id FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_a).fetch_one(pool).await.unwrap();
+        assert_eq!((activated_status.as_str(), activated_version, activated_journal.as_deref()), ("in_service", 3, Some(journal_a.as_str())), "ALIFE26_I1_ACTIVATED_ROW");
+        let activate_ledger_a: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_acquisition' AND source_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$2)").bind(&asset_a).bind(&reviewer_key_a).fetch_one(pool).await.unwrap();
+        assert_eq!(activate_ledger_a, (1, 1, 1), "ALIFE26_I1_ACTIVATE_REPLAY_LEDGER");
+        let create_key_b = format!("alife26b-create-{run}");
+        let asset_b = format!("asset-{create_key_b}");
+        let create_body_b = alife26_create_body(&run, "b", &accum, &expense, "1000.00");
+        let mut ch_b = hdrs(&p, "4", Some(&create_key_b));
+        ch_b.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created_b) = call(disabled_addr, "POST", "/api/v1/holdings/acme/finance/assets", ch_b, Some(create_body_b)).await;
+        assert_eq!(status, 201, "{created_b}");
+        assert_eq!(created_b["data"]["id"], asset_b.as_str(), "{created_b}");
+        assert_eq!(created_b["data"]["status"], "draft", "{created_b}");
+        assert_eq!(created_b["data"]["version"], 1, "{created_b}");
+        let cancel_key_b = format!("alife26b-cancel-{run}");
+        let cancel_body_b = serde_json::json!({"expectedVersion": 1, "reason": "Registered draft cancellation"}).to_string();
+        let cancel_path_b = format!("/api/v1/holdings/acme/finance/assets/{asset_b}/cancel");
+        let mut ch_cancel_b = hdrs(&p, "4", Some(&cancel_key_b));
+        ch_cancel_b.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, cancelled_b) = call(disabled_addr, "POST", &cancel_path_b, ch_cancel_b, Some(cancel_body_b.clone())).await;
+        assert_eq!(status, 200, "{cancelled_b}");
+        assert_eq!(cancelled_b["data"]["id"], asset_b.as_str(), "{cancelled_b}");
+        assert_eq!(cancelled_b["data"]["status"], "retired", "{cancelled_b}");
+        assert_eq!(cancelled_b["data"]["version"], 2, "{cancelled_b}");
+        assert_eq!(cancelled_b["data"]["cancelled"], true, "{cancelled_b}");
+        assert_eq!(cancelled_b["data"]["companyId"], "company", "{cancelled_b}");
+        let mut ch_cancel_b = hdrs(&p, "4", Some(&cancel_key_b));
+        ch_cancel_b.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_cancel_b) = call(disabled_addr, "POST", &cancel_path_b, ch_cancel_b, Some(cancel_body_b)).await;
+        assert_eq!(status, 200, "{replayed_cancel_b}");
+        assert_eq!(replayed_cancel_b["data"], cancelled_b["data"], "{replayed_cancel_b}");
+        let (cancelled_status, cancelled_version): (String, i64) = sqlx::query_as("SELECT status,version FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_b).fetch_one(pool).await.unwrap();
+        assert_eq!((cancelled_status.as_str(), cancelled_version), ("retired", 2), "ALIFE26_I2_CANCELLED_ROW");
+        let cancel_receipts_b: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1").bind(&cancel_key_b).fetch_one(pool).await.unwrap();
+        assert_eq!(cancel_receipts_b, 1, "ALIFE26_I2_CANCEL_REPLAY_RECEIPT");
+        let no_write: [&str; 7] = [
+            "finance.read",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 3, &no_write, all_modules, 5).await;
+        let denied_create_key = format!("alife26-denied-create-{run}");
+        let denied_create_id = format!("asset-{denied_create_key}");
+        let denied_create_body = alife26_create_body(&run, "denied", &accum, &expense, "1000.00");
+        let mut dh_denied = hdrs(&p, "5", Some(&denied_create_key));
+        dh_denied.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied_create) = call(disabled_addr, "POST", "/api/v1/holdings/acme/finance/assets", dh_denied, Some(denied_create_body)).await;
+        assert_eq!(status, 403, "ALIFE26_I3_CREATE_DENIED_STATUS: {denied_create}");
+        assert_eq!(denied_create["error"]["code"], "PERMISSION_REQUIRED", "ALIFE26_I3_CREATE_DENIED_CODE: {denied_create}");
+        assert!(denied_create.get("data").is_none(), "{denied_create}");
+        let denied_create_ledger: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_assets WHERE id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2)").bind(&denied_create_id).bind(&denied_create_key).fetch_one(pool).await.unwrap();
+        assert_eq!(denied_create_ledger, (0, 0), "ALIFE26_I3_CREATE_DENIED_LEDGER");
+        let mut rh_replay = hdrs(&p, "5", Some(&create_key_a));
+        rh_replay.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied_replay_a) = call(disabled_addr, "POST", "/api/v1/holdings/acme/finance/assets", rh_replay, Some(create_body_a.clone())).await;
+        assert_eq!(status, 403, "ALIFE26_I3_REPLAY_DENIED_STATUS: {denied_replay_a}");
+        assert_eq!(denied_replay_a["error"]["code"], "PERMISSION_REQUIRED", "ALIFE26_I3_REPLAY_DENIED_CODE: {denied_replay_a}");
+        assert!(denied_replay_a.get("data").is_none(), "{denied_replay_a}");
+        let replay_ledger_a: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company'),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2)").bind(&asset_a).bind(&create_key_a).fetch_one(pool).await.unwrap();
+        assert_eq!(replay_ledger_a, (1, 1), "ALIFE26_I3_REPLAY_DENIED_LEDGER");
+        let no_approve: [&str; 7] = [
+            "finance.read",
+            "finance.write",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 4, &no_approve, all_modules, 6).await;
+        let denied_activate_key = format!("alife26-denied-activate-{run}");
+        let denied_activate_body = serde_json::json!({
+            "expectedVersion": 1,
+            "periodId": "period",
+            "entryDate": "2026-01-15",
+            "offsetAccountId": "sales",
+            "evidenceRef": format!("EV-ALIFE26-DENIED-{run}")
+        })
+        .to_string();
+        let activate_path_f = format!("/api/v1/holdings/acme/finance/assets/{asset_f}/activate");
+        let mut ah_denied = hdrs(&p, "6", Some(&denied_activate_key));
+        ah_denied.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied_activate) = call(disabled_addr, "POST", &activate_path_f, ah_denied, Some(denied_activate_body)).await;
+        assert_eq!(status, 403, "ALIFE26_I3_ACTIVATE_DENIED_STATUS: {denied_activate}");
+        assert_eq!(denied_activate["error"]["code"], "PERMISSION_REQUIRED", "ALIFE26_I3_ACTIVATE_DENIED_CODE: {denied_activate}");
+        assert!(denied_activate.get("data").is_none(), "{denied_activate}");
+        let denied_activate_ledger: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_acquisition' AND source_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),(SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company' AND status='draft' AND version=1)").bind(&asset_f).bind(&denied_activate_key).fetch_one(pool).await.unwrap();
+        assert_eq!(denied_activate_ledger, (0, 0, 1), "ALIFE26_I3_ACTIVATE_DENIED_LEDGER");
+        deny_grant(&p, 5, &full_perms, all_modules, 7).await;
+        let purchase_key = format!("alife26-denied-purchase-{run}");
+        let purchase_id = format!("asset-{purchase_key}");
+        let purchase_body = alife26_create_body(&run, "purchase", &accum, &expense, "1000.00");
+        let finance_grants_before: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM company_package_grants WHERE company_id='company' AND package_id='finance'").fetch_one(pool).await.unwrap();
+        assert_eq!(finance_grants_before, 0, "ALIFE26_I4_NO_FINANCE_GRANT");
+        let mut ph_purchase = hdrs(&p, "7", Some(&purchase_key));
+        ph_purchase.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied_purchase) = call(enforced_addr, "POST", "/api/v1/holdings/acme/finance/assets", ph_purchase, Some(purchase_body.clone())).await;
+        assert_eq!(status, 403, "ALIFE26_I4_DENIED_STATUS: {denied_purchase}");
+        assert_eq!(denied_purchase["error"]["code"], "PACKAGE_REQUIRED", "ALIFE26_I4_DENIED_CODE: {denied_purchase}");
+        assert!(denied_purchase.get("data").is_none(), "{denied_purchase}");
+        let denied_purchase_ledger: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_assets WHERE id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2)").bind(&purchase_id).bind(&purchase_key).fetch_one(pool).await.unwrap();
+        assert_eq!(denied_purchase_ledger, (0, 0), "ALIFE26_I4_DENIED_LEDGER");
+        deny_seed_purchase(&p, &run).await;
+        let assets_grant: (i64, String) = sqlx::query_as("SELECT count(*)::bigint,coalesce(max(state),'absent') FROM company_package_grants WHERE company_id='company' AND package_id='assets'").fetch_one(pool).await.unwrap();
+        assert_eq!(assets_grant, (1, "active".to_owned()), "ALIFE26_I4_ASSETS_GRANT");
+        let finance_grants_after: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM company_package_grants WHERE company_id='company' AND package_id='finance'").fetch_one(pool).await.unwrap();
+        assert_eq!(finance_grants_after, 0, "ALIFE26_I4_RECOGNITION_ONLY_WITNESS");
+        let mut ph_purchase = hdrs(&p, "7", Some(&purchase_key));
+        ph_purchase.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created_purchase) = call(enforced_addr, "POST", "/api/v1/holdings/acme/finance/assets", ph_purchase, Some(purchase_body.clone())).await;
+        assert_eq!(status, 201, "{created_purchase}");
+        assert_eq!(created_purchase["data"]["id"], purchase_id.as_str(), "{created_purchase}");
+        assert_eq!(created_purchase["data"]["status"], "draft", "{created_purchase}");
+        assert_eq!(created_purchase["data"]["version"], 1, "{created_purchase}");
+        assert_eq!(created_purchase["data"]["cost"], "1000.00", "{created_purchase}");
+        assert_eq!(created_purchase["data"]["companyId"], "company", "{created_purchase}");
+        let mut ph_purchase = hdrs(&p, "7", Some(&purchase_key));
+        ph_purchase.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_purchase) = call(enforced_addr, "POST", "/api/v1/holdings/acme/finance/assets", ph_purchase, Some(purchase_body)).await;
+        assert_eq!(status, 201, "{replayed_purchase}");
+        assert_eq!(replayed_purchase["data"], created_purchase["data"], "{replayed_purchase}");
+        let purchase_ledger: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company'),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2)").bind(&purchase_id).bind(&purchase_key).fetch_one(pool).await.unwrap();
+        assert_eq!(purchase_ledger, (1, 1), "ALIFE26_I4_RECOGNITION_CREATE_LEDGER");
+    })
+    .await;
+}
+
 mod s2_lease {
     use super::*;
     use erpx_identity_access_server::public::PasswordHashing;
@@ -6663,6 +7863,118 @@ async fn assets_live_retirement_request_independent_approval_and_readback() {
         .await
         .unwrap();
         assert_eq!(retained, (4, 4, 4));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn arace15_production_depreciation_concurrent_exact_retry_at_most_one_effect() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ARACE15_PRODUCTION_DEPRECIATION_CONCURRENT_RETRY_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        let full_perms: [&str; 8] = [
+            "finance.read",
+            "finance.write",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let accum = format!("accum-arace15-{run}");
+        let expense = format!("expense-arace15-{run}");
+        sqlx::query(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Depreciation Expense','expense',0,0)",
+        )
+        .bind(&accum)
+        .bind(&expense)
+        .execute(pool)
+        .await
+        .unwrap();
+        let addr = serve(
+            deny_financial_command_router(&p).merge(production_depreciate_router(&p)),
+        )
+        .await;
+        let asset = dep50_seed_in_service(&p, addr, &run, "arace15", &accum, &expense).await;
+        let dep_key = format!("arace15-depreciate-{run}");
+        let dep_path = format!("/api/v1/holdings/acme/finance/assets/{asset}/depreciate");
+        let dep_body =
+            serde_json::json!({"expectedVersion": 2, "periodId": "period", "entryDate": "2026-01-31"})
+                .to_string();
+        let source = format!("{asset}:2026-01");
+        let mut first_headers = hdrs(&p, "4", Some(&dep_key));
+        first_headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let mut second_headers = hdrs(&p, "4", Some(&dep_key));
+        second_headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (first, second) = tokio::join!(
+            call(addr, "POST", &dep_path, first_headers, Some(dep_body.clone())),
+            call(addr, "POST", &dep_path, second_headers, Some(dep_body.clone())),
+        );
+        let results = [first, second];
+        assert!(
+            results.iter().any(|(status, _)| *status == 200),
+            "ARACE15_NO_WINNER: {results:?}"
+        );
+        let winner = results
+            .iter()
+            .find(|(status, _)| *status == 200)
+            .map(|(_, body)| body.clone())
+            .expect("winner present");
+        assert_eq!(winner["data"]["status"], "posted", "{winner}");
+        assert_eq!(winner["data"]["version"], 3, "{winner}");
+        assert_eq!(winner["data"]["amount"], "400.00", "{winner}");
+        assert!(
+            !winner["data"]["journalId"].as_str().unwrap_or_default().is_empty(),
+            "{winner}"
+        );
+        for (status, body) in &results {
+            if *status == 200 {
+                assert_eq!(body["data"], winner["data"], "ARACE15_DIVERGENT_SUCCESS: {body}");
+            } else {
+                assert!(
+                    matches!(status, 409 | 503),
+                    "ARACE15_LOSER_NOT_FAIL_CLOSED: {status} {body}"
+                );
+            }
+        }
+        let money: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source).fetch_one(pool).await.unwrap();
+        assert_eq!(money, 1, "ARACE15_RACE_MONEY");
+        let ledger: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM finance_asset_depreciations WHERE asset_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$2),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$3),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$3),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$3),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$3)").bind(&asset).bind(&source).bind(&dep_key).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger, (1, 1, 1, 1, 1, 1), "ARACE15_RACE_LEDGER");
+        let (version, accumulated, asset_status): (i64, i64, String) = sqlx::query_as("SELECT version,accumulated_depreciation_minor,status FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset).fetch_one(pool).await.unwrap();
+        assert_eq!((version, accumulated), (3, 40000), "ARACE15_RACE_ASSET");
+        assert_eq!(asset_status, "in_service", "ARACE15_RACE_ASSET_STATUS");
+        let mut headers = hdrs(&p, "4", Some(&dep_key));
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, reread) = call(addr, "POST", &dep_path, headers, Some(dep_body.clone())).await;
+        assert_eq!(status, 200, "ARACE15_REREAD_STATUS: {reread}");
+        assert_eq!(reread["data"], winner["data"], "ARACE15_REREAD_DATA: {reread}");
+        let changed_body =
+            serde_json::json!({"expectedVersion": 2, "periodId": "period-changed", "entryDate": "2026-01-31"})
+                .to_string();
+        let mut headers = hdrs(&p, "4", Some(&dep_key));
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, changed) = call(addr, "POST", &dep_path, headers, Some(changed_body)).await;
+        assert_eq!(status, 409, "ARACE15_CHANGED_STATUS: {changed}");
+        assert_eq!(
+            changed["error"]["code"], "IDEMPOTENCY_CONFLICT",
+            "ARACE15_CHANGED_CODE: {changed}"
+        );
+        let money_after: i64 = sqlx::query_scalar("SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='asset_depreciation' AND source_id=$1").bind(&source).fetch_one(pool).await.unwrap();
+        assert_eq!(money_after, 1, "ARACE15_AFTER_REREAD_MONEY");
+        let ledger_after: (i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$1),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$1),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$1)").bind(&dep_key).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_after, (1, 1, 1, 1), "ARACE15_AFTER_REREAD_LEDGER");
     })
     .await;
 }
