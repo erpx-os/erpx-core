@@ -6963,6 +6963,69 @@ async fn registered_asset_lifecycle_transaction_integrity() {
         assert_eq!(created_a["data"]["version"], 1, "{created_a}");
         assert_eq!(created_a["data"]["cost"], "1000.00", "{created_a}");
         assert_eq!(created_a["data"]["companyId"], "company", "{created_a}");
+        let create_key_e = format!("alife26e-create-{run}");
+        let asset_e = format!("asset-{create_key_e}");
+        let create_body_e = alife26_create_body(&run, "e", &accum, &expense, "1000.00");
+        let mut ch_e = hdrs(&p, "4", Some(&create_key_e));
+        ch_e.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created_e) = call(disabled_addr, "POST", "/api/v1/holdings/acme/finance/assets", ch_e, Some(create_body_e.clone())).await;
+        assert_eq!(status, 201, "{created_e}");
+        assert_eq!(created_e["data"]["id"], asset_e.as_str(), "{created_e}");
+        assert_eq!(created_e["data"]["version"], 1, "{created_e}");
+        assert_eq!(created_e["data"]["cost"], "1000.00", "{created_e}");
+        let edit_key_e = format!("alife26e-edit-{run}");
+        let edit_body_e = serde_json::json!({
+            "assetNumber": format!("FA-ALIFE26-e-{run}"),
+            "name": "Registered Lifecycle Asset Edited",
+            "accountId": "cash",
+            "depreciationAccountId": accum.clone(),
+            "depreciationExpenseAccountId": expense.clone(),
+            "currency": "THB",
+            "cost": "1200.00",
+            "residual": "0",
+            "usefulLifeMonths": 12,
+            "inServiceDate": "2026-01-15",
+            "expectedVersion": 1,
+            "reason": "Correct registered lifecycle cost"
+        }).to_string();
+        let edit_path_e = format!("/api/v1/holdings/acme/finance/assets/{asset_e}/edit");
+        let revision_source_e = format!("{asset_e}:2");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TABLE IF EXISTS alife26_edit_rb_target; CREATE TABLE alife26_edit_rb_target(command_id text PRIMARY KEY); CREATE FUNCTION alife26_edit_rb() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS (SELECT 1 FROM alife26_edit_rb_target WHERE command_id=NEW.command_id) THEN RAISE EXCEPTION 'ASSET_EDIT_OUTBOX_LATE_FAILURE' USING ERRCODE='23514'; END IF; RETURN NEW; END $$; CREATE TRIGGER alife26_edit_rb_trg BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION alife26_edit_rb()").execute(&mut *tx).await.unwrap();
+        sqlx::query("INSERT INTO alife26_edit_rb_target(command_id) VALUES($1)").bind(&edit_key_e).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        let mut eh_e = hdrs(&p, "4", Some(&edit_key_e));
+        eh_e.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, failed_e) = call(disabled_addr, "POST", &edit_path_e, eh_e, Some(edit_body_e.clone())).await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("DROP TRIGGER alife26_edit_rb_trg ON outbox_events; DROP FUNCTION alife26_edit_rb(); DROP TABLE alife26_edit_rb_target").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status, 503, "ALIFE26_I5_EDIT_OUTBOX_FAILURE_STATUS: {failed_e}");
+        assert!(failed_e.get("data").is_none(), "{failed_e}");
+        let (version_e0, cost_e0, status_e0): (i64, i64, String) = sqlx::query_as("SELECT version,cost_minor,status FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_e).fetch_one(pool).await.unwrap();
+        assert_eq!((version_e0, cost_e0), (1, 100000), "ALIFE26_I5_EDIT_OUTBOX_FAILURE_ASSET");
+        assert_eq!(status_e0, "draft", "ALIFE26_I5_EDIT_OUTBOX_FAILURE_ASSET_STATUS");
+        let ledger_e0: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='finance_asset_revision' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_id=$2),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$3),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$3),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$3),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$3)").bind(&revision_source_e).bind(&asset_e).bind(&edit_key_e).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_e0, (0, 0, 0, 0, 0, 0), "ALIFE26_I5_EDIT_OUTBOX_FAILURE_LEDGER");
+        let mut eh_e = hdrs(&p, "4", Some(&edit_key_e));
+        eh_e.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, edited_e) = call(disabled_addr, "POST", &edit_path_e, eh_e, Some(edit_body_e.clone())).await;
+        assert_eq!(status, 200, "{edited_e}");
+        assert_eq!(edited_e["data"]["id"], asset_e.as_str(), "{edited_e}");
+        assert_eq!(edited_e["data"]["status"], "draft", "{edited_e}");
+        assert_eq!(edited_e["data"]["version"], 2, "{edited_e}");
+        assert_eq!(edited_e["data"]["cost"], "1200.00", "{edited_e}");
+        assert_eq!(edited_e["data"]["companyId"], "company", "{edited_e}");
+        let mut eh_e = hdrs(&p, "4", Some(&edit_key_e));
+        eh_e.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed_edit_e) = call(disabled_addr, "POST", &edit_path_e, eh_e, Some(edit_body_e.clone())).await;
+        assert_eq!(status, 200, "{replayed_edit_e}");
+        assert_eq!(replayed_edit_e["data"], edited_e["data"], "{replayed_edit_e}");
+        let (version_e1, cost_e1, status_e1): (i64, i64, String) = sqlx::query_as("SELECT version,cost_minor,status FROM finance_assets WHERE id=$1 AND company_id='company'").bind(&asset_e).fetch_one(pool).await.unwrap();
+        assert_eq!((version_e1, cost_e1), (2, 120000), "ALIFE26_I5_EDIT_RETRY_ASSET");
+        assert_eq!(status_e1, "draft", "ALIFE26_I5_EDIT_RETRY_ASSET_STATUS");
+        let ledger_e1: (i64, i64, i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='finance_asset_revision' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_id=$2),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$3),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$3),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$3),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$3)").bind(&revision_source_e).bind(&asset_e).bind(&edit_key_e).fetch_one(pool).await.unwrap();
+        assert_eq!(ledger_e1, (1, 0, 1, 1, 1, 1), "ALIFE26_I5_EDIT_RETRY_LEDGER");
         let edit_key_a = format!("alife26a-edit-{run}");
         let edit_body_a = serde_json::json!({
             "assetNumber": format!("FA-ALIFE26-a-{run}"),
