@@ -9,7 +9,7 @@ import {nativeProjectReadFirst} from './native-projects-read';
 
 async function strictReferenceReady(database:SqlDatabase,actor:StaffActor){
  if(await betaAccess(database,actor.companyId,new Headers()))return false;
- const readiness=await nativeProjectReadFirst<{allowed:boolean}>('projects_rd_optional_project_reference',[actor.companyId],database);
+ const readiness=await nativeProjectReadFirst<{allowed:boolean}>('projects_rd_optional_project_reference',[actor.companyId],database,{companyId:actor.companyId,userId:actor.userId,assignmentId:actor.assignmentId,role:actor.role});
  return readiness?.allowed===true;
 }
 

@@ -100,8 +100,8 @@ async function plan(kind: string, values: readonly unknown[], actor?: NativeProj
     }, config.timeoutMs);
   } catch { return unavailable(); }
   if (response.status !== 200) {
-    void response.body?.cancel().catch(() => undefined);
     const payload = await response.json().catch((): unknown => null);
+    void response.body?.cancel().catch(() => undefined);
     const err = record(payload) ? (payload as { error?: { code?: string; message?: string } }).error : undefined;
     if (response.status >= 400 && response.status < 500) {
       throw new ApiError(response.status, err?.code ?? 'PROJECTS_NATIVE_READ_FAILED', err?.message ?? 'The native Projects read was rejected.');

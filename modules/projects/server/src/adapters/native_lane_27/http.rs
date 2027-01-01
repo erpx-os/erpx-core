@@ -1419,4 +1419,115 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "SIGN_IN_REQUIRED");
     }
+
+    #[tokio::test]
+    async fn optional_project_reference_resolves_company_from_context() {
+        let state = empty_plan_state();
+        let body = r#"{"kind":"projects_rd_optional_project_reference","values":["company-2"]}"#;
+        let (status, payload) =
+            planned_with(state, "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["kind"], "projects_rd_optional_project_reference");
+        assert_eq!(payload["data"]["branch"], "read");
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "SELECT (TRUE AND TRUE) allowed FROM (SELECT ?::text company_id) project_reference"
+        );
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["company-1"])
+        );
+        assert_eq!(
+            payload["data"]["planRef"],
+            plan_ref(
+                "projects_rd_optional_project_reference",
+                &[serde_json::json!("company-1")]
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn optional_project_reference_without_actor_context_is_unauthenticated() {
+        let state = empty_plan_state();
+        let body = r#"{"kind":"projects_rd_optional_project_reference","values":["company-1"]}"#;
+        let mut missing_user = post_plan("acme.jesadakorn.com", body);
+        missing_user.headers_mut().remove(CONTEXT_USER);
+        let (status, payload) = planned_with(state.clone(), "acme", missing_user).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(payload["data"].is_null());
+        let mut missing_company = post_plan("acme.jesadakorn.com", body);
+        missing_company.headers_mut().remove(CONTEXT_COMPANY);
+        let (status, payload) = planned_with(state, "acme", missing_company).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(payload["data"].is_null());
+    }
+
+    #[tokio::test]
+    async fn optional_project_reference_rejects_wrong_bind_count() {
+        let state = empty_plan_state();
+        for body in [
+            r#"{"kind":"projects_rd_optional_project_reference","values":[]}"#,
+            r#"{"kind":"projects_rd_optional_project_reference","values":["company-1","extra"]}"#,
+        ] {
+            let (status, payload) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+            assert_eq!(status, 422, "{body}");
+            assert!(payload["data"].is_null());
+        }
+    }
+
+    #[tokio::test]
+    async fn optional_project_reference_rejects_malformed_optional_context() {
+        let state = empty_plan_state();
+        let body = r#"{"kind":"projects_rd_optional_project_reference","values":["company-1"]}"#;
+        let mut request = post_plan("acme.jesadakorn.com", body);
+        request
+            .headers_mut()
+            .insert(CONTEXT_ASSIGNMENT, HeaderValue::from_static("not a valid id"));
+        let (status, payload) = planned_with(state, "acme", request).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(payload["data"].is_null());
+    }
+
+    #[tokio::test]
+    async fn purchase_target_binds_resolve_actor_company() {
+        let state = empty_plan_state();
+        let cases = [
+            (
+                r#"{"kind":"projects_rd_purchase_target_milestone","values":["company-2","milestone-1"]}"#,
+                serde_json::json!(["company-1", "milestone-1"]),
+            ),
+            (
+                r#"{"kind":"projects_rd_purchase_target_work_log","values":["company-2","work-log-1"]}"#,
+                serde_json::json!(["company-1", "work-log-1"]),
+            ),
+            (
+                r#"{"kind":"projects_rd_purchase_target_work_date","values":["company-2","project-1","2027-01-01","user-2"]}"#,
+                serde_json::json!(["company-1", "project-1", "2027-01-01", "user-1"]),
+            ),
+            (
+                r#"{"kind":"projects_rd_purchase_target_allocation","values":["company-2","allocation-1"]}"#,
+                serde_json::json!(["company-1", "allocation-1"]),
+            ),
+            (
+                r#"{"kind":"projects_rd_purchase_target_cost_line","values":["company-2","project-1","journal-1"]}"#,
+                serde_json::json!(["company-1", "project-1", "journal-1"]),
+            ),
+            (
+                r#"{"kind":"projects_rd_purchase_target_handoff","values":["company-2","handoff-1"]}"#,
+                serde_json::json!(["company-1", "handoff-1"]),
+            ),
+        ];
+        for (body, expected) in cases {
+            let (status, payload) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(payload["data"]["branch"], "read", "{body}");
+            assert_eq!(payload["data"]["statements"][0]["values"], expected, "{body}");
+            assert!(payload["data"].get("rows").is_none(), "{body}");
+        }
+    }
 }

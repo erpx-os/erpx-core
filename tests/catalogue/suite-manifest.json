@@ -130868,7 +130868,8 @@
         "projects"
       ],
       "files": [
-        "tests/unit/projects/native-project-wbs-transport.test.ts"
+        "tests/unit/projects/native-project-wbs-transport.test.ts",
+        "tests/unit/projects/optional-project-actor.test.ts"
       ],
       "fixture": "none",
       "requires": {
@@ -130887,6 +130888,7 @@
         "@erpx/collaboration-server",
         "@erpx/commercial-server",
         "@erpx/files-server",
+        "@erpx/finance-server",
         "@erpx/identity-access-server",
         "@erpx/identity-access-ui",
         "@erpx/legal-server",
