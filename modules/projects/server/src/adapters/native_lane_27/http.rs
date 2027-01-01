@@ -1530,4 +1530,77 @@ mod tests {
             assert!(payload["data"].get("rows").is_none(), "{body}");
         }
     }
+
+    #[tokio::test]
+    async fn purchase_assignment_authority_binds_resolve_actor_context() {
+        let state = empty_plan_state();
+        let body = r#"{"kind":"projects_rd_purchase_assignment_authority","values":["assignment-2","user-2","role-2","projects.purchase.read","company-2","branch-1","department-1"]}"#;
+        let request = Request::builder()
+            .method("POST")
+            .header(header::HOST, "acme.jesadakorn.com")
+            .header(CONTEXT_COMPANY, "company-1")
+            .header(CONTEXT_USER, "user-1")
+            .header(CONTEXT_ASSIGNMENT, "assignment-1")
+            .header(CONTEXT_ROLE, "role-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let (status, payload) = planned_with(state.clone(), "acme", request).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["kind"], "projects_rd_purchase_assignment_authority");
+        assert_eq!(payload["data"]["branch"], "read");
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["assignment-1", "user-1", "role-1", "projects.purchase.read", "company-1", "branch-1", "department-1"])
+        );
+        assert_eq!(
+            payload["data"]["planRef"],
+            plan_ref(
+                "projects_rd_purchase_assignment_authority",
+                &[
+                    serde_json::json!("assignment-1"),
+                    serde_json::json!("user-1"),
+                    serde_json::json!("role-1"),
+                    serde_json::json!("projects.purchase.read"),
+                    serde_json::json!("company-1"),
+                    serde_json::json!("branch-1"),
+                    serde_json::json!("department-1"),
+                ]
+            )
+        );
+        assert!(payload["data"].get("rows").is_none());
+        let (status, payload) =
+            planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(payload["data"].is_null());
+        let missing_role = Request::builder()
+            .method("POST")
+            .header(header::HOST, "acme.jesadakorn.com")
+            .header(CONTEXT_COMPANY, "company-1")
+            .header(CONTEXT_USER, "user-1")
+            .header(CONTEXT_ASSIGNMENT, "assignment-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let (status, payload) = planned_with(state.clone(), "acme", missing_role).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(payload["data"].is_null());
+        let mut missing_user = post_plan("acme.jesadakorn.com", body);
+        missing_user.headers_mut().remove(CONTEXT_USER);
+        let (status, payload) = planned_with(state.clone(), "acme", missing_user).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        assert!(payload["data"].is_null());
+        for bad in [
+            r#"{"kind":"projects_rd_purchase_assignment_authority","values":["assignment-1","user-1","role-1","projects.purchase.read","company-1","branch-1"]}"#,
+            r#"{"kind":"projects_rd_purchase_assignment_authority","values":["assignment-1","user-1","role-1","projects.purchase.read","company-1","branch-1","department-1","extra"]}"#,
+        ] {
+            let (status, payload) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", bad)).await;
+            assert_eq!(status, 422, "{bad}");
+            assert!(payload["data"].is_null());
+        }
+    }
 }
