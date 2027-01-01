@@ -32,7 +32,10 @@ use erpx_platform_composition::{
     native_work_roles_http::{NativeWorkRoleTarget, native_work_roles_router},
 };
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_client::{Context as ClientContext, Transport, TransportResponse};
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
+use erpx_supply_product_ui::port::{HttpSupplyPort, SupplyError, SupplyPort};
+use std::sync::mpsc;
 use std::{collections::BTreeMap, sync::Arc};
 use tower::ServiceExt;
 
@@ -326,6 +329,117 @@ fn cookie_header(jar: &BTreeMap<String, String>) -> String {
         .map(|(name, value)| format!("{name}={value}"))
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+struct RouterTransport {
+    router: Router,
+    handle: tokio::runtime::Handle,
+}
+
+impl RouterTransport {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<TransportResponse, String> {
+        let path = url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|index| &rest[index..]))
+            .ok_or_else(|| format!("unsupported url {url}"))?
+            .to_owned();
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path.as_str())
+            .header("host", ACME_HOST);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("host") {
+                request = request.header(name.as_str(), value.as_str());
+            }
+        }
+        let request = request
+            .body(Body::from(body.unwrap_or_default().to_owned()))
+            .map_err(|error| error.to_string())?;
+        let router = self.router.clone();
+        let (tx, rx) = mpsc::channel();
+        self.handle.spawn(async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+            let _ = tx.send(TransportResponse {
+                status,
+                body: String::from_utf8(bytes.to_vec()).unwrap(),
+            });
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .map_err(|error| format!("router transport task failed: {error}"))
+    }
+}
+
+impl Transport for RouterTransport {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.send("GET", url, headers, None)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.send("POST", url, headers, Some(body))
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.send("PATCH", url, headers, Some(body))
+    }
+}
+
+fn run_typed<T>(future: impl std::future::Future<Output = T>) -> T {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::task::{Context as TaskContext, Poll, Wake, Waker};
+    struct Park {
+        ready: Mutex<bool>,
+        empty: Condvar,
+    }
+    impl Wake for Park {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            *self.ready.lock().unwrap() = true;
+            self.empty.notify_all();
+        }
+    }
+    let park = Arc::new(Park {
+        ready: Mutex::new(false),
+        empty: Condvar::new(),
+    });
+    let waker = Waker::from(park.clone());
+    let mut cx = TaskContext::from_waker(&waker);
+    let mut future = Box::pin(future);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => {
+                let mut ready = park.ready.lock().unwrap();
+                if !*ready {
+                    ready = park
+                        .empty
+                        .wait_timeout(ready, std::time::Duration::from_secs(30))
+                        .unwrap()
+                        .0;
+                }
+                *ready = false;
+            }
+        }
+    }
 }
 
 async fn call(
@@ -792,6 +906,225 @@ async fn transit_gets_succeed_after_supported_sign_in_sso_and_work_selection() {
         assert!(detail.json["data"]["lines"].is_array());
         assert!(detail.json["data"]["lots"].is_array());
         assert!(detail.json["data"]["events"].is_array());
+        let mut alien_tx = holding.raw().begin().await.unwrap();
+        sqlx::raw_sql("INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,submitted_at,posted_at,created_at,updated_at,delivery_mode,arrival_due_date) VALUES('transfer-other','other-company','warehouse-source','warehouse-target','branch','branch',1,1,'TR-2','2026-09-02','Synthetic replenishment','posted',3,3000,'fixture-a','fixture-a','fixture-a',0,0,0,0,'transit','2026-09-04');INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,dispatched_by,dispatch_date,tracking_reference,version,created_at,updated_at) VALUES('transit-other','transfer-other','other-company','warehouse-source','warehouse-target','branch','branch','in_transit','2026-09-04','THB','chart-1','account-1','fixture-a','fixture-a','fixture-a','2026-09-02','SIM-2',1,0,0);")
+            .execute(&mut *alien_tx)
+            .await
+            .unwrap();
+        alien_tx.commit().await.unwrap();
+        let typed_port = HttpSupplyPort::new(
+            "http://acme.example.test",
+            "acme",
+            vec![
+                ("origin".to_owned(), ACME_ORIGIN.to_owned()),
+                ("cookie".to_owned(), cookie_header(&product_jar)),
+            ],
+            RouterTransport {
+                router: router.clone(),
+                handle: tokio::runtime::Handle::current(),
+            },
+        )
+        .with_context(
+            ClientContext::new(
+                COMPANY,
+                ASSIGNMENT,
+                u64::try_from(revision).unwrap(),
+                u64::try_from(assignment_version).unwrap(),
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let anon_port = HttpSupplyPort::new(
+            "http://acme.example.test",
+            "acme",
+            vec![("origin".to_owned(), ACME_ORIGIN.to_owned())],
+            RouterTransport {
+                router: router.clone(),
+                handle: tokio::runtime::Handle::current(),
+            },
+        )
+        .with_context(
+            ClientContext::new(
+                COMPANY,
+                ASSIGNMENT,
+                u64::try_from(revision).unwrap(),
+                u64::try_from(assignment_version).unwrap(),
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let stale_port = HttpSupplyPort::new(
+            "http://acme.example.test",
+            "acme",
+            vec![
+                ("origin".to_owned(), ACME_ORIGIN.to_owned()),
+                ("cookie".to_owned(), cookie_header(&product_jar)),
+            ],
+            RouterTransport {
+                router: router.clone(),
+                handle: tokio::runtime::Handle::current(),
+            },
+        )
+        .with_context(
+            ClientContext::new(
+                COMPANY,
+                ASSIGNMENT,
+                u64::try_from(revision + 1).unwrap(),
+                u64::try_from(assignment_version).unwrap(),
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let wrong_origin_port = HttpSupplyPort::new(
+            "http://acme.example.test",
+            "acme",
+            vec![
+                ("origin".to_owned(), "https://wrong.example.test".to_owned()),
+                ("cookie".to_owned(), cookie_header(&product_jar)),
+            ],
+            RouterTransport {
+                router: router.clone(),
+                handle: tokio::runtime::Handle::current(),
+            },
+        )
+        .with_context(
+            ClientContext::new(
+                COMPANY,
+                ASSIGNMENT,
+                u64::try_from(revision).unwrap(),
+                u64::try_from(assignment_version).unwrap(),
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let forged_port = HttpSupplyPort::new(
+            "http://acme.example.test",
+            "acme",
+            vec![
+                ("origin".to_owned(), ACME_ORIGIN.to_owned()),
+                ("cookie".to_owned(), cookie_header(&product_jar)),
+                ("x-erpx-context-company".to_owned(), "other-company".to_owned()),
+                ("x-erpx-context-user".to_owned(), "fixture-b".to_owned()),
+                (
+                    "x-erpx-context-permissions".to_owned(),
+                    "inventory.read,inventory.write".to_owned(),
+                ),
+                (
+                    "x-erpx-context-modules".to_owned(),
+                    "inventory,finance".to_owned(),
+                ),
+            ],
+            RouterTransport {
+                router: router.clone(),
+                handle: tokio::runtime::Handle::current(),
+            },
+        )
+        .with_context(
+            ClientContext::new(
+                COMPANY,
+                ASSIGNMENT,
+                u64::try_from(revision).unwrap(),
+                u64::try_from(assignment_version).unwrap(),
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let typed = tokio::task::spawn_blocking(move || {
+            let page = run_typed(typed_port.list_transits()).expect("typed transit list");
+            let typed_detail = run_typed(typed_port.get_transit_detail("transit-1"))
+                .expect("typed transit detail")
+                .expect("typed transit detail some");
+            let missing = run_typed(typed_port.get_transit_detail("transit-9"))
+                .expect("typed transit missing");
+            let alien = run_typed(typed_port.get_transit_detail("transit-other"))
+                .expect("typed transit alien");
+            let invalid = run_typed(typed_port.get_transit_detail("bad id"));
+            let anon_list = run_typed(anon_port.list_transits());
+            let stale_detail = run_typed(stale_port.get_transit_detail("transit-1"));
+            let wrong_origin = run_typed(wrong_origin_port.list_transits());
+            let forged_page = run_typed(forged_port.list_transits())
+                .expect("typed transit forged headers");
+            (
+                page,
+                typed_detail,
+                missing,
+                alien,
+                invalid,
+                anon_list,
+                stale_detail,
+                wrong_origin,
+                forged_page,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(typed.0.items.iter().any(|item| item.id == "transit-1"));
+        assert_eq!(typed.1.transit.id, "transit-1");
+        assert_eq!(typed.1.transit.number, "TR-1");
+        assert_eq!(typed.1.transit.status, "in_transit");
+        assert_eq!(typed.1.transit.version, 1);
+        assert_eq!(typed.1.transit.transfer_id, "transfer-1");
+        assert_eq!(typed.1.transit.currency, "THB");
+        assert_eq!(typed.1.transit.due_date, "2026-09-04");
+        assert_eq!(typed.1.lines.len(), 1);
+        assert_eq!(typed.1.lines[0].id, "transit-line-1");
+        assert_eq!(typed.1.lines[0].quantity_milli, 3000);
+        assert_eq!(typed.2, None);
+        assert_eq!(typed.1.transit.source_name, "Transit source");
+        assert_eq!(typed.1.transit.target_name, "Transit destination");
+        assert_eq!(typed.1.transit.dispatch_date.as_deref(), Some("2026-09-02"));
+        assert_eq!(
+            typed.1.transit.tracking_reference.as_deref(),
+            Some("SIM-1")
+        );
+        assert_eq!(typed.1.transit.pending_losses, 0);
+        assert_eq!(typed.1.transit.receivable_count, 1);
+        assert_eq!(typed.1.lines[0].product_id, "product-1");
+        assert_eq!(typed.1.lines[0].sku, "TSKU1");
+        assert_eq!(typed.1.lines[0].name, "Transit product");
+        assert_eq!(typed.1.lines[0].tracking_mode, "none");
+        assert_eq!(typed.1.lines[0].received_milli, 0);
+        assert_eq!(typed.1.lines[0].lost_milli, 0);
+        assert_eq!(typed.1.lines[0].pending_loss_milli, 0);
+        assert_eq!(typed.1.lines[0].value_minor, 3000);
+        assert_eq!(typed.1.lines[0].settled_value_minor, 0);
+        assert!(typed.1.lots.is_empty());
+        assert!(typed.1.events.is_empty());
+        let list_transit = typed
+            .0
+            .items
+            .iter()
+            .find(|item| item.id == "transit-1")
+            .expect("typed transit list row");
+        assert_eq!(list_transit, &typed.1.transit);
+        assert_eq!(typed.3, None);
+        assert!(!typed.0.items.iter().any(|item| item.id == "transit-other"));
+        assert!(
+            matches!(&typed.4, Err(SupplyError::Invalid(_))),
+            "{:?}",
+            typed.4
+        );
+        assert!(
+            matches!(&typed.5, Err(SupplyError::Unauthorized)),
+            "{:?}",
+            typed.5
+        );
+        assert!(
+            matches!(&typed.6, Err(SupplyError::Conflict { code: Some(code), .. }) if code.as_str() == "WORK_CONTEXT_CHANGED"),
+            "{:?}",
+            typed.6
+        );
+        assert!(
+            matches!(&typed.7, Err(SupplyError::Forbidden)),
+            "{:?}",
+            typed.7
+        );
+        assert!(typed.8.items.iter().any(|item| item.id == "transit-1"));
         let anonymous = call(
             &router,
             "GET",

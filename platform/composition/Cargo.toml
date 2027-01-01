@@ -117,6 +117,7 @@ erpx-assets-product-ui = { path = "../../products/assets/ui" }
 erpx-client = { path = "../client" }
 erpx-customer-product-ui = { path = "../../products/customer/ui" }
 erpx-forms-product-ui = { path = "../../products/forms/ui" }
+erpx-supply-product-ui = { path = "../../products/supply/ui-dioxus" }
 tracing.workspace = true
 bytes.workspace = true
 ldap3_proto.workspace = true

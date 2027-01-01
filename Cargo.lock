@@ -3164,6 +3164,7 @@ dependencies = [
  "erpx-quality-server",
  "erpx-records-server",
  "erpx-sales-server",
+ "erpx-supply-product-ui",
  "erpx-support-server",
  "erpx-talent-server",
  "erpx-work-projection-server",
