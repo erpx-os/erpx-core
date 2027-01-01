@@ -2783,7 +2783,39 @@ fn resolve_workflow_recipient(record_type: &str) -> Result<String, BusinessError
     ))
 }
 
+tokio::task_local! {
+    static READY_ONCE: std::sync::Mutex<std::collections::HashSet<usize>>;
+}
+
+pub async fn with_ready_once<Fut: std::future::Future>(fut: Fut) -> Fut::Output {
+    READY_ONCE
+        .scope(std::sync::Mutex::new(std::collections::HashSet::new()), fut)
+        .await
+}
+
+fn ready_cached(connection: &PgConnection) -> bool {
+    connection.is_in_transaction()
+        && READY_ONCE
+            .try_with(|set| {
+                set.lock()
+                    .map(|guard| guard.contains(&(connection as *const PgConnection as usize)))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false)
+}
+
+fn remember_ready(connection: &PgConnection) {
+    let _ = READY_ONCE.try_with(|set| {
+        if let Ok(mut guard) = set.lock() {
+            guard.insert(connection as *const PgConnection as usize);
+        }
+    });
+}
+
 pub(crate) async fn ready(connection: &mut PgConnection, _company: &CompanyId) -> Result<(), Error> {
+    if ready_cached(connection) {
+        return Ok(());
+    }
     if !connection.is_in_transaction()
         || sqlx::query_scalar::<_, String>("SHOW transaction_isolation")
             .fetch_one(&mut *connection)
@@ -2798,6 +2830,7 @@ pub(crate) async fn ready(connection: &mut PgConnection, _company: &CompanyId) -
     if holder.is_empty() {
         return Err(invalid().into());
     }
+    remember_ready(connection);
     Ok(())
 }
 
@@ -8108,6 +8141,132 @@ mod tests {
             .is_none()
         );
     }
+
+    #[test]
+    fn plan_finance_refund_notification_statement_renders_guard_audience_joins_and_ordered_binds() {
+        let company = super::CompanyId::new("company-1").unwrap();
+        let planned = super::plan_finance_refund_notification_statement(
+            &company,
+            "refund-1",
+            "command-1",
+            "Refund approved",
+            "actor-1",
+            "treasury",
+        )
+        .unwrap();
+        assert!(planned.sql.starts_with(
+            "WITH guard AS MATERIALIZED (SELECT 1/(SELECT count(*) FROM finance_refund_obligations WHERE id=? AND company_id=?) AS ok) INSERT INTO staff_notifications"
+        ));
+        assert_eq!(planned.sql.matches("o JOIN (SELECT").count(), 1);
+        assert_eq!(planned.sql.matches("o LEFT JOIN (SELECT").count(), 0);
+        assert_eq!(planned.sql.matches("o.billing_correction_id IS NOT NULL").count(), 0);
+        assert_eq!(planned.sql.matches("FROM commerce_returns) r").count(), 1);
+        assert_eq!(
+            planned.sql
+                .matches(") r ON r.id=o.return_id AND r.company_id=o.company_id")
+                .count(),
+            1
+        );
+        assert_eq!(
+            planned.sql
+                .matches("AND (r.id IS NOT NULL OR (o.return_id IS NULL AND o.billing_correction_id IS NOT NULL AND c.id IS NOT NULL))")
+                .count(),
+            0
+        );
+        assert_eq!(planned.sql.matches('?').count(), planned.values.len());
+        assert_eq!(
+            planned.values,
+            vec![
+                serde_json::Value::String("refund-1".to_owned()),
+                serde_json::Value::String("company-1".to_owned()),
+                serde_json::Value::String("command-1".to_owned()),
+                serde_json::Value::String("Refund approved".to_owned()),
+                serde_json::Value::String("refund-1".to_owned()),
+                serde_json::Value::String("actor-1".to_owned()),
+            ]
+        );
+        for audience in ["approval", "review", "completed"] {
+            let planned = super::plan_finance_refund_notification_statement(
+                &company,
+                "refund-1",
+                "command-1",
+                "Refund approved",
+                "actor-1",
+                audience,
+            )
+            .unwrap();
+            if audience == "review" {
+                assert_eq!(planned.sql.matches("o JOIN (SELECT").count(), 1, "{audience}");
+                assert_eq!(
+                    planned.sql.matches("o.billing_correction_id IS NOT NULL").count(),
+                    0,
+                    "{audience}"
+                );
+                assert_eq!(
+                    planned.sql
+                        .matches(") r ON r.id=o.return_id AND r.company_id=o.company_id")
+                        .count(),
+                    1,
+                    "{audience}"
+                );
+                assert_eq!(
+                    planned.sql
+                        .matches("AND (r.id IS NOT NULL OR (o.return_id IS NULL AND o.billing_correction_id IS NOT NULL AND c.id IS NOT NULL))")
+                        .count(),
+                    0,
+                    "{audience}"
+                );
+            } else {
+                assert_eq!(
+                    planned.sql.matches("o LEFT JOIN (SELECT").count(),
+                    1,
+                    "{audience}"
+                );
+                assert_eq!(
+                    planned.sql.matches("o.billing_correction_id IS NOT NULL").count(),
+                    1,
+                    "{audience}"
+                );
+                assert_eq!(
+                    planned.sql
+                        .matches(") r ON r.id=o.return_id AND r.company_id=o.company_id")
+                        .count(),
+                    1,
+                    "{audience}"
+                );
+                assert_eq!(
+                    planned.sql
+                        .matches("AND (r.id IS NOT NULL OR (o.return_id IS NULL AND o.billing_correction_id IS NOT NULL AND c.id IS NOT NULL))")
+                        .count(),
+                    1,
+                    "{audience}"
+                );
+            }
+            assert_eq!(planned.sql.matches('?').count(), planned.values.len(), "{audience}");
+        }
+        assert!(
+            super::plan_finance_refund_notification_statement(
+                &company,
+                "",
+                "command-1",
+                "Refund approved",
+                "actor-1",
+                "treasury",
+            )
+            .is_err()
+        );
+        assert!(
+            super::plan_finance_refund_notification_statement(
+                &company,
+                "refund-1",
+                "command-1",
+                "Refund approved",
+                "actor-1",
+                "bogus",
+            )
+            .is_err()
+        );
+    }
 }
 
 /// CRM lead notification statement. Reads the persisted lead on the caller's
@@ -8299,6 +8458,90 @@ pub async fn rfq_notification_statement(
     })
 }
 
+pub fn plan_finance_refund_notification_statement(
+    company: &CompanyId,
+    refund_id: &str,
+    command_key: &str,
+    message: &str,
+    actor_user_id: &str,
+    audience: &str,
+) -> Result<NotificationStatement, BusinessError> {
+    if refund_id.is_empty()
+        || command_key.is_empty()
+        || message.is_empty()
+        || actor_user_id.is_empty()
+    {
+        return Err(invalid());
+    }
+    let (eligibility, returns_join, source) = match audience {
+        "treasury" => (
+            "a.role IN ('holding_owner','finance_approver','treasury') AND a.scope_kind='holding' AND a.user_id<>o.created_by AND a.user_id<>o.approved_by",
+            "JOIN",
+            "",
+        ),
+        "approval" => (
+            "a.role IN ('holding_owner','finance_approver') AND a.user_id<>o.created_by AND a.user_id<>COALESCE(r.requested_by,c.prepared_by)",
+            "LEFT JOIN",
+            " AND (r.id IS NOT NULL OR (o.return_id IS NULL AND o.billing_correction_id IS NOT NULL AND c.id IS NOT NULL))",
+        ),
+        "review" => (
+            "a.role IN ('holding_owner','finance_approver')",
+            "JOIN",
+            "",
+        ),
+        "completed" => (
+            "a.role IN ('holding_owner','finance_approver','finance_preparer','treasury') AND a.user_id IN (o.created_by,o.approved_by,COALESCE(r.requested_by,c.prepared_by))",
+            "LEFT JOIN",
+            " AND (r.id IS NOT NULL OR (o.return_id IS NULL AND o.billing_correction_id IS NOT NULL AND c.id IS NOT NULL))",
+        ),
+        _ => return Err(invalid()),
+    };
+    let recipient = if audience == "approval" {
+        "iam_assignment_active(a.id,floor(extract(epoch FROM statement_timestamp())*1000)::bigint) \
+         AND iam_role_allows(a.role,o.company_id,'finance.read') \
+         AND iam_role_allows(a.role,o.company_id,'finance.approve') \
+         AND NOT EXISTS (SELECT 1 FROM unnest(ARRAY[?::text,o.created_by,COALESCE(r.requested_by,c.prepared_by)]) AS participant(user_id) \
+           WHERE iam_same_person(a.user_id,participant.user_id,o.company_id) \
+           OR EXISTS (SELECT 1 FROM iam_members m WHERE m.company_id=o.company_id AND m.person_id IS NOT NULL \
+             AND ((m.user_id=a.user_id AND people_person_user(o.company_id,m.person_id,participant.user_id)) \
+               OR (m.user_id=participant.user_id AND people_person_user(o.company_id,m.person_id,a.user_id)))))"
+    } else {
+        "a.user_id<>?"
+    };
+    let sql = format!(
+        "WITH guard AS MATERIALIZED (SELECT 1/(SELECT count(*) FROM finance_refund_obligations WHERE id=? AND company_id=?) AS ok) INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,\
+ record_version,message,created_at) SELECT DISTINCT ?||'-'||a.user_id,o.company_id,a.user_id,\
+ 'refund',o.id,o.version,?,floor(extract(epoch FROM statement_timestamp())*1000)::bigint \
+ FROM guard, finance_refund_obligations o \
+ {returns_join} (SELECT \"id\",\"company_id\",\"branch_id\",\"order_id\",\"fulfillment_id\",\"invoice_id\",\
+ \"kind\",\"number\",\"return_date\",\"reason\",\"status\",\"subtotal_minor\",\"tax_minor\",\
+ \"total_minor\",\"stock_journal_id\",\"credit_journal_id\",\"version\",\"requested_by\",\
+ \"approved_by\",\"created_at\",\"updated_at\",\"credited_minor\",\"refund_minor\",\
+ \"base_credit_minor\",\"base_credited_minor\",\"base_refund_minor\",\"fx_journal_id\",\
+ \"goods_fx_journal_id\" FROM commerce_returns) r ON r.id=o.return_id AND r.company_id=o.company_id \
+ LEFT JOIN finance_billing_corrections c ON c.id=o.billing_correction_id AND c.company_id=o.company_id \
+ JOIN (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\
+ \"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\
+ \"parent_id\",\"source\",\"source_id\" FROM assignments) a ON a.company_id=o.company_id \
+ WHERE o.id=? AND {recipient} AND {eligibility}{source} AND a.revoked_at IS NULL \
+ AND a.valid_from<=floor(extract(epoch FROM statement_timestamp())*1000)::bigint \
+ AND a.valid_until>floor(extract(epoch FROM statement_timestamp())*1000)::bigint \
+ AND (a.scope_kind='holding' OR a.scope_kind='branch' AND a.scope_node_id=o.branch_id \
+ OR a.scope_kind='department' AND a.scope_node_id=o.department_id)"
+    );
+    Ok(NotificationStatement {
+        sql,
+        values: vec![
+            serde_json::Value::String(refund_id.to_owned()),
+            serde_json::Value::String(company.as_str().to_owned()),
+            serde_json::Value::String(command_key.to_owned()),
+            serde_json::Value::String(message.to_owned()),
+            serde_json::Value::String(refund_id.to_owned()),
+            serde_json::Value::String(actor_user_id.to_owned()),
+        ],
+    })
+}
+
 /// Finance refund notification statement. The Commerce/IAM source clauses and
 /// the four audience eligibility predicates are owned here; the caller supplies
 /// only audience, refund id, message, actor id and command key.
@@ -8312,26 +8555,15 @@ pub async fn finance_refund_notification_statement(
     audience: &str,
 ) -> Result<NotificationStatement, Error> {
     ready(connection, company).await?;
-    if refund_id.is_empty()
-        || command_key.is_empty()
-        || message.is_empty()
-        || actor_user_id.is_empty()
-    {
-        return Err(invalid().into());
-    }
-    let eligibility = match audience {
-        "treasury" => {
-            "a.role IN ('holding_owner','finance_approver','treasury') AND a.scope_kind='holding' AND a.user_id<>o.created_by AND a.user_id<>o.approved_by"
-        }
-        "approval" => {
-            "a.role IN ('holding_owner','finance_approver') AND a.user_id<>o.created_by AND a.user_id<>COALESCE(r.requested_by,c.prepared_by)"
-        }
-        "review" => "a.role IN ('holding_owner','finance_approver')",
-        "completed" => {
-            "a.role IN ('holding_owner','finance_approver','finance_preparer','treasury') AND a.user_id IN (o.created_by,o.approved_by,COALESCE(r.requested_by,c.prepared_by))"
-        }
-        _ => return Err(invalid().into()),
-    };
+    let statement = plan_finance_refund_notification_statement(
+        company,
+        refund_id,
+        command_key,
+        message,
+        actor_user_id,
+        audience,
+    )
+    .map_err(Error::from)?;
     let exists: Option<String> = sqlx::query_scalar(
         "SELECT id FROM finance_refund_obligations WHERE id=$1 AND company_id=$2",
     )
@@ -8342,36 +8574,7 @@ pub async fn finance_refund_notification_statement(
     if exists.is_none() {
         return Err(invalid().into());
     }
-    let sql = format!(
-        "INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,\
- record_version,message,created_at) SELECT DISTINCT ?||'-'||a.user_id,o.company_id,a.user_id,\
- 'refund',o.id,o.version,?,floor(extract(epoch FROM clock_timestamp())*1000)::bigint \
- FROM finance_refund_obligations o \
- JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"order_id\",\"fulfillment_id\",\"invoice_id\",\
- \"kind\",\"number\",\"return_date\",\"reason\",\"status\",\"subtotal_minor\",\"tax_minor\",\
- \"total_minor\",\"stock_journal_id\",\"credit_journal_id\",\"version\",\"requested_by\",\
- \"approved_by\",\"created_at\",\"updated_at\",\"credited_minor\",\"refund_minor\",\
- \"base_credit_minor\",\"base_credited_minor\",\"base_refund_minor\",\"fx_journal_id\",\
- \"goods_fx_journal_id\" FROM commerce_returns) r ON r.id=o.return_id \
- LEFT JOIN finance_billing_corrections c ON c.id=o.billing_correction_id AND c.company_id=o.company_id \
- JOIN (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\
- \"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\
- \"parent_id\",\"source\",\"source_id\" FROM assignments) a ON a.company_id=o.company_id \
- WHERE o.id=? AND a.user_id<>? AND {eligibility} AND a.revoked_at IS NULL \
- AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint \
- AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint \
- AND (a.scope_kind='holding' OR a.scope_kind='branch' AND a.scope_node_id=o.branch_id \
- OR a.scope_kind='department' AND a.scope_node_id=o.department_id)"
-    );
-    Ok(NotificationStatement {
-        sql,
-        values: vec![
-            serde_json::Value::String(command_key.to_owned()),
-            serde_json::Value::String(message.to_owned()),
-            serde_json::Value::String(refund_id.to_owned()),
-            serde_json::Value::String(actor_user_id.to_owned()),
-        ],
-    })
+    Ok(statement)
 }
 
 /// Organization-change notification statement. Four event variants owned here;

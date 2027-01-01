@@ -19,6 +19,11 @@ use erpx_platform_runtime_server::public::postgres::{
 };
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::json;
+use erpx_collaboration_server::public::notification_statement::{
+    NotificationStatement, finance_refund_notification_statement,
+};
+use erpx_platform_shared_server::public::CompanyId;
+use sqlx::Connection;
 
 async fn seed(pool: &DatabasePool) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../migrations/postgres");
@@ -565,6 +570,204 @@ async fn selected_assignment_pin_overrides_higher_version_and_revocation_settles
                 .unwrap()
                 .expect("unpinned resolution must fall back to grant-1b after revocations");
         assert_eq!(target.href.as_deref(), Some("/finance/invoices/inv-1"));
+    })
+    .await;
+}
+
+async fn exec_notification(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    statement: &NotificationStatement,
+) -> sqlx::Result<sqlx::postgres::PgQueryResult> {
+    let mut converted = String::with_capacity(statement.sql.len() + 8);
+    let mut position = 0usize;
+    for ch in statement.sql.chars() {
+        if ch == '?' {
+            position += 1;
+            converted.push('$');
+            converted.push_str(&position.to_string());
+        } else {
+            converted.push(ch);
+        }
+    }
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(converted.as_str()));
+    for value in &statement.values {
+        query = query.bind(value.as_str().unwrap_or_default().to_owned());
+    }
+    query.execute(&mut **tx).await
+}
+
+async fn refund_recipients(pool: &DatabasePool, message: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT user_id FROM staff_notifications WHERE record_id='ref-1' AND message=$1 ORDER BY user_id",
+    )
+    .bind(message)
+    .fetch_all(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn refund_direct_recipients_resolve_wrong_company_denied_and_replay_adds_nothing() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES \
+             ('co2','company','co2','Co2',NULL,'co2',NULL,'active',1); \
+             INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id) VALUES \
+             ('grant-approver','approver-user','holding_owner','[]','co',NULL,0,9007199254740991,NULL,1,'holding',NULL), \
+             ('grant-manager','manager-user','finance_approver','[]','co',NULL,0,9007199254740991,NULL,1,'holding',NULL), \
+             ('grant-branch','branch-user','finance_approver','[]','co','br',0,9007199254740991,NULL,1,'branch','br'), \
+             ('grant-actor','approver-actor','finance_approver','[]','co',NULL,0,9007199254740991,NULL,1,'holding',NULL), \
+             ('grant-maker','maker','finance_preparer','[]','co',NULL,0,9007199254740991,NULL,1,'holding',NULL), \
+             ('grant-treasury','treasury-user','treasury','[]','co',NULL,0,9007199254740991,NULL,1,'holding',NULL), \
+             ('grant-otherco','otherco-user','finance_approver','[]','co2',NULL,0,9007199254740991,NULL,1,'holding',NULL); \
+             UPDATE finance_refund_obligations SET approved_by='approver-user',approval_reason='fixture approval',status='approved' WHERE id='ref-1'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let company = CompanyId::new("co").unwrap();
+        let approval_message = "Posted return requires independent refund approval";
+        let completed_message = "Refund bank evidence matched: review the remaining obligation";
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let mut tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let approval = finance_refund_notification_statement(
+            &mut tx,
+            &company,
+            "ref-1",
+            "birepair42-approval-001",
+            approval_message,
+            "approver-actor",
+            "approval",
+        )
+        .await
+        .unwrap();
+        exec_notification(&mut tx, &approval).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(conn);
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let mut tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let completed = finance_refund_notification_statement(
+            &mut tx,
+            &company,
+            "ref-1",
+            "birepair42-completed-001",
+            completed_message,
+            "approver-actor",
+            "completed",
+        )
+        .await
+        .unwrap();
+        exec_notification(&mut tx, &completed).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(conn);
+        let approval_recipients = refund_recipients(&pool, approval_message).await;
+        let completed_recipients = refund_recipients(&pool, completed_message).await;
+        assert!(!approval_recipients.is_empty());
+        assert!(!completed_recipients.is_empty());
+        let otherco_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE record_id='ref-1' AND user_id='otherco-user'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(otherco_rows, 0);
+        let actor_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE record_id='ref-1' AND user_id='approver-actor'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(actor_rows, 0);
+        let before_replay: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE record_id='ref-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let mut tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let replay = finance_refund_notification_statement(
+            &mut tx,
+            &company,
+            "ref-1",
+            "birepair42-approval-001",
+            approval_message,
+            "approver-actor",
+            "approval",
+        )
+        .await
+        .unwrap();
+        assert!(exec_notification(&mut tx, &replay).await.is_err());
+        tx.rollback().await.unwrap();
+        let after_replay: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE record_id='ref-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(after_replay, before_replay);
+        for user_id in approval_recipients.iter().chain(completed_recipients.iter()) {
+            let target = composed_target(
+                pool.clone(),
+                "co",
+                user_id,
+                "refund",
+                "ref-1",
+                Some("br"),
+                None,
+            )
+            .await
+            .unwrap()
+            .expect("direct refund recipient must resolve");
+            assert_eq!(
+                target.href.as_deref(),
+                Some("/finance/refunds/ref-1"),
+                "{user_id}"
+            );
+        }
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co2",
+                    "otherco-user",
+                    "refund",
+                    "ref-1",
+                    Some("br"),
+                    None,
+                )
+                .await
+            ),
+            ("REFUND_NOT_FOUND", "Refund obligation not found.")
+        );
+        assert_eq!(
+            denied(
+                &composed_target(
+                    pool.clone(),
+                    "co2",
+                    "approver-user",
+                    "refund",
+                    "ref-1",
+                    Some("br"),
+                    None,
+                )
+                .await
+            ),
+            (
+                "FINANCE_ACCESS_CHANGED",
+                "Choose a current Finance assignment."
+            )
+        );
     })
     .await;
 }

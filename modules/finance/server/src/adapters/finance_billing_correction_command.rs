@@ -966,6 +966,9 @@ where
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
@@ -3607,10 +3610,6 @@ fn parse_correction_input(raw: &str) -> Result<BillingCorrectionInput, Error> {
     Ok(input)
 }
 
-/// Refund notification insert (collaboration
-/// `finance_refund_notification_statement`, audience `approval`
-/// eligibility text verbatim; for billing refunds the inner
-/// commerce-returns join yields no recipients, bug-for-bug).
 async fn insert_refund_notification(
     c: &mut PgConnection,
     company: &str,
@@ -3618,25 +3617,29 @@ async fn insert_refund_notification(
     command_text: &str,
     actor_user_id: &str,
 ) -> Result<(), Error> {
-    let exists: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM finance_refund_obligations WHERE id=$1 AND company_id=$2",
+    let company = CompanyId::new(company.to_owned()).map_err(|_| unavailable())?;
+    let plan = erpx_collaboration_server::public::notification_statement::finance_refund_notification_statement(
+        c,
+        &company,
+        refund_id,
+        command_text,
+        "Reviewed billing credit requires independent refund beneficiary approval",
+        actor_user_id,
+        "approval",
     )
-    .bind(refund_id)
-    .bind(company)
-    .fetch_optional(&mut *c)
-    .await?;
-    if exists.is_none() {
+    .await
+    .map_err(|error| match error {
+        PgTransactionError::Business(_) => unavailable(),
+        other => other,
+    })?;
+    if plan.sql.matches('?').count() != plan.values.len() {
         return Err(unavailable());
     }
-    sqlx::query(
-        "INSERT INTO staff_notifications(id,company_id,user_id,record_type,record_id,record_version,message,created_at) SELECT DISTINCT $1||'-'||a.user_id,o.company_id,a.user_id,'refund',o.id,o.version,$2,floor(extract(epoch FROM clock_timestamp())*1000)::bigint FROM finance_refund_obligations o JOIN (SELECT \"id\",\"company_id\",\"branch_id\",\"order_id\",\"fulfillment_id\",\"invoice_id\",\"kind\",\"number\",\"return_date\",\"reason\",\"status\",\"subtotal_minor\",\"tax_minor\",\"total_minor\",\"stock_journal_id\",\"credit_journal_id\",\"version\",\"requested_by\",\"approved_by\",\"created_at\",\"updated_at\",\"credited_minor\",\"refund_minor\",\"base_credit_minor\",\"base_credited_minor\",\"base_refund_minor\",\"fx_journal_id\",\"goods_fx_journal_id\" FROM commerce_returns) r ON r.id=o.return_id LEFT JOIN finance_billing_corrections c ON c.id=o.billing_correction_id AND c.company_id=o.company_id JOIN (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) a ON a.company_id=o.company_id WHERE o.id=$3 AND a.user_id<>$4 AND a.role IN ('holding_owner','finance_approver') AND a.user_id<>o.created_by AND a.user_id<>COALESCE(r.requested_by,c.prepared_by) AND a.revoked_at IS NULL AND a.valid_from<=floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND a.valid_until>floor(extract(epoch FROM clock_timestamp())*1000)::bigint AND (a.scope_kind='holding' OR a.scope_kind='branch' AND a.scope_node_id=o.branch_id OR a.scope_kind='department' AND a.scope_node_id=o.department_id)",
-    )
-    .bind(command_text)
-    .bind("Reviewed billing credit requires independent refund beneficiary approval")
-    .bind(refund_id)
-    .bind(actor_user_id)
-    .execute(&mut *c)
-    .await?;
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(postgres_sql(&plan.sql)));
+    for value in &plan.values {
+        query = query.bind(value.as_str().ok_or_else(unavailable)?);
+    }
+    query.execute(&mut *c).await?;
     Ok(())
 }
 

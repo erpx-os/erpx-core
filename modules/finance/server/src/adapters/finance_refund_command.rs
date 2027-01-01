@@ -28,7 +28,9 @@
 //! rechecks) and the serializable unit; this module rechecks the
 //! decided facts and never mints authority.
 use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
-use super::money_snapshot::{MoneySnapshotInput, prepare_money_snapshot};
+use super::money_snapshot::{
+    MoneySnapshotInput, lock_money_snapshot_sources, prepare_money_snapshot,
+};
 use super::native_finance_read_sql::{
     FINANCE_GUARD_REFUND_BANK_MATCH, FINANCE_GUARD_REFUND_INSTRUCTION_EXPORTED,
     FINANCE_GUARD_REFUND_INSTRUCTION_PREPARED, FINANCE_GUARD_REFUND_INSTRUCTION_STATUS_VERSION,
@@ -1456,6 +1458,7 @@ async fn persist_money(
 ) -> Result<(), Error> {
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let clock = FixedClock(TimestampMillis::new(now));
+    lock_money_snapshot_sources(c).await?;
     let prepared = prepare_money_snapshot(c, &company, input, &clock)
         .await
         .map_err(|_| unavailable())?;

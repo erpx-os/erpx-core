@@ -2,6 +2,9 @@
 #[path = "support.rs"]
 mod fixture;
 
+use erpx_collaboration_server::public::notification_statement::{
+    NotificationStatement, finance_refund_notification_statement,
+};
 use erpx_finance_server::public::downstream_reads::ReadFacts;
 use erpx_finance_server::public::finance_refund_command::{
     RefundApprovalInput, RefundApproveResult, RefundCommandActor, RefundCommandFacts,
@@ -14,7 +17,7 @@ use erpx_finance_server::public::finance_refund_workspace::{
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, FailureKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::Connection;
@@ -512,6 +515,28 @@ fn command_facts() -> RefundCommandFacts {
     }
 }
 
+async fn exec_notification(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    statement: &NotificationStatement,
+) -> sqlx::Result<sqlx::postgres::PgQueryResult> {
+    let mut converted = String::with_capacity(statement.sql.len() + 8);
+    let mut position = 0usize;
+    for ch in statement.sql.chars() {
+        if ch == '?' {
+            position += 1;
+            converted.push('$');
+            converted.push_str(&position.to_string());
+        } else {
+            converted.push(ch);
+        }
+    }
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(converted.as_str()));
+    for value in &statement.values {
+        query = query.bind(value.as_str().unwrap_or_default().to_owned());
+    }
+    query.execute(&mut **tx).await
+}
+
 async fn seed_pending(pool: &Pool) {
     sqlx::query(
         "UPDATE commerce_returns SET status='approved',approved_by='checker' WHERE id='ret-1'",
@@ -676,6 +701,221 @@ async fn refund_approve_obligation_postgres_replay() {
         assert_eq!(owner["status"], "approved");
         assert_eq!(owner["version"].as_i64(), Some(2));
         assert_eq!(owner["updated_at"].as_i64(), Some(10));
+        {
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let mut tx = conn
+                .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE commerce_returns SET requested_by='comp-requester' WHERE id='ret-1'",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO finance_refund_obligations(id,company_id,branch_id,department_id,return_id,invoice_id,party_id,direction,currency,chart_id,balance_account_id,amount_minor,outstanding_minor,status,beneficiary_name,beneficiary_account,approval_reason,created_by,approved_by,approved_at,created_at,updated_at) VALUES ('ref-2','co','br',NULL,'ret-2','inv-1','cust-1','outgoing','THB','ch-1','acc-cash',5000,5000,'approved','Beneficiary','123-456','ok','maker','checker',2,1,1)",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id) VALUES \
+                 ('assign-comp-owner','comp-owner','holding_owner','[]','co',NULL,0,9999999999999,NULL,1,'holding',NULL), \
+                 ('assign-comp-manager','comp-manager','finance_approver','[]','co',NULL,0,9999999999999,NULL,1,'holding',NULL), \
+                 ('assign-comp-branch','comp-branch','finance_approver','[]','co','br',0,9999999999999,NULL,1,'branch','br'), \
+                 ('assign-comp-maker','maker','finance_preparer','[]','co',NULL,0,9999999999999,NULL,1,'holding',NULL), \
+                 ('assign-comp-approver','approver-1','finance_approver','[]','co',NULL,0,9999999999999,NULL,1,'holding',NULL), \
+                 ('assign-comp-requester','comp-requester','finance_approver','[]','co',NULL,0,9999999999999,NULL,1,'holding',NULL), \
+                 ('assign-comp-treasury','comp-treasury','treasury','[]','co',NULL,0,9999999999999,NULL,1,'holding',NULL), \
+                 ('assign-comp-revoked','comp-revoked','finance_approver','[]','co',NULL,0,9999999999999,1,1,'holding',NULL), \
+                 ('assign-comp-expired','comp-expired','finance_approver','[]','co',NULL,0,1,NULL,1,'holding',NULL), \
+                 ('assign-comp-future','comp-future','finance_approver','[]','co',NULL,9999999999000,9999999999999,NULL,1,'holding',NULL), \
+                 ('assign-comp-other','comp-other','finance_approver','[]','co2',NULL,0,9999999999999,NULL,1,'holding',NULL), \
+                 ('assign-comp-dept','comp-dept','finance_approver','[]','co',NULL,0,9999999999999,NULL,1,'department','dept-1'), \
+                 ('assign-comp-checker','checker','finance_preparer','[]','co',NULL,0,9999999999999,1,1,'holding',NULL);",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let prior_notifications: i64 = sqlx::query_scalar(
+                "SELECT count(*)::bigint FROM staff_notifications WHERE record_id='ref-pending'",
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(prior_notifications, 0);
+            let company = CompanyId::new("co").unwrap();
+            let approval = finance_refund_notification_statement(
+                &mut tx,
+                &company,
+                "ref-pending",
+                "comp-plan-approval-001",
+                "Posted return requires independent refund approval",
+                "approver-1",
+                "approval",
+            )
+            .await
+            .unwrap();
+            let approval_inserted = exec_notification(&mut tx, &approval).await.unwrap();
+            assert_eq!(approval_inserted.rows_affected(), 3);
+            let approval_recipients: Vec<String> = sqlx::query_scalar(
+                "SELECT user_id FROM staff_notifications WHERE record_id='ref-pending' AND message='Posted return requires independent refund approval' ORDER BY user_id",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(
+                approval_recipients,
+                vec![
+                    "comp-branch".to_owned(),
+                    "comp-manager".to_owned(),
+                    "comp-owner".to_owned()
+                ]
+            );
+            let approval_companies: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT company_id FROM staff_notifications WHERE record_id='ref-pending' AND message='Posted return requires independent refund approval' ORDER BY company_id",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(approval_companies, vec!["co".to_owned()]);
+            sqlx::raw_sql("SAVEPOINT comp_approval_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let approval_replay = finance_refund_notification_statement(
+                &mut tx,
+                &company,
+                "ref-pending",
+                "comp-plan-approval-001",
+                "Posted return requires independent refund approval",
+                "approver-1",
+                "approval",
+            )
+            .await
+            .unwrap();
+            assert!(exec_notification(&mut tx, &approval_replay).await.is_err());
+            sqlx::raw_sql("ROLLBACK TO SAVEPOINT comp_approval_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::raw_sql("RELEASE SAVEPOINT comp_approval_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let completed = finance_refund_notification_statement(
+                &mut tx,
+                &company,
+                "ref-pending",
+                "comp-plan-completed-001",
+                "Refund bank evidence matched: review the remaining obligation",
+                "comp-owner",
+                "completed",
+            )
+            .await
+            .unwrap();
+            let completed_inserted = exec_notification(&mut tx, &completed).await.unwrap();
+            assert_eq!(completed_inserted.rows_affected(), 3);
+            let completed_recipients: Vec<String> = sqlx::query_scalar(
+                "SELECT user_id FROM staff_notifications WHERE record_id='ref-pending' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(
+                completed_recipients,
+                vec![
+                    "approver-1".to_owned(),
+                    "comp-requester".to_owned(),
+                    "maker".to_owned()
+                ]
+            );
+            sqlx::raw_sql("SAVEPOINT comp_completed_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let completed_replay = finance_refund_notification_statement(
+                &mut tx,
+                &company,
+                "ref-pending",
+                "comp-plan-completed-001",
+                "Refund bank evidence matched: review the remaining obligation",
+                "comp-owner",
+                "completed",
+            )
+            .await
+            .unwrap();
+            assert!(exec_notification(&mut tx, &completed_replay).await.is_err());
+            sqlx::raw_sql("ROLLBACK TO SAVEPOINT comp_completed_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::raw_sql("RELEASE SAVEPOINT comp_completed_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let completed_after_replay: Vec<String> = sqlx::query_scalar(
+                "SELECT user_id FROM staff_notifications WHERE record_id='ref-pending' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(completed_after_replay, completed_recipients);
+            let second_completed = finance_refund_notification_statement(
+                &mut tx,
+                &company,
+                "ref-2",
+                "comp-plan-completed-002",
+                "Refund bank evidence matched: review the remaining obligation",
+                "comp-owner",
+                "completed",
+            )
+            .await
+            .unwrap();
+            let second_inserted = exec_notification(&mut tx, &second_completed).await.unwrap();
+            assert_eq!(second_inserted.rows_affected(), 1);
+            let second_recipients: Vec<String> = sqlx::query_scalar(
+                "SELECT user_id FROM staff_notifications WHERE record_id='ref-2' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(second_recipients, vec!["maker".to_owned()]);
+            sqlx::raw_sql("SAVEPOINT ref2_completed_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let second_completed_replay = finance_refund_notification_statement(
+                &mut tx,
+                &company,
+                "ref-2",
+                "comp-plan-completed-002",
+                "Refund bank evidence matched: review the remaining obligation",
+                "comp-owner",
+                "completed",
+            )
+            .await
+            .unwrap();
+            assert!(exec_notification(&mut tx, &second_completed_replay).await.is_err());
+            sqlx::raw_sql("ROLLBACK TO SAVEPOINT ref2_completed_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::raw_sql("RELEASE SAVEPOINT ref2_completed_replay")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let second_after_replay: Vec<String> = sqlx::query_scalar(
+                "SELECT user_id FROM staff_notifications WHERE record_id='ref-2' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+            )
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            assert_eq!(second_after_replay, second_recipients);
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(ledger_counts(&pool, key.as_str()).await, (1, 1, 1));
     })
     .await;
 }
