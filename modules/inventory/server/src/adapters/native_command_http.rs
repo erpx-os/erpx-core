@@ -1253,6 +1253,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn company_guard_rejects_stamp_from_other_company() {
+        let (executor, seen) = make_executor(json!({"rows": [{"allowed": true}]}), false);
+        let (state, _) = plan_state(Some(executor));
+        let guard_body = r#"{"kind":"inventory_guard_no_lot_balance","values":["lot-1","warehouse-1"],"operation":"count.post"}"#;
+        let mut request = post_plan(
+            "acme.example.test",
+            None,
+            guard_body,
+            Some("guard-key-1"),
+        );
+        request.headers_mut().insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        let (status, payload) = company_guarded_with(state, "company-1", request).await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "INVENTORY_ACTOR_FORBIDDEN");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn text_bounds_count_unicode_scalars_at_http_entry() {
         let (executor, seen) = make_executor(json!({"rows": [{"status": "draft"}]}), false);
         let (state, _) = plan_state(Some(executor));

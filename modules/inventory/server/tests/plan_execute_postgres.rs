@@ -124,10 +124,21 @@ async fn run(pool: &DatabasePool, _name: &str) {
          INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,created_at,updated_at)VALUES('count-1','company-1','branch-1','warehouse-1','CNT-1','2026-01-10','Cycle count','draft',1,0,'maker','maker',1700000000000,1700000000000);\
          INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id)VALUES('branch-2','branch','branch-2','Branch 2','company-1','company-1','branch-2');\
          INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status)VALUES('warehouse-2','company-1','branch-2','W2','Second warehouse','active');\
+         INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status)VALUES('warehouse-3','company-1','branch-2','W3','Third warehouse','active');\
          INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-1','company-1','warehouse-1','warehouse-2','branch-1','branch-2',1,1,'TR-1','2026-01-10','Fixture transfer','posted',3,2500,'maker','maker','approver','transit',1700000000000,1700000000000);\
          INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-6','company-1','warehouse-1','warehouse-2','branch-1','branch-2',1,1,'TR-6','2026-01-10','Fixture transfer','posted',1,2500,'maker','maker','approver','transit',1700000000000,1700000000000);\
          INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-1','transfer-1','company-1','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);\
-         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-6','transfer-6','company-2','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);",
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-6','transfer-6','company-2','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);\
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-10','company-1','warehouse-3','warehouse-2','branch-1','branch-2',1,1,'TR-10','2026-01-10','Fixture transfer','posted',1,2500,'maker','maker','approver','transit',1700000000000,1700000000000);\
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-11','company-1','warehouse-1','warehouse-2','branch-2','branch-2',1,1,'TR-11','2026-01-10','Fixture transfer','posted',1,2500,'maker','maker','approver','transit',1700000000000,1700000000000);\
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-12','company-1','warehouse-1','warehouse-3','branch-1','branch-2',1,1,'TR-12','2026-01-10','Fixture transfer','posted',1,2500,'maker','maker','approver','transit',1700000000000,1700000000000);\
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-13','company-1','warehouse-1','warehouse-2','branch-1','branch-2',1,1,'TR-13','2026-01-10','Fixture transfer','posted',1,2500,'maker','maker','approver','transit',1700000000000,1700000000000);\
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,created_at,updated_at)VALUES('transfer-14','company-1','warehouse-1','warehouse-2','branch-1','branch-2',1,1,'TR-14','2026-01-10','Fixture transfer','posted',1,2500,'maker','maker','approver','direct',1700000000000,1700000000000);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-10','transfer-10','company-1','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-11','transfer-11','company-1','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-12','transfer-12','company-1','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-13','transfer-13','company-1','warehouse-1','warehouse-2','branch-1','branch-1','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);\
+         INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,version,created_at,updated_at)VALUES('transit-14','transfer-14','company-1','warehouse-1','warehouse-2','branch-1','branch-2','awaiting_dispatch','2026-01-20','THB','chart-1','acct-1','maker','approver',1,1700000000000,1700000000000);",
     )
     .execute(&mut *seed)
     .await
@@ -292,6 +303,150 @@ async fn run(pool: &DatabasePool, _name: &str) {
         .await
         .expect("missing read returns no rows");
     assert_eq!(missing["rows"], json!([]));
+
+    let source = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-1"),
+            json!("company-1"),
+            json!("branch-1"),
+            json!("branch-1"),
+            json!("branch-1"),
+        ],
+    )
+    .await
+    .expect("transit purchase source read");
+    assert_eq!(source["rows"][0]["id"], "transit-1");
+    assert_eq!(source["rows"][0]["transfer_id"], "transfer-1");
+    assert_eq!(source["rows"][0]["company_id"], "company-1");
+    assert_eq!(source["rows"][0]["source_warehouse_id"], "warehouse-1");
+    assert_eq!(source["rows"][0]["source_branch_id"], "branch-1");
+
+    let source_branchless = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-1"),
+            json!("company-1"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ],
+    )
+    .await
+    .expect("transit purchase source read without branch scope");
+    assert_eq!(source_branchless["rows"][0]["id"], "transit-1");
+
+    let source_company_join = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-6"),
+            json!("company-2"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ],
+    )
+    .await
+    .expect("cross-company transit purchase source returns no rows");
+    assert_eq!(source_company_join["rows"], json!([]));
+
+    let source_wrong_company = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-1"),
+            json!("company-2"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ],
+    )
+    .await
+    .expect("wrong-company transit purchase source returns no rows");
+    assert_eq!(source_wrong_company["rows"], json!([]));
+
+    let source_wrong_branch = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-1"),
+            json!("company-1"),
+            json!("branch-9"),
+            json!("branch-9"),
+            json!("branch-9"),
+        ],
+    )
+    .await
+    .expect("wrong-branch transit purchase source returns no rows");
+    assert_eq!(source_wrong_branch["rows"], json!([]));
+
+    let source_warehouse_mismatch = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-10"),
+            json!("company-1"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ],
+    )
+    .await
+    .expect("source-warehouse-mismatched transit purchase source returns no rows");
+    assert_eq!(source_warehouse_mismatch["rows"], json!([]));
+
+    let source_branch_mismatch = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-11"),
+            json!("company-1"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ],
+    )
+    .await
+    .expect("source-branch-mismatched transit purchase source returns no rows");
+    assert_eq!(source_branch_mismatch["rows"], json!([]));
+
+    let target_warehouse_mismatch = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-12"),
+            json!("company-1"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ],
+    )
+    .await
+    .expect("target-warehouse-mismatched transit purchase source returns no rows");
+    assert_eq!(target_warehouse_mismatch["rows"], json!([]));
+
+    let target_branch_mismatch = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-13"),
+            json!("company-1"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ],
+    )
+    .await
+    .expect("target-branch-mismatched transit purchase source returns no rows");
+    assert_eq!(target_branch_mismatch["rows"], json!([]));
+
+    let delivery_mode_mismatch = run_kind(
+        "inventory_rd_transit_purchase_source",
+        vec![
+            json!("transit-14"),
+            json!("company-1"),
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+        ],
+    )
+    .await
+    .expect("delivery-mode-mismatched transit purchase source returns no rows");
+    assert_eq!(delivery_mode_mismatch["rows"], json!([]));
 
     let guard_blocked = run_kind("inventory_guard_no_lot_balance", vec![json!("lot-1"), json!("warehouse-1")])
         .await
