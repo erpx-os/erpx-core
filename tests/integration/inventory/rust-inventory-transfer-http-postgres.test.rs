@@ -160,6 +160,608 @@ async fn side_effects(pool: &DatabasePool, key: &str) -> (i64, i64) {
     .unwrap()
 }
 
+const EVIDENCE_DISPATCH_PATH: &str = "/api/v1/holdings/acme/stock-transit/transit-proof/dispatch";
+const EVIDENCE_DISPATCH_KEY: &str = "dispatch-with-proof";
+const EVIDENCE_DISPATCH_BODY: &str = r#"{
+    "expectedVersion":1,"expectedTransferVersion":3,"attachmentSetIds":["dispatch-set"],
+    "date":"2026-11-13","trackingReference":"SIM-PROOF","evidence":"Dispatch evidence"
+}"#;
+
+async fn dispatch_evidence_router(p: &review::Prepared, destination: &str) -> Router {
+    use erpx_platform_composition::{
+        inventory_transit_commands::InventoryTransitCommand,
+        inventory_transit_http::{InventoryTransitHttpTarget, inventory_transit_http_router},
+    };
+
+    let pool = &p.system.holdings[0];
+    seed_sources(pool, p.system.scenario.clock.now().get()).await;
+    let mut tx = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name)
+           VALUES('warehouse-spare','company','branch-two','W3','Alternate destination');
+         INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,
+           source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,
+           number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,
+           approved_by,submitted_at,posted_at,created_at,updated_at,delivery_mode,arrival_due_date)
+           VALUES('transfer-proof','company','warehouse','warehouse-two','branch','branch-two',1,1,
+             'TR-PROOF','2026-11-13','Synthetic replenishment','posted',3,2000,'fixture-a',
+             'fixture-a','fixture-b',0,0,0,0,'transit','2026-11-15');
+         INSERT INTO inventory_transfer_lines(id,transfer_id,product_id,product_version,description,
+           unit,quantity_milli,value_minor,source_quantity_milli,source_value_minor,source_version,ordinal)
+           SELECT 'transfer-line-proof','transfer-proof',p.id,p.version,'Synthetic item','unit',
+             2000,2000,s.quantity_milli,s.value_minor,s.version,1
+           FROM commerce_stock s JOIN commerce_products p ON p.id=s.product_id
+           WHERE s.warehouse_id='warehouse' AND p.id='untracked' AND p.company_id='company';
+         INSERT INTO attachment_sets(id,company_id,branch_id,target_type,target_id,component_kind,
+           component_ref,purpose_key,expected_target_version,policy_version,classification,
+           audience_json,required_count,max_files,state,created_by,created_at,updated_at)
+           VALUES('dispatch-set','company','branch','stock_transfer','transfer-proof','action',
+             'dispatch','dispatch_evidence',3,1,'internal','[]',1,1,'draft','fixture-a',0,0);",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,
+           target_warehouse_id,source_branch_id,target_branch_id,due_date,currency,chart_id,
+           inventory_account_id,created_by,approved_by,created_at,updated_at)
+           SELECT 'transit-proof',id,company_id,source_warehouse_id,$1,source_branch_id,
+             target_branch_id,arrival_due_date,'THB','chart-1','account-1',created_by,approved_by,0,0
+           FROM inventory_transfers WHERE id='transfer-proof'",
+    )
+    .bind(destination)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO inventory_transit_lines(id,transit_id,source_line_id,product_id,quantity_milli,value_minor)
+         VALUES('transit-line-proof','transit-proof','transfer-line-proof','untracked',2000,2000)",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let command = InventoryTransitCommand {
+        authorizer: p.authorizer.clone(),
+        holding: HoldingId::new("h001").unwrap(),
+        company: CompanyId::new("company").unwrap(),
+        catalogue: Arc::new(current_package_catalogue().unwrap()),
+        clock: p.system.scenario.clock.clone(),
+    };
+    inventory_transit_http_router(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FieldServiceReadScopeHeaders),
+        vec![InventoryTransitHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            command: Arc::new(command),
+        }],
+    )
+    .unwrap()
+}
+
+async fn add_ready_dispatch_file(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,
+           declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at,company_id)
+           VALUES('dispatch-upload','holding','company','dispatch_evidence','proof.png','image/png',
+             10,'dispatch-staging','ready','fixture-a',4102444800000,0,0,'company');
+         INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,
+           original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,
+           detected_media_type,source_state,scanned_at,scanner_definition_at)
+           VALUES('dispatch-file','dispatch-upload','holding','company','dispatch_evidence',
+             'dispatch-original',1,'proof.png','image/png',10,repeat('a',64),'fixture-a',0,
+             'company','image/png','available',1,1);
+         INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at)
+           VALUES('dispatch-link','dispatch-set','dispatch-file','draft','fixture-a',0,4102444800000);",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn publish_dispatch_role(pool: &DatabasePool, revision: i32, read: bool) {
+    let permissions = if read {
+        r#"["inventory.prepare","module.inventory.read","inventory.read"]"#
+    } else {
+        r#"["inventory.prepare","module.inventory.read"]"#
+    };
+    let mut tx = pool.raw().begin().await.unwrap();
+    sqlx::query(
+        r#"INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,
+           grantable_json,scopes_json,created_by,created_at)
+           VALUES('*','custom_transfer_operator',$1,$2::text::jsonb,'[]','["holding","branch"]','synthetic-fixture',0)"#,
+    )
+    .bind(revision)
+    .bind(permissions)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let changed = sqlx::query(
+        "UPDATE iam_roles SET published_revision=$1 WHERE company_id='*' AND id='custom_transfer_operator'",
+    )
+    .bind(revision)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    tx.commit().await.unwrap();
+}
+
+async fn assert_dispatch_state(pool: &DatabasePool, destination: &str, link: Option<&str>) {
+    let bound = link == Some("bound");
+    let n = if bound { 1 } else { 0 };
+    let key = EVIDENCE_DISPATCH_KEY;
+    assert_eq!(receipts(pool, key).await, n);
+    assert_eq!(side_effects(pool, key).await, (n, n));
+    assert_eq!(counts(pool, "transfer-proof").await, (1, 1, 0, 0, 0));
+    let balance = if bound { 5_000 } else { 7_000 };
+    assert_eq!(stock(pool, "warehouse").await, (balance, balance));
+    let (status, version, actor, transfer_version, set_state, command): (
+        String,
+        i64,
+        Option<String>,
+        i64,
+        String,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT d.status,d.version,d.dispatched_by,t.version,s.state,s.bound_command_id
+         FROM inventory_transit d JOIN inventory_transfers t ON t.id=d.transfer_id
+         JOIN attachment_sets s ON s.target_id=t.id AND s.id='dispatch-set'
+         WHERE d.id='transit-proof' AND t.id='transfer-proof' AND d.company_id='company'
+           AND t.company_id=d.company_id AND t.status='posted' AND t.approved_by='fixture-b'
+           AND d.approved_by=t.approved_by AND t.target_warehouse_id='warehouse-two'
+           AND d.target_warehouse_id=$1 AND NOT EXISTS (SELECT 1 FROM commerce_stock
+             WHERE warehouse_id IN ('warehouse-two','warehouse-spare') AND product_id='untracked')",
+    )
+    .bind(destination)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(
+        status,
+        if bound {
+            "in_transit"
+        } else {
+            "awaiting_dispatch"
+        }
+    );
+    assert_eq!(version, 1 + n);
+    assert_eq!(actor.as_deref(), bound.then_some("fixture-a"));
+    assert_eq!(transfer_version, 3 + n);
+    assert_eq!(set_state, if bound { "bound" } else { "draft" });
+    assert_eq!(command.as_deref(), bound.then_some(key));
+    let links: Vec<(String, String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id,attachment_id,state,binding_type,binding_id FROM attachment_links WHERE set_id='dispatch-set'",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(links.len(), if link.is_some() { 1 } else { 0 });
+    if let Some(state) = link {
+        assert_eq!(links[0].0, "dispatch-link");
+        assert_eq!(links[0].1, "dispatch-file");
+        assert_eq!(links[0].2, state);
+        assert_eq!(
+            links[0].3.as_deref(),
+            bound.then_some("inventory_transit_dispatch")
+        );
+        assert_eq!(links[0].4, bound.then(|| format!("transit-dispatch-{key}")));
+    }
+    let events: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT kind,actor_id,quantity_milli,value_minor FROM inventory_transit_events
+         WHERE transit_id='transit-proof'",
+    )
+    .fetch_all(pool.raw())
+    .await
+    .unwrap();
+    let files: Vec<(String, String)> =
+        sqlx::query_as("SELECT action,actor_id FROM attachment_events WHERE set_id='dispatch-set'")
+            .fetch_all(pool.raw())
+            .await
+            .unwrap();
+    assert_eq!(events.len(), n as usize);
+    assert_eq!(files.len(), n as usize);
+    if bound {
+        assert_eq!(
+            events[0],
+            ("dispatch".into(), "fixture-a".into(), 2_000, 2_000)
+        );
+        assert_eq!(files[0], ("set.bound".into(), "fixture-a".into()));
+    }
+}
+
+async fn dispatch_with_evidence(
+    router: &Router,
+    p: &review::Prepared,
+) -> (StatusCode, serde_json::Value) {
+    post(
+        router,
+        p,
+        "fixture-a",
+        Some("branch"),
+        EVIDENCE_DISPATCH_PATH,
+        EVIDENCE_DISPATCH_KEY,
+        EVIDENCE_DISPATCH_BODY,
+    )
+    .await
+}
+
+fn assert_dispatch_error(
+    response: (StatusCode, serde_json::Value),
+    status: StatusCode,
+    code: &str,
+) {
+    assert_eq!(response.0, status, "{}", response.1);
+    assert_eq!(response.1["error"]["code"], code);
+    assert!(response.1.get("data").is_none());
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_requires_current_read_and_replays_once() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, false).await;
+        let stale = r#"{"expectedVersion":99,"attachmentSetIds":[],"date":"2026-11-13",
+                         "trackingReference":"SIM-PROOF","evidence":"Dispatch evidence"}"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                Some("branch"),
+                EVIDENCE_DISPATCH_PATH,
+                "dispatch-empty-control",
+                stale,
+            )
+            .await,
+            StatusCode::CONFLICT,
+            "TRANSIT_SOURCE_CHANGED",
+        );
+        assert_eq!(receipts(pool, "dispatch-empty-control").await, 0);
+        assert_eq!(side_effects(pool, "dispatch-empty-control").await, (0, 0));
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::FORBIDDEN,
+            "PERMISSION_REQUIRED",
+        );
+        assert_dispatch_state(pool, "warehouse-two", None).await;
+        publish_dispatch_role(pool, 3, true).await;
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ATTACHMENT_SET_EMPTY",
+        );
+        assert_dispatch_state(pool, "warehouse-two", None).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","status":"in_transit","version":2})
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+        let (status, replay) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay, posted);
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+        publish_dispatch_role(pool, 4, false).await;
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::FORBIDDEN,
+            "PERMISSION_REQUIRED",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_rejects_changed_destination_at_same_version() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-spare").await;
+        publish_dispatch_role(pool, 2, true).await;
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::CONFLICT,
+            "ATTACHMENT_TARGET_CHANGED",
+        );
+        assert_dispatch_state(pool, "warehouse-spare", None).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-spare", Some("draft")).await;
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::CONFLICT,
+            "ATTACHMENT_TARGET_CHANGED",
+        );
+        assert_dispatch_state(pool, "warehouse-spare", Some("draft")).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_rejects_wrong_parent_transfer() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let wrong_version = r#"{
+            "expectedVersion":1,"expectedTransferVersion":2,"attachmentSetIds":["dispatch-set"],
+            "date":"2026-11-13","trackingReference":"SIM-PROOF","evidence":"Dispatch evidence"
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                Some("branch"),
+                EVIDENCE_DISPATCH_PATH,
+                EVIDENCE_DISPATCH_KEY,
+                wrong_version,
+            )
+            .await,
+            StatusCode::CONFLICT,
+            "ATTACHMENT_TARGET_CHANGED",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        sqlx::query(
+            "INSERT INTO attachment_sets(id,company_id,branch_id,target_type,target_id,\
+             component_kind,component_ref,purpose_key,expected_target_version,policy_version,\
+             classification,audience_json,required_count,max_files,state,created_by,created_at,\
+             updated_at) VALUES('dispatch-set-other','company','branch','stock_transfer',\
+             'transfer-other','action','dispatch','dispatch_evidence',3,1,'internal','[]',1,1,\
+             'draft','fixture-a',0,0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let wrong_parent = r#"{
+            "expectedVersion":1,"expectedTransferVersion":3,"attachmentSetIds":["dispatch-set-other"],
+            "date":"2026-11-13","trackingReference":"SIM-PROOF","evidence":"Dispatch evidence"
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                Some("branch"),
+                EVIDENCE_DISPATCH_PATH,
+                EVIDENCE_DISPATCH_KEY,
+                wrong_parent,
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ATTACHMENT_SET_TARGET",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","status":"in_transit","version":2})
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_rejects_other_branch_and_company_scope_selection() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                Some("branch-two"),
+                EVIDENCE_DISPATCH_PATH,
+                EVIDENCE_DISPATCH_KEY,
+                EVIDENCE_DISPATCH_BODY,
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+            "ATTACHMENT_SET_NOT_FOUND",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                None,
+                EVIDENCE_DISPATCH_PATH,
+                EVIDENCE_DISPATCH_KEY,
+                EVIDENCE_DISPATCH_BODY,
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+            "ATTACHMENT_SET_NOT_FOUND",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","status":"in_transit","version":2})
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_rejects_stale_version_with_evidence() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let stale = r#"{
+            "expectedVersion":99,"expectedTransferVersion":3,"attachmentSetIds":["dispatch-set"],
+            "date":"2026-11-13","trackingReference":"SIM-PROOF","evidence":"Dispatch evidence"
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                Some("branch"),
+                EVIDENCE_DISPATCH_PATH,
+                EVIDENCE_DISPATCH_KEY,
+                stale,
+            )
+            .await,
+            StatusCode::CONFLICT,
+            "TRANSIT_SOURCE_CHANGED",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","status":"in_transit","version":2})
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+    })
+    .await;
+}
+
+async fn install_midcommand_approval_warehouse_drift(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION midcommand_drift_parent() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  UPDATE inventory_transfers
+     SET approved_by='fixture-a',source_warehouse_id='warehouse-spare'
+   WHERE id=NEW.id AND approved_by='fixture-b' AND source_warehouse_id='warehouse';
+  RETURN NEW;
+END;
+$fn$;
+CREATE TRIGGER midcommand_drift_trigger AFTER UPDATE OF version ON inventory_transfers
+  FOR EACH ROW WHEN (NEW.version = OLD.version + 1)
+  EXECUTE FUNCTION midcommand_drift_parent();"#,
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_rolls_back_midcommand_approval_warehouse_drift_at_retain() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        install_midcommand_approval_warehouse_drift(pool).await;
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::CONFLICT,
+            "ATTACHMENT_TARGET_CHANGED",
+        );
+        sqlx::raw_sql(
+            "DROP TRIGGER IF EXISTS midcommand_drift_trigger ON inventory_transfers;\
+             DROP FUNCTION IF EXISTS midcommand_drift_parent();",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_rejects_company_mismatch_and_stale_selection_revision() {
+    review::account::with_system(|system| async move {
+        use erpx_platform_composition::{
+            inventory_transit_commands::InventoryTransitCommand,
+            inventory_transit_http::{InventoryTransitHttpTarget, inventory_transit_http_router},
+        };
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let mismatch_router = inventory_transit_http_router(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FieldServiceReadScopeHeaders),
+            vec![InventoryTransitHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                command: Arc::new(InventoryTransitCommand {
+                    authorizer: p.authorizer.clone(),
+                    holding: HoldingId::new("h001").unwrap(),
+                    company: CompanyId::new("other-company").unwrap(),
+                    catalogue: Arc::new(current_package_catalogue().unwrap()),
+                    clock: p.system.scenario.clock.clone(),
+                }),
+            }],
+        )
+        .unwrap();
+        assert_dispatch_error(
+            post(
+                &mismatch_router,
+                &p,
+                "fixture-a",
+                Some("branch"),
+                EVIDENCE_DISPATCH_PATH,
+                EVIDENCE_DISPATCH_KEY,
+                EVIDENCE_DISPATCH_BODY,
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "INVENTORY_SCOPE_REQUIRED",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let bumped = sqlx::query(
+            "UPDATE active_work_contexts SET revision=8 WHERE company_id='company' AND user_id='fixture-a'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(bumped.rows_affected(), 1);
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::CONFLICT,
+            "WORK_CONTEXT_CHANGED",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let restored = sqlx::query(
+            "UPDATE active_work_contexts SET revision=7 WHERE company_id='company' AND user_id='fixture-a'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(restored.rows_affected(), 1);
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","status":"in_transit","version":2})
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn transfer_post_denied_at_source_branch_without_writes_then_succeeds_at_target_branch_and_replays() {
     review::account::with_system(|system| async move {

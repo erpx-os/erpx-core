@@ -12,7 +12,8 @@ use erpx_commercial_server::public::purchases::{
     PurchaseRequest, PurchaseWitness, current_package_catalogue, lock_commercial_authority_sources,
 };
 use erpx_files_server::public::business_evidence::{
-    PgBusinessEvidenceFiles, evidence_context, lock_business_evidence_sources, policy_fact,
+    PgBusinessEvidenceFiles, PreparedBusinessEvidence, evidence_context,
+    lock_business_evidence_sources, policy_fact,
 };
 use erpx_finance_server::public::{
     FinanceActor, FinanceCollation, JournalAuthority, JournalDraft, JournalError, JournalStatus,
@@ -29,9 +30,10 @@ use erpx_identity_access_server::public::{
 use erpx_inventory_server::public::transit::{
     TransitCancelInput, TransitCancelPlan, TransitDispatchInput, TransitDispatchPlan,
     TransitLossDecisionInput, TransitLossDecisionPlan, TransitLossInput, TransitLossPlan,
-    TransitReceiveInput, TransitReceivePlan, TransitSource, apply_transit_cancel,
+    TransitReceiveInput, TransitReceivePlan, TransitRecord, TransitSource, apply_transit_cancel,
     apply_transit_dispatch, apply_transit_loss_decision, apply_transit_loss_request,
-    apply_transit_receive, lock_transit_sources, plan_cancel, plan_dispatch, plan_loss_decision,
+    apply_transit_receive, approved_transit_transfer_version, lock_transit_sources,
+    plan_cancel, plan_dispatch, plan_loss_decision,
     plan_loss_request, plan_receive, read_proposed_loss_lots, read_transit_source,
     require_independent_finance,
 };
@@ -88,6 +90,15 @@ impl TransitWrite {
         match self {
             Self::Decide(_) => "finance.approve",
             _ => "inventory.prepare",
+        }
+    }
+
+    fn has_evidence_attachments(&self) -> bool {
+        match self {
+            Self::Dispatch(input) => !input.attachment_set_ids.is_empty(),
+            Self::Receive(input) => !input.attachment_set_ids.is_empty(),
+            Self::Loss(input) => !input.attachment_set_ids.is_empty(),
+            Self::Decide(_) | Self::Cancel(_) => false,
         }
     }
 }
@@ -232,6 +243,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryTransitCommand<C> {
                             .into());
                         }
                         current.require_permission(&permission)?;
+                        if write.has_evidence_attachments() {
+                            current.require_permission("inventory.read")?;
+                        }
                         let mut authority = Authority {
                             current,
                             request: &request,
@@ -532,6 +546,12 @@ impl JournalAuthority for BoundJournal {
     }
 }
 
+struct TransitEvidence {
+    files: PreparedBusinessEvidence,
+    source: TransitRecord,
+    transfer_version_after: i64,
+}
+
 struct Effects<'a, C> {
     current: &'a AuthorizedWorkContext,
     company: &'a CompanyId,
@@ -540,7 +560,7 @@ struct Effects<'a, C> {
     id: &'a str,
     write: &'a TransitWrite,
     prepared: Option<Prepared>,
-    evidence: Option<erpx_files_server::public::business_evidence::PreparedBusinessEvidence>,
+    evidence: Option<TransitEvidence>,
     parent_transfer: Option<(String, i64)>,
     journal: Option<erpx_finance_server::public::JournalPreparation>,
 }
@@ -586,13 +606,7 @@ async fn prepare_evidence(
     source: &TransitSource,
     key: &str,
     now: TimestampMillis,
-) -> Result<
-    (
-        Option<erpx_files_server::public::business_evidence::PreparedBusinessEvidence>,
-        Option<(String, i64)>,
-    ),
-    Error,
-> {
+) -> Result<(Option<TransitEvidence>, Option<(String, i64)>), Error> {
     let (set_ids, contexts, binding_type, binding_id) = match write {
         TransitWrite::Dispatch(input) => (
             input.attachment_set_ids.clone(),
@@ -635,6 +649,8 @@ async fn prepare_evidence(
     if set_ids.is_empty() {
         return Ok((None, None));
     }
+    let version =
+        approved_transit_transfer_version(c, &source.transit, source.transit.version).await?;
     let first_type: Option<String> =
         sqlx::query_scalar("SELECT target_type FROM attachment_sets WHERE id=$1 AND company_id=$2")
             .bind(&set_ids[0])
@@ -660,22 +676,7 @@ async fn prepare_evidence(
                 TransitWrite::Loss(input) => input.expected_transfer_version,
                 _ => None,
             };
-            let transfer: Option<(String, i64)> = sqlx::query_as(
-                "SELECT id,version FROM inventory_transfers WHERE id=$1 AND company_id=$2 \
-                 AND status='posted' AND delivery_mode='transit'",
-            )
-            .bind(&source.transit.transfer_id)
-            .bind(company.as_str())
-            .fetch_optional(&mut *c)
-            .await?;
-            let Some((transfer_id, version)) = transfer else {
-                return Err(BusinessError::new(
-                    FailureKind::Conflict,
-                    "ATTACHMENT_TARGET_CHANGED",
-                    "Reload the current approved transfer before using its transport evidence.",
-                )
-                .into());
-            };
+            let transfer_id = source.transit.transfer_id.clone();
             if expected_transfer != Some(version) {
                 return Err(BusinessError::new(
                     FailureKind::Conflict,
@@ -741,7 +742,16 @@ async fn prepare_evidence(
             "Choose at least one ready evidence set.",
         )
     })?;
-    Ok((Some(prepared), parent))
+    let evidence = TransitEvidence {
+        files: prepared,
+        source: source.transit.clone(),
+        transfer_version_after: if parent.is_some() {
+            version.checked_add(1).ok_or_else(changed)?
+        } else {
+            version
+        },
+    };
+    Ok((Some(evidence), parent))
 }
 
 impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
@@ -1104,6 +1114,12 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
             .execute(&mut *c)
             .await?;
         if let Some(evidence) = &self.evidence {
+            let version = evidence.source.version.checked_add(1).ok_or_else(changed)?;
+            if approved_transit_transfer_version(c, &evidence.source, version).await?
+                != evidence.transfer_version_after
+            {
+                return Err(changed().into());
+            }
             let mut files = PgBusinessEvidenceFiles::new(
                 c,
                 self.company.clone(),
@@ -1118,7 +1134,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                 vec![],
                 self.clock.now(),
             );
-            files.require_current(evidence).await?;
+            files.require_current(&evidence.files).await?;
         }
         Ok(())
     }
@@ -1129,5 +1145,89 @@ struct Ids;
 impl IdentifierSource for Ids {
     fn next(&mut self) -> RecordId {
         RecordId::new(uuid::Uuid::new_v4().to_string()).expect("generated UUID")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TransitWrite;
+    use erpx_inventory_server::public::transit::{
+        TransitCancelInput, TransitDispatchInput, TransitLossDecision, TransitLossDecisionInput,
+        TransitLossInput, TransitReceiveInput,
+    };
+
+    fn dispatch(ids: Vec<String>) -> TransitWrite {
+        TransitWrite::Dispatch(TransitDispatchInput {
+            expected_version: 1,
+            expected_transfer_version: None,
+            attachment_set_ids: ids,
+            date: String::new(),
+            tracking_reference: String::new(),
+            evidence: String::new(),
+        })
+    }
+
+    fn receive(ids: Vec<String>) -> TransitWrite {
+        TransitWrite::Receive(TransitReceiveInput {
+            expected_version: 1,
+            expected_transfer_version: None,
+            attachment_set_ids: ids,
+            date: String::new(),
+            evidence: String::new(),
+            lines: vec![],
+        })
+    }
+
+    fn loss(ids: Vec<String>) -> TransitWrite {
+        TransitWrite::Loss(TransitLossInput {
+            expected_version: 1,
+            expected_transfer_version: None,
+            attachment_set_ids: ids,
+            date: String::new(),
+            line_id: String::new(),
+            quantity: String::new(),
+            allocations: vec![],
+            evidence: String::new(),
+        })
+    }
+
+    fn decide() -> TransitWrite {
+        TransitWrite::Decide(TransitLossDecisionInput {
+            expected_version: 1,
+            date: String::new(),
+            proposal_id: String::new(),
+            decision: TransitLossDecision::Approve,
+            expense_account_id: None,
+            period_id: None,
+            evidence: String::new(),
+        })
+    }
+
+    fn cancel() -> TransitWrite {
+        TransitWrite::Cancel(TransitCancelInput {
+            expected_version: 1,
+            reason: String::new(),
+        })
+    }
+
+    #[test]
+    fn read_gate_only_for_evidence_on_dispatch_receive_loss() {
+        assert!(dispatch(vec!["set-1".to_owned()]).has_evidence_attachments());
+        assert!(receive(vec!["set-1".to_owned()]).has_evidence_attachments());
+        assert!(loss(vec!["set-1".to_owned()]).has_evidence_attachments());
+        assert!(!dispatch(vec![]).has_evidence_attachments());
+        assert!(!receive(vec![]).has_evidence_attachments());
+        assert!(!loss(vec![]).has_evidence_attachments());
+        assert!(!decide().has_evidence_attachments());
+        assert!(!cancel().has_evidence_attachments());
+    }
+
+    #[test]
+    fn existing_permissions_unchanged() {
+        assert_eq!(dispatch(vec![]).permission(), "inventory.prepare");
+        assert_eq!(receive(vec![]).permission(), "inventory.prepare");
+        assert_eq!(loss(vec![]).permission(), "inventory.prepare");
+        assert_eq!(cancel().permission(), "inventory.prepare");
+        assert_eq!(decide().permission(), "finance.approve");
     }
 }

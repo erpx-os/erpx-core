@@ -101,6 +101,45 @@ pub async fn lock_transit_sources(c: &mut PgConnection) -> Result<(), Error> {
     Ok(())
 }
 
+pub async fn approved_transit_transfer_version(
+    c: &mut PgConnection,
+    transit: &TransitRecord,
+    transit_version: i64,
+) -> Result<i64, Error> {
+    serializable(c).await?;
+    let version: Option<i64> = sqlx::query_scalar(
+        "SELECT t.version FROM inventory_transit d JOIN inventory_transfers t \
+         ON t.id=d.transfer_id AND t.company_id=d.company_id \
+         AND t.status='posted' AND t.delivery_mode='transit' \
+         AND t.approved_by=d.approved_by AND btrim(d.approved_by)<>'' \
+         AND t.source_warehouse_id=d.source_warehouse_id \
+         AND t.target_warehouse_id=d.target_warehouse_id \
+         AND t.source_branch_id=d.source_branch_id AND t.target_branch_id=d.target_branch_id \
+         WHERE d.company_id=$1 AND d.id=$2 AND d.transfer_id=$3 AND d.version=$4 \
+         AND d.approved_by=$5 AND d.source_warehouse_id=$6 AND d.target_warehouse_id=$7 \
+         AND d.source_branch_id=$8 AND d.target_branch_id=$9",
+    )
+    .bind(&transit.company_id)
+    .bind(&transit.id)
+    .bind(&transit.transfer_id)
+    .bind(transit_version)
+    .bind(&transit.approved_by)
+    .bind(&transit.source_warehouse_id)
+    .bind(&transit.target_warehouse_id)
+    .bind(&transit.source_branch_id)
+    .bind(&transit.target_branch_id)
+    .fetch_optional(&mut *c)
+    .await?;
+    version.ok_or_else(|| {
+        BusinessError::new(
+            FailureKind::Conflict,
+            "ATTACHMENT_TARGET_CHANGED",
+            "Reload the current approved transfer before using its transport evidence.",
+        )
+        .into()
+    })
+}
+
 /// Read the current transit source for the selected Company scope.
 pub async fn read_transit_source(
     c: &mut PgConnection,
