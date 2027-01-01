@@ -51,6 +51,10 @@ use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, Failu
 use erpx_supply_product_ui::port::{HttpSupplyPort, SupplyError, SupplyPort};
 use std::sync::mpsc;
 use std::{collections::BTreeMap, sync::Arc};
+use erpx_inventory_server::public::transit::{
+    TransitReceiveInput, TransitReceiveLineInput, TransitReceivePlan, apply_transit_receive,
+    lock_transit_sources, plan_receive, read_transit_source,
+};
 use tower::ServiceExt;
 
 async fn seed_sources(pool: &DatabasePool, now: i64) {
@@ -642,6 +646,186 @@ async fn transit_evidence_dispatch_rejects_stale_version_with_evidence() {
     .await;
 }
 
+async fn seed_transit_evidence_set(
+    pool: &DatabasePool,
+    set_id: &str,
+    upload_id: &str,
+    file_id: &str,
+    link_id: &str,
+    purpose: &str,
+    component_ref: &str,
+    actor: &str,
+    checksum_char: char,
+) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO attachment_sets(id,company_id,branch_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) VALUES('{set_id}','company','branch-two','inventory_transit','transit-proof','event','{component_ref}','{purpose}',2,1,'internal','[]',1,1,'draft','{actor}',0,0);\
+         INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at,company_id) VALUES('{upload_id}','holding','company','{purpose}','proof.png','image/png',10,'{set_id}-staging','ready','{actor}',4102444800000,0,0,'company');\
+         INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES('{file_id}','{upload_id}','holding','company','{purpose}','{set_id}-original',1,'proof.png','image/png',10,repeat('{checksum_char}',64),'{actor}',0,'company','image/png','available',1,1);\
+         INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) VALUES('{link_id}','{set_id}','{file_id}','draft','{actor}',0,4102444800000);"
+    )))
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn transit_evidence_set_state(
+    pool: &DatabasePool,
+    set_id: &str,
+) -> (String, String, Option<String>, Option<String>) {
+    sqlx::query_as(
+        "SELECT s.state,l.state,l.binding_type,l.binding_id FROM attachment_sets s \
+         JOIN attachment_links l ON l.set_id=s.id WHERE s.id=$1",
+    )
+    .bind(set_id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn transit_evidence_rejects_receipt_and_loss_sets_for_another_line() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+        seed_transit_evidence_set(
+            pool,
+            "receipt-set-other",
+            "receipt-upload-other",
+            "receipt-file-other",
+            "receipt-link-other",
+            "receipt_evidence",
+            "receive:another-line",
+            "fixture-b",
+            'b',
+        )
+        .await;
+        let wrong_receipt = r#"{
+            "expectedVersion":2,"attachmentSetIds":["receipt-set-other"],
+            "date":"2026-11-14","evidence":"Wrong receipt line context must be rejected",
+            "lines":[{"lineId":"transit-line-proof","quantity":"1"}]
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-b",
+                Some("branch-two"),
+                "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+                "receipt-other-line",
+                wrong_receipt,
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ATTACHMENT_BINDING_CONTEXT",
+        );
+        assert_eq!(
+            transit_evidence_set_state(pool, "receipt-set-other").await,
+            ("draft".to_owned(), "draft".to_owned(), None, None)
+        );
+        assert_eq!(receipts(pool, "receipt-other-line").await, 0);
+        assert_eq!(side_effects(pool, "receipt-other-line").await, (0, 0));
+        seed_transit_evidence_set(
+            pool,
+            "loss-set-other",
+            "loss-upload-other",
+            "loss-file-other",
+            "loss-link-other",
+            "loss_evidence",
+            "loss:another-line",
+            "fixture-b",
+            'c',
+        )
+        .await;
+        let wrong_loss = r#"{
+            "expectedVersion":2,"attachmentSetIds":["loss-set-other"],
+            "date":"2026-11-14","lineId":"transit-line-proof","quantity":"1",
+            "evidence":"Wrong loss line context must be rejected"
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-b",
+                Some("branch-two"),
+                "/api/v1/holdings/acme/stock-transit/transit-proof/loss",
+                "loss-other-line",
+                wrong_loss,
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ATTACHMENT_BINDING_CONTEXT",
+        );
+        assert_eq!(
+            transit_evidence_set_state(pool, "loss-set-other").await,
+            ("draft".to_owned(), "draft".to_owned(), None, None)
+        );
+        assert_eq!(receipts(pool, "loss-other-line").await, 0);
+        assert_eq!(side_effects(pool, "loss-other-line").await, (0, 0));
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("in_transit".to_owned(), 2));
+        seed_transit_evidence_set(
+            pool,
+            "loss-set",
+            "loss-upload",
+            "loss-file",
+            "loss-link",
+            "loss_evidence",
+            "loss:transit-line-proof",
+            "fixture-b",
+            'd',
+        )
+        .await;
+        let correct_loss = r#"{
+            "expectedVersion":2,"attachmentSetIds":["loss-set"],
+            "date":"2026-11-14","lineId":"transit-line-proof","quantity":"1",
+            "evidence":"Carrier loss report bound to this exact line"
+        }"#;
+        let (status, requested) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/loss",
+            "loss-exact-line",
+            correct_loss,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{requested}");
+        assert_eq!(
+            requested["data"],
+            serde_json::json!({"id":"transit-proof","proposalId":"loss-loss-exact-line","version":3})
+        );
+        assert_eq!(
+            transit_evidence_set_state(pool, "loss-set").await,
+            (
+                "bound".to_owned(),
+                "bound".to_owned(),
+                Some("inventory_transit_loss".to_owned()),
+                Some("loss-loss-exact-line".to_owned())
+            )
+        );
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("in_transit".to_owned(), 3));
+    })
+    .await;
+}
+
 async fn install_midcommand_approval_warehouse_drift(pool: &DatabasePool) {
     sqlx::raw_sql(
         r#"CREATE FUNCTION midcommand_drift_parent() RETURNS trigger LANGUAGE plpgsql AS $fn$
@@ -683,6 +867,204 @@ async fn transit_evidence_dispatch_rolls_back_midcommand_approval_warehouse_drif
         .await
         .unwrap();
         assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+    })
+    .await;
+}
+
+async fn install_late_purchase_expiry(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION late_purchase_expiry_parent() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  UPDATE company_package_grants
+     SET ends_at=1
+   WHERE company_id='company' AND package_id IN ('supply','supply-advanced');
+  INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)
+  SELECT 'late-expiry-'||package_id,company_id,package_id,'fixture-a','fixture-late-expiry',NULL,
+    jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0
+  FROM company_package_grants
+  WHERE company_id='company' AND package_id IN ('supply','supply-advanced');
+  RETURN NEW;
+END;
+$fn$;
+CREATE TRIGGER late_purchase_expiry_trigger AFTER INSERT ON command_receipts
+  FOR EACH ROW WHEN (NEW.command_id = 'dispatch-with-proof')
+  EXECUTE FUNCTION late_purchase_expiry_parent();"#,
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn drop_late_purchase_expiry(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "DROP TRIGGER IF EXISTS late_purchase_expiry_trigger ON command_receipts;\
+         DROP FUNCTION IF EXISTS late_purchase_expiry_parent();",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_rolls_back_late_purchase_expiry_then_reuses_key() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        install_late_purchase_expiry(pool).await;
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::CONFLICT,
+            "PACKAGE_CAPABILITY_CHANGED",
+        );
+        drop_late_purchase_expiry(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        assert_eq!(receipts(pool, EVIDENCE_DISPATCH_KEY).await, 0);
+        assert_eq!(side_effects(pool, EVIDENCE_DISPATCH_KEY).await, (0, 0));
+        assert_eq!(stock(pool, "warehouse").await, (7000, 7000));
+        let expired: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM company_package_grants WHERE company_id='company' AND package_id IN ('supply','supply-advanced') AND ends_at=1",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(expired, 0);
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+        let (status, replay) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay, posted);
+    })
+    .await;
+}
+
+async fn install_late_assignment_revocation(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION late_revocation_parent() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  UPDATE assignments
+     SET revoked_at=1,version=version+1
+   WHERE id='finance-fixture-b';
+  RETURN NEW;
+END;
+$fn$;
+CREATE TRIGGER late_revocation_trigger AFTER INSERT ON command_receipts
+  FOR EACH ROW WHEN (NEW.command_id = 'receive-with-proof')
+  EXECUTE FUNCTION late_revocation_parent();"#,
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn drop_late_assignment_revocation(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "DROP TRIGGER IF EXISTS late_revocation_trigger ON command_receipts;\
+         DROP FUNCTION IF EXISTS late_revocation_parent();",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn seed_ready_receipt_evidence(pool: &DatabasePool) {
+    seed_transit_evidence_set(
+        pool,
+        "receive-set",
+        "receive-upload",
+        "receive-file",
+        "receive-link",
+        "receipt_evidence",
+        "receive:transit-line-proof",
+        "fixture-b",
+        'a',
+    )
+    .await;
+}
+
+const RECEIVE_WITH_PROOF_BODY: &str = r#"{
+    "expectedVersion":2,"date":"2026-11-14","evidence":"Independent physical receipt",
+    "attachmentSetIds":["receive-set"],"lines":[{"lineId":"transit-line-proof","quantity":"2"}]
+}"#;
+
+async fn receive_with_evidence(
+    router: &Router,
+    p: &review::Prepared,
+) -> (StatusCode, serde_json::Value) {
+    post(
+        router,
+        p,
+        "fixture-b",
+        Some("branch-two"),
+        "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+        "receive-with-proof",
+        RECEIVE_WITH_PROOF_BODY,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn transit_receive_rolls_back_late_assignment_revocation_then_reuses_key() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        let (status, dispatched) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{dispatched}");
+        seed_ready_receipt_evidence(pool).await;
+        install_late_assignment_revocation(pool).await;
+        assert_dispatch_error(
+            receive_with_evidence(&router, &p).await,
+            StatusCode::CONFLICT,
+            "WORK_ROLE_UNAVAILABLE",
+        );
+        drop_late_assignment_revocation(pool).await;
+        let revoked: Option<i64> = sqlx::query_scalar(
+            "SELECT revoked_at FROM assignments WHERE id='finance-fixture-b'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(revoked, None);
+        let version_kept: bool = sqlx::query_scalar(
+            "SELECT version=3 FROM assignments WHERE id='finance-fixture-b'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert!(version_kept);
+        let target: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse-two' AND product_id='untracked'",
+        )
+        .fetch_optional(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(target, None);
+        assert_eq!(receipts(pool, "receive-with-proof").await, 0);
+        assert_eq!(side_effects(pool, "receive-with-proof").await, (0, 0));
+        let set_state: String = sqlx::query_scalar(
+            "SELECT state FROM attachment_sets WHERE id='receive-set'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(set_state, "draft");
+        let (status, posted) = receive_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","version":3})
+        );
+        let (status, replay) = receive_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay, posted);
+        assert_eq!(stock(pool, "warehouse-two").await, (2000, 2000));
     })
     .await;
 }
@@ -1128,7 +1510,7 @@ async fn seed_transit(pool: &DatabasePool, now: i64) {
     let expires = now + 3_600_000;
     let mut tx = pool.raw().begin().await.unwrap();
     sqlx::raw_sql(
-        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active'),('branch','branch','branch','Branch','company','company','branch','active');\
+        "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active'),('branch','branch','branch','Branch','company','company','branch','active') ON CONFLICT (id) DO NOTHING;\
          INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','custom_inventory_read','Synthetic inventory reader',false,1,'active');\
          INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_inventory_read',1,'[\"inventory.read\",\"inventory.prepare\",\"module.inventory.read\"]','[]','[\"holding\",\"branch\"]','synthetic-fixture',0);\
          INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('warehouse-source','company','branch','SRC','Transit source'),('warehouse-target','company','branch','DST','Transit destination');\
@@ -2007,6 +2389,168 @@ async fn transit_gets_succeed_after_supported_sign_in_sso_and_work_selection() {
         }
         #[cfg(not(feature = "private-field-api"))]
         body.await;
+    })
+    .await;
+}
+
+fn transit_receive_business<T>(
+    result: Result<
+        T,
+        erpx_platform_runtime_server::public::postgres::PgTransactionError<BusinessError>,
+    >,
+) -> Result<T, BusinessError> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+            error,
+        )) => Err(error),
+        Err(other) => panic!("expected an owner business failure, got {other:?}"),
+    }
+}
+
+async fn transit_receive_attempt(
+    pool: &DatabasePool,
+    actor: &str,
+    expected_version: i64,
+    quantity: &str,
+    command_key: &str,
+    now: i64,
+) -> Result<TransitReceivePlan, BusinessError> {
+    let actor = actor.to_owned();
+    let quantity = quantity.to_owned();
+    let command_key = command_key.to_owned();
+    transit_receive_business(
+        erpx_platform_runtime_server::public::postgres::PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(
+                erpx_platform_runtime_server::public::postgres::TransactionOptions::default(),
+                move |c| {
+                    let actor = actor.clone();
+                    let quantity = quantity.clone();
+                    let command_key = command_key.clone();
+                    Box::pin(async move {
+                        lock_transit_sources(c).await?;
+                        let source = read_transit_source(c, "company", None, "transit-1").await?;
+                        let input = TransitReceiveInput {
+                            expected_version,
+                            expected_transfer_version: None,
+                            attachment_set_ids: vec![],
+                            date: "2026-09-03".into(),
+                            evidence: "Two cartons counted at receiving bay".into(),
+                            lines: vec![TransitReceiveLineInput {
+                                line_id: "transit-line-1".into(),
+                                quantity,
+                                allocations: vec![],
+                            }],
+                        };
+                        let plan = plan_receive(&source, &input, &actor, &[])?;
+                        apply_transit_receive(c, "transit-1", &plan, &command_key, &actor, now)
+                            .await?;
+                        Ok(plan)
+                    })
+                },
+            )
+            .await,
+    )
+}
+
+#[tokio::test]
+async fn transit_partial_receipt_rounding_independent_receiver_final_settlement() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = p.system.holdings[0].clone();
+        let now = p.system.scenario.clock.now().get();
+        seed_transit(&pool, now).await;
+        let mut connection = pool.raw().acquire().await.unwrap();
+        sqlx::query(
+            "UPDATE inventory_transit_lines SET value_minor=1000 WHERE id='transit-line-1'",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        drop(connection);
+        let denied = transit_receive_attempt(
+            &pool,
+            "fixture-a",
+            1,
+            "1.000",
+            "rt400-receive-denied",
+            now,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.code, "INDEPENDENT_RECEIVER_REQUIRED");
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        let target_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_stock WHERE warehouse_id='warehouse-target' AND product_id='product-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(target_rows, 0);
+        let first = transit_receive_attempt(
+            &pool,
+            "fixture-b",
+            1,
+            "1.000",
+            "rt400-receive-first",
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.lines[0].value_minor, 333);
+        let target: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse-target' AND product_id='product-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(target, (1000, 333));
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id='transit-line-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (1000, 0, 333));
+        let transit: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit, ("in_transit".into(), 2));
+        let second = transit_receive_attempt(
+            &pool,
+            "fixture-b",
+            2,
+            "2.000",
+            "rt400-receive-final",
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(second.lines[0].value_minor, 667);
+        let target: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse-target' AND product_id='product-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(target, (3000, 1000));
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id='transit-line-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (3000, 0, 1000));
+        let transit: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-1'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit, ("completed".into(), 3));
     })
     .await;
 }

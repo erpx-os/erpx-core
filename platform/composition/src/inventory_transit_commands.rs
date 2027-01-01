@@ -34,8 +34,8 @@ use erpx_inventory_server::public::transit::{
     apply_transit_dispatch, apply_transit_loss_decision, apply_transit_loss_request,
     apply_transit_receive, approved_transit_transfer_version, lock_transit_sources,
     plan_cancel, plan_dispatch, plan_loss_decision,
-    plan_loss_request, plan_receive, read_proposed_loss_lots, read_transit_source,
-    require_independent_finance,
+    plan_loss_request, plan_receive, purchase_witness_failure, read_proposed_loss_lots,
+    read_transit_source, require_independent_finance,
 };
 use erpx_records_server::public::business_evidence::{
     BusinessEvidenceRequest, prepare_business_evidence,
@@ -437,7 +437,12 @@ impl<C: Clock + Sync> PgCommandAuthority for Authority<'_, C> {
             &self.catalogue,
         );
         if let Some(witness) = &self.purchase {
-            reader.revalidate(witness, now).await?.require_allowed()?;
+            reader
+                .revalidate(witness, now)
+                .await
+                .map_err(|error| purchase_witness_failure(&error))?
+                .require_allowed()
+                .map_err(|error| purchase_witness_failure(&Error::from(error)))?;
         } else {
             self.purchase = Some(
                 reader
