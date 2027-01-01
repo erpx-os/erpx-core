@@ -1136,6 +1136,7 @@ mod tests {
     struct FakeBackend {
         seen: Mutex<Vec<(String, String)>>,
         envelopes: Mutex<Vec<OwnerWriteEnvelope>>,
+        values: Mutex<Vec<Vec<Value>>>,
     }
 
     impl FinanceOwnerWriteBackend for FakeBackend {
@@ -1149,6 +1150,10 @@ mod tests {
                 .push((request.command.kind.clone(), request.key.to_owned()));
             let envelope = request.command.envelope();
             self.envelopes.lock().unwrap().push(envelope.clone());
+            self.values
+                .lock()
+                .unwrap()
+                .push(request.command.values.clone());
             let kind = request.command.kind.clone();
             Box::pin(async move {
                 Ok(OwnerWriteOutcome {
@@ -1415,6 +1420,91 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn company_money_write_returns_sequencing_only_reply() {
+        let backend = Arc::new(FakeBackend::default());
+        let company_state = Arc::new(FinanceOwnerWriteHttpState {
+            targets: BTreeMap::new(),
+            plan_executor: None,
+            actor: test_actor(),
+            company_targets: BTreeMap::from([(
+                "company-1".to_owned(),
+                backend.clone() as Arc<dyn FinanceOwnerWriteBackend>,
+            )]),
+            default_company: None,
+        });
+        let request = Request::builder()
+            .method("POST")
+            .header("host", "acme.example.test")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "owner-key-money1")
+            .header("x-erpx-context-company", "company-1")
+            .body(Body::from(
+                r#"{"kind":"money_snapshot_insert","values":["company-1","journal","source-1","sale","2026-01-01","THB",2,100,100,"fx-1",true,1]}"#
+                    .to_owned(),
+            ))
+            .unwrap();
+        let response = company_write(State(company_state), Path("company-1".into()), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["data"]["ok"], serde_json::json!(true));
+        assert_eq!(payload["data"]["kind"], "money_snapshot_insert");
+        assert_eq!(payload["data"]["rows"], 1);
+        assert_eq!(payload["data"]["sequencing"]["sql"], SEQUENCING_STATEMENT);
+        assert_eq!(
+            payload["data"]["sequencing"]["values"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            payload["data"]["sequencing"],
+            serde_json::json!({"sql": SEQUENCING_STATEMENT, "values": []})
+        );
+        assert!(payload["data"].get("sql").is_none());
+        assert!(payload["data"].get("template").is_none());
+        assert!(payload["data"].get("ledger").is_none());
+        assert!(payload["data"].get("statements").is_none());
+        assert_eq!(
+            backend.seen.lock().unwrap().as_slice(),
+            [(
+                "money_snapshot_insert".to_owned(),
+                "owner-key-money1".to_owned()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn company_money_write_rejects_company_header_mismatch_before_backend() {
+        let backend = Arc::new(FakeBackend::default());
+        let company_state = Arc::new(FinanceOwnerWriteHttpState {
+            targets: BTreeMap::new(),
+            plan_executor: None,
+            actor: test_actor(),
+            company_targets: BTreeMap::from([(
+                "company-1".to_owned(),
+                backend.clone() as Arc<dyn FinanceOwnerWriteBackend>,
+            )]),
+            default_company: None,
+        });
+        let request = Request::builder()
+            .method("POST")
+            .header("host", "acme.example.test")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "owner-key-money2")
+            .header("x-erpx-context-company", "company-2")
+            .body(Body::from(
+                r#"{"kind":"money_snapshot_insert","values":["company-1","journal","source-1","sale","2026-01-01","THB",2,100,100,"fx-1",true,1]}"#
+                    .to_owned(),
+            ))
+            .unwrap();
+        let response = company_write(State(company_state), Path("company-1".into()), request).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["error"]["code"], "FINANCE_ACTOR_SCOPE_MISMATCH");
         assert!(backend.seen.lock().unwrap().is_empty());
     }
 
@@ -2382,6 +2472,149 @@ mod tests {
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(seen.lock().unwrap().is_empty());
         assert!(backend.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_batch_preserves_exact_values_at_body_limit_and_rejects_over_limit_before_execution()
+     {
+        let backend = Arc::new(FakeBackend::default());
+        let state = state(target(backend.clone()));
+        let emoji = "\u{1f600}";
+        let mut values = Vec::new();
+        for index in 0..500 {
+            values.extend([
+                json!("company-1"),
+                json!(emoji.repeat(50)),
+                json!(format!("{index}:{}", emoji.repeat(98))),
+                json!(emoji.repeat(50)),
+                json!("2026-11-01"),
+                json!("USD"),
+                json!(2),
+                json!("1"),
+                json!("1"),
+                Value::Null,
+                json!(false),
+                json!(1_000_000_000_000_i64),
+            ]);
+        }
+        let body =
+            json!({"kind": "money_snapshot_batch_insert", "values": values.clone()}).to_string();
+        assert!(body.len() <= BODY_LIMIT);
+        let response = write(
+            State(state.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-batch500"),
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let amount = {
+            let captured = backend.values.lock().unwrap();
+            assert_eq!(captured.len(), 1);
+            assert_eq!(captured[0], values);
+            captured[0]
+                .iter()
+                .skip(7)
+                .step_by(12)
+                .map(|value| value.as_str().unwrap().parse::<i64>().unwrap())
+                .sum::<i64>()
+        };
+        assert_eq!(amount, 500);
+        let thai = "\u{0e01}";
+        let encoded = vec![
+            json!("company-1"),
+            json!(thai.repeat(100)),
+            json!(format!("0:{}", "\u{1}".repeat(190))),
+            json!(emoji.repeat(50)),
+            json!("2026-11-01"),
+            json!("USD"),
+            json!(2),
+            json!("10700"),
+            json!("297"),
+            Value::Null,
+            json!(false),
+            json!(1_000_000_000_000_i64),
+        ];
+        let body =
+            json!({"kind": "money_snapshot_batch_insert", "values": encoded.clone()}).to_string();
+        let response = write(
+            State(state.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-batchenc"),
+                &body,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(backend.values.lock().unwrap()[1], encoded);
+        let mut pad_values: Vec<Value> = Vec::new();
+        let mut pad_body = json!({"kind": "finance_stmt_1", "values": []}).to_string();
+        while pad_body.len() < BODY_LIMIT {
+            let take = (BODY_LIMIT - pad_body.len()).saturating_sub(3).min(8_000);
+            assert!(take > 0);
+            pad_values.push(json!("a".repeat(take)));
+            pad_body = json!({"kind": "finance_stmt_1", "values": pad_values.clone()}).to_string();
+        }
+        assert_eq!(pad_body.len(), BODY_LIMIT);
+        let response = write(
+            State(state.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-exactlimit"),
+                &pad_body,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut over_body = pad_body;
+        over_body.push(' ');
+        assert_eq!(over_body.len(), BODY_LIMIT + 1);
+        let response = write(
+            State(state.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-overlimit"),
+                &over_body,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let response = write(
+            State(state.clone()),
+            Path("acme".into()),
+            post(
+                Some("https://acme.example.test"),
+                Some("owner-key-lone01"),
+                r#"{"kind":"money_snapshot_batch_insert","values":["bad\ud800id"]}"#,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            backend.seen.lock().unwrap().as_slice(),
+            [
+                (
+                    "money_snapshot_batch_insert".to_owned(),
+                    "owner-key-batch500".to_owned()
+                ),
+                (
+                    "money_snapshot_batch_insert".to_owned(),
+                    "owner-key-batchenc".to_owned()
+                ),
+                (
+                    "finance_stmt_1".to_owned(),
+                    "owner-key-exactlimit".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(backend.values.lock().unwrap().len(), 3);
     }
 
     #[tokio::test]

@@ -509,3 +509,1143 @@ async fn generic_present_concurrent_duplicate_one_effect_postgres() {
     })
     .await;
 }
+
+fn values48(source_id: &str, amount: i64) -> Vec<Value> {
+    let mut values = money_values(source_id);
+    values[7] = json!(amount);
+    values[8] = json!(amount);
+    values
+}
+
+async fn exec_on48(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: Vec<Value>,
+    key: &str,
+    user: &str,
+    assignment: &str,
+) -> Result<u64, PgTransactionError<BusinessError>> {
+    let mut repository =
+        PgFinanceOwnerWriteRepository::new(connection, CompanyId::new("co").unwrap());
+    repository
+        .set_actor(user, assignment)
+        .map_err(PgTransactionError::Business)?;
+    let outcome = execute_command(kind, values, key, 10, &mut repository)
+        .await
+        .map_err(PgTransactionError::Business)?;
+    Ok(outcome.rows)
+}
+
+async fn exec48(
+    pool: &DatabasePool,
+    kind: &str,
+    values: Vec<Value>,
+    key: &str,
+    user: &str,
+    assignment: &str,
+) -> Result<u64, PgTransactionError<BusinessError>> {
+    let kind = kind.to_owned();
+    let key = key.to_owned();
+    let user = user.to_owned();
+    let assignment = assignment.to_owned();
+    let result: Result<u64, PgTransactionError<BusinessError>> = PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let kind = kind.clone();
+            let values = values.clone();
+            let key = key.clone();
+            let user = user.clone();
+            let assignment = assignment.clone();
+            Box::pin(
+                async move { exec_on48(connection, &kind, values, &key, &user, &assignment).await },
+            )
+        })
+        .await;
+    result
+}
+
+async fn count48(pool: &DatabasePool, source_id: &str) -> i64 {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    sqlx::query_scalar("SELECT count(*) FROM money_transaction_snapshots WHERE source_id=$1")
+        .bind(source_id)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+}
+
+async fn totals48(pool: &DatabasePool, company: &str) -> (i64, String) {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let row = sqlx::query(
+        "SELECT count(*) AS n, coalesce(sum(amount_units),0)::text AS amount \
+         FROM money_transaction_snapshots WHERE company_id=$1",
+    )
+    .bind(company)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let n: i64 = row.get("n");
+    let amount: String = row.get("amount");
+    (n, amount)
+}
+
+async fn ledger48(pool: &DatabasePool, key: &str) -> (i64, i64, i64) {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let receipts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+            .bind(key)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE command_id=$1")
+        .bind(key)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    let outbox: i64 = sqlx::query_scalar("SELECT count(*) FROM outbox_events WHERE command_id=$1")
+        .bind(key)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    (receipts, audit, outbox)
+}
+
+fn assert_unavailable48<T>(result: &Result<T, PgTransactionError<BusinessError>>) {
+    match result {
+        Err(PgTransactionError::Business(error)) => {
+            assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
+        }
+        _ => panic!("money snapshot write must fail closed as unavailable"),
+    }
+}
+
+#[tokio::test]
+async fn money_snapshot_actor_company_binding_four_kinds_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES \
+             ('other48','company','other48','Other48 Co',NULL,'other48',NULL,'active',1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO money_transaction_snapshots(company_id,source_type,source_id,amount_kind,transaction_date,currency,currency_scale,amount_units,usd_units,fx_rate_id,used_latest_fallback,captured_at) VALUES \
+             ('other48','rollback0300_snapshot','actorbind48-foreign-src','amount','2026-01-01','USD',2,100,100,NULL,false,10)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let snap_source = "actorbind48-snap";
+        let snap_key = "actorbind48-snap-key";
+        let noactor_values = values48("actorbind48-noactor", 100);
+        for (user, assignment) in [("", "assign-maker"), ("maker-1", ""), ("", "")] {
+            let result = exec48(
+                &pool,
+                "money_snapshot_insert",
+                noactor_values.clone(),
+                "actorbind48-noactor-key",
+                user,
+                assignment,
+            )
+            .await;
+            match result {
+                Err(PgTransactionError::Business(error)) => {
+                    assert_eq!(error.kind, FailureKind::Unauthenticated, "{user}/{assignment}");
+                    assert_eq!(error.code, "FINANCE_ACTOR_SESSION_REQUIRED");
+                }
+                _ => panic!("incomplete actor must fail before execution"),
+            }
+        }
+        assert_eq!(count48(&pool, "actorbind48-noactor").await, 0);
+        assert_eq!(ledger48(&pool, "actorbind48-noactor-key").await, (0, 0, 0));
+        assert_eq!(totals48(&pool, "co").await, (0, "0".to_owned()));
+        assert_eq!(totals48(&pool, "other48").await, (1, "100".to_owned()));
+        let mut snap_values = values48(snap_source, 100);
+        snap_values[0] = json!("foreign-co");
+        assert_eq!(
+            exec48(
+                &pool,
+                "money_snapshot_insert",
+                snap_values.clone(),
+                snap_key,
+                "maker-1",
+                "assign-maker"
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(counts(&pool, snap_key, snap_source).await, (1, 1, 1, 1));
+        {
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let company: String = sqlx::query_scalar(
+                "SELECT company_id FROM money_transaction_snapshots WHERE source_id=$1",
+            )
+            .bind(snap_source)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(company, "co");
+            let pair: (String, String) = sqlx::query_as(
+                "SELECT actor_id, assignment_id FROM audit_events WHERE command_id=$1",
+            )
+            .bind(snap_key)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(pair, ("maker-1".to_owned(), "assign-maker".to_owned()));
+        }
+        let mut carry_values = values48("actorbind48-carry", 40);
+        carry_values[0] = json!("foreign-co");
+        carry_values.push(json!(SOURCE_TYPE));
+        carry_values.push(json!(snap_source));
+        carry_values.push(json!(AMOUNT_KIND));
+        carry_values.push(json!(0));
+        assert_eq!(
+            exec48(
+                &pool,
+                "money_snapshot_insert2",
+                carry_values,
+                "actorbind48-carry-key",
+                "maker-1",
+                "assign-maker"
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(count48(&pool, "actorbind48-carry").await, 1);
+        let mut reversal_values = values48("actorbind48-rev", -25);
+        reversal_values[0] = json!("foreign-co");
+        reversal_values.push(json!(SOURCE_TYPE));
+        reversal_values.push(json!("actorbind48-carry"));
+        reversal_values.push(json!(AMOUNT_KIND));
+        assert_eq!(
+            exec48(
+                &pool,
+                "money_snapshot_insert3",
+                reversal_values,
+                "actorbind48-rev-key",
+                "maker-1",
+                "assign-maker"
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(count48(&pool, "actorbind48-rev").await, 1);
+        {
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let amount: String = sqlx::query_scalar(
+                "SELECT amount_units::text FROM money_transaction_snapshots WHERE source_id=$1",
+            )
+            .bind("actorbind48-rev")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(amount, "-25");
+        }
+        let mut batch_values = values48("actorbind48-batch-1", 10);
+        batch_values[0] = json!("foreign-co");
+        let mut batch_second = values48("actorbind48-batch-2", 20);
+        batch_second[0] = json!("foreign-co");
+        batch_values.extend(batch_second);
+        let rollback_first = batch_values.clone();
+        let rollback_second = batch_values.clone();
+        let rollback_keys = ("actorbind48-batch-rollback-key", "actorbind48-batch-rollback-key-2");
+        let rollback_result: Result<u64, PgTransactionError<BusinessError>> =
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), move |connection| {
+                    let rollback_first = rollback_first.clone();
+                    let rollback_second = rollback_second.clone();
+                    Box::pin(async move {
+                        exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            rollback_first,
+                            rollback_keys.0,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            rollback_second,
+                            rollback_keys.1,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        Ok(2_u64)
+                    })
+                })
+                .await;
+        assert!(matches!(rollback_result, Err(PgTransactionError::Business(_))));
+        assert_eq!(count48(&pool, "actorbind48-batch-1").await, 0);
+        assert_eq!(count48(&pool, "actorbind48-batch-2").await, 0);
+        assert_eq!(ledger48(&pool, "actorbind48-batch-rollback-key").await, (0, 0, 0));
+        assert_eq!(ledger48(&pool, "actorbind48-batch-rollback-key-2").await, (0, 0, 0));
+        assert_eq!(
+            exec48(
+                &pool,
+                "money_snapshot_batch_insert",
+                batch_values,
+                "actorbind48-batch-key",
+                "maker-1",
+                "assign-maker"
+            )
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(count48(&pool, "actorbind48-batch-1").await, 1);
+        assert_eq!(count48(&pool, "actorbind48-batch-2").await, 1);
+        assert_eq!(totals48(&pool, "co").await, (5, "145".to_owned()));
+        assert_eq!(totals48(&pool, "foreign-co").await, (0, "0".to_owned()));
+        assert_eq!(totals48(&pool, "other48").await, (1, "100".to_owned()));
+        let before_foreign = totals48(&pool, "co").await;
+        let mut foreign_carry = values48("actorbind48-foreign-carry", 40);
+        foreign_carry.push(json!(SOURCE_TYPE));
+        foreign_carry.push(json!("actorbind48-foreign-src"));
+        foreign_carry.push(json!(AMOUNT_KIND));
+        foreign_carry.push(json!(0));
+        let foreign_carry_result = exec48(
+            &pool,
+            "money_snapshot_insert2",
+            foreign_carry,
+            "actorbind48-foreign-carry-key",
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_unavailable48(&foreign_carry_result);
+        let mut foreign_reversal = values48("actorbind48-foreign-rev", -25);
+        foreign_reversal.push(json!(SOURCE_TYPE));
+        foreign_reversal.push(json!("actorbind48-foreign-src"));
+        foreign_reversal.push(json!(AMOUNT_KIND));
+        let foreign_reversal_result = exec48(
+            &pool,
+            "money_snapshot_insert3",
+            foreign_reversal,
+            "actorbind48-foreign-rev-key",
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_unavailable48(&foreign_reversal_result);
+        assert_eq!(count48(&pool, "actorbind48-foreign-carry").await, 0);
+        assert_eq!(count48(&pool, "actorbind48-foreign-rev").await, 0);
+        assert_eq!(ledger48(&pool, "actorbind48-foreign-carry-key").await, (0, 0, 0));
+        assert_eq!(ledger48(&pool, "actorbind48-foreign-rev-key").await, (0, 0, 0));
+        assert_eq!(totals48(&pool, "co").await, before_foreign);
+        assert_eq!(totals48(&pool, "other48").await, (1, "100".to_owned()));
+    })
+    .await;
+}
+
+#[derive(Clone)]
+struct MoneyEnv {
+    source_id: &'static str,
+    amount: i64,
+    hash: String,
+    record_id: &'static str,
+    result: Value,
+}
+
+async fn money_env_once(
+    connection: &mut PgConnection,
+    key: &str,
+    env: &MoneyEnv,
+) -> Result<u64, PgTransactionError<BusinessError>> {
+    let mut repository =
+        PgFinanceOwnerWriteRepository::new(connection, CompanyId::new("co").unwrap());
+    repository
+        .set_actor("maker-1", "assign-maker")
+        .map_err(PgTransactionError::Business)?;
+    {
+        let target = repository.envelope_mut();
+        target.operation = Some("money.rate.confirm".to_owned());
+        target.record_id = Some(env.record_id.to_owned());
+        target.request_hash = Some(env.hash.clone());
+        target.result = Some(env.result.clone());
+        target.authority = Some(json!({"companyId": "co"}));
+    }
+    let values = values48(env.source_id, env.amount);
+    let outcome = execute_command("money_snapshot_insert", values, key, 10, &mut repository)
+        .await
+        .map_err(PgTransactionError::Business)?;
+    Ok(outcome.rows)
+}
+
+async fn money_env_unit(
+    pool: &DatabasePool,
+    key: &str,
+    env: &MoneyEnv,
+) -> Result<u64, PgTransactionError<BusinessError>> {
+    let key = key.to_owned();
+    let env = env.clone();
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let key = key.clone();
+            let env = env.clone();
+            Box::pin(async move { money_env_once(connection, &key, &env).await })
+        })
+        .await
+}
+
+async fn money_race(
+    pool: &DatabasePool,
+    key: &str,
+    winner: &MoneyEnv,
+    loser: &MoneyEnv,
+) -> PgTransactionError<BusinessError> {
+    let (inside_tx, mut inside_rx) = watch::channel(false);
+    let (snapshot_tx, mut snapshot_rx) = watch::channel(false);
+    let (release_tx, release_rx) = watch::channel(false);
+    let winner_task = tokio::spawn({
+        let pool = pool.clone();
+        let key = key.to_owned();
+        let winner = winner.clone();
+        let inside_tx = inside_tx.clone();
+        let release_rx = release_rx.clone();
+        async move {
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |connection| {
+                    let key = key.clone();
+                    let winner = winner.clone();
+                    let inside_tx = inside_tx.clone();
+                    let mut release_rx = release_rx.clone();
+                    Box::pin(async move {
+                        let rows = money_env_once(connection, &key, &winner).await?;
+                        let _ = inside_tx.send(true);
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            release_rx.wait_for(|open| *open),
+                        )
+                        .await
+                        .expect("money winner release exceeded bound");
+                        Ok(rows)
+                    })
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), inside_rx.wait_for(|open| *open))
+        .await
+        .expect("money winner did not reach gate")
+        .expect("winner gate closed");
+    let loser_task = tokio::spawn({
+        let pool = pool.clone();
+        let key = key.to_owned();
+        let loser = loser.clone();
+        let snapshot_tx = snapshot_tx.clone();
+        async move {
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |connection| {
+                    let key = key.clone();
+                    let loser = loser.clone();
+                    let snapshot_tx = snapshot_tx.clone();
+                    Box::pin(async move {
+                        let seen: i64 = sqlx::query_scalar(
+                            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+                        )
+                        .bind(key.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .expect("money loser snapshot read failed");
+                        let _ = seen;
+                        let _ = snapshot_tx.send(true);
+                        money_env_once(connection, &key, &loser).await
+                    })
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), snapshot_rx.wait_for(|open| *open))
+        .await
+        .expect("money loser did not snapshot")
+        .expect("loser gate closed");
+    let _ = release_tx.send(true);
+    let (winner_join, loser_join) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(winner_task, loser_task)
+    })
+    .await
+    .expect("money concurrent workers exceeded bound");
+    let winner_result = winner_join.expect("money winner task panicked");
+    let loser_result = loser_join.expect("money loser task panicked");
+    match (winner_result, loser_result) {
+        (Ok(1), Err(loser_error)) => loser_error,
+        (Ok(rows), _) => panic!("money winner must affect one row, got {rows}"),
+        (Err(error), Ok(_)) => panic!("money winner failed: {error:?}"),
+        (Err(first), Err(second)) => {
+            panic!("money concurrent calls both failed: {first:?} {second:?}")
+        }
+    }
+}
+
+fn assert_money_diff_loser_contract(error: &PgTransactionError<BusinessError>) {
+    match error {
+        PgTransactionError::Business(error) => {
+            assert!(
+                error.code == "CONFLICT"
+                    || error.code == "IDEMPOTENCY_CONFLICT"
+                    || error.code == "FINANCE_OWNER_WRITE_UNAVAILABLE"
+                    || error.code == "FINANCE_OWNER_WRITE_SERIALIZATION_RETRYABLE",
+                "unexpected money race loser code {}",
+                error.code
+            );
+        }
+        _ => panic!("money concurrent loser must fail with a business error"),
+    }
+}
+
+#[tokio::test]
+async fn money_envelope_concurrent_same_payload_one_effect_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "mproofd48-same-key";
+        let env = MoneyEnv {
+            source_id: "mproofd48-same-source",
+            amount: 10,
+            hash: "a".repeat(64),
+            record_id: "mproofd48-fx-a01",
+            result: json!({"id": "mproofd48-fx-a01", "currency": "THB"}),
+        };
+        assert_eq!(counts(&pool, key, env.source_id).await, (0, 0, 0, 0));
+        let loser_error = money_race(&pool, key, &env, &env).await;
+        assert_race_loser_contract(&loser_error);
+        assert_eq!(counts(&pool, key, env.source_id).await, (1, 1, 1, 1));
+        assert_eq!(pref_result(&pool, key).await, Some(env.result.clone()));
+        assert_eq!(
+            pref_authority(&pool, key).await,
+            Some(json!({"companyId": "co"}))
+        );
+        let retry = money_env_unit(&pool, key, &env).await;
+        assert_conflict(&retry);
+        assert_eq!(counts(&pool, key, env.source_id).await, (1, 1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn money_envelope_concurrent_different_payload_winner_only_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "mproofd48-diff-key";
+        let winner = MoneyEnv {
+            source_id: "mproofd48-diff-winner",
+            amount: 10,
+            hash: "a".repeat(64),
+            record_id: "mproofd48-fx-a02",
+            result: json!({"id": "mproofd48-fx-a02", "currency": "THB", "currencyPerUsd": "36"}),
+        };
+        let loser = MoneyEnv {
+            source_id: "mproofd48-diff-loser",
+            amount: 25,
+            hash: "b".repeat(64),
+            record_id: "mproofd48-fx-a03",
+            result: json!({"id": "mproofd48-fx-a03", "currency": "THB", "currencyPerUsd": "40"}),
+        };
+        assert_eq!(counts(&pool, key, winner.source_id).await, (0, 0, 0, 0));
+        assert_eq!(counts(&pool, key, loser.source_id).await, (0, 0, 0, 0));
+        let loser_error = money_race(&pool, key, &winner, &loser).await;
+        assert_money_diff_loser_contract(&loser_error);
+        assert_eq!(counts(&pool, key, winner.source_id).await, (1, 1, 1, 1));
+        assert_eq!(counts(&pool, key, loser.source_id).await, (0, 1, 1, 1));
+        assert_eq!(pref_result(&pool, key).await, Some(winner.result.clone()));
+        assert_eq!(
+            pref_authority(&pool, key).await,
+            Some(json!({"companyId": "co"}))
+        );
+        let winner_retry = money_env_unit(&pool, key, &winner).await;
+        assert_conflict(&winner_retry);
+        let loser_retry = money_env_unit(&pool, key, &loser).await;
+        assert_idempotency_conflict(&loser_retry);
+        assert_eq!(counts(&pool, key, winner.source_id).await, (1, 1, 1, 1));
+        assert_eq!(counts(&pool, key, loser.source_id).await, (0, 1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn money_envelope_rollback_then_retry_exactly_once_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "mproofd48-rollback-key";
+        let env = MoneyEnv {
+            source_id: "mproofd48-rollback-source",
+            amount: 10,
+            hash: "a".repeat(64),
+            record_id: "mproofd48-fx-a04",
+            result: json!({"id": "mproofd48-fx-a04", "currency": "THB"}),
+        };
+        assert_eq!(counts(&pool, key, env.source_id).await, (0, 0, 0, 0));
+        let unit_key = key.to_owned();
+        let unit_env = env.clone();
+        let result: Result<u64, PgTransactionError<BusinessError>> =
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), move |connection| {
+                    let unit_key = unit_key.clone();
+                    let unit_env = unit_env.clone();
+                    Box::pin(async move {
+                        money_env_once(connection, &unit_key, &unit_env).await?;
+                        money_env_once(connection, &unit_key, &unit_env).await?;
+                        Ok(1_u64)
+                    })
+                })
+                .await;
+        assert_conflict(&result);
+        assert_eq!(counts(&pool, key, env.source_id).await, (0, 0, 0, 0));
+        assert_eq!(pref_result(&pool, key).await, None);
+        assert_eq!(money_env_unit(&pool, key, &env).await.unwrap(), 1);
+        assert_eq!(counts(&pool, key, env.source_id).await, (1, 1, 1, 1));
+        let retry = money_env_unit(&pool, key, &env).await;
+        assert_conflict(&retry);
+        assert_eq!(counts(&pool, key, env.source_id).await, (1, 1, 1, 1));
+    })
+    .await;
+}
+
+async fn money_unit(
+    pool: &DatabasePool,
+    key: &str,
+    source_id: &str,
+) -> Result<u64, PgTransactionError<BusinessError>> {
+    let key = key.to_owned();
+    let values = money_values(source_id);
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let key = key.clone();
+            let values = values.clone();
+            Box::pin(async move { execute_once(connection, &key, values).await })
+        })
+        .await
+}
+
+#[tokio::test]
+async fn money_snapshot_duplicate_business_row_leaves_key_reusable_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let seed_key = "mproofe48-seed-key";
+        let key = "mproofe48-dup-key";
+        let dup_source = "mproofe48-dup-source";
+        let ok_source = "mproofe48-ok-source";
+        assert_eq!(money_unit(&pool, seed_key, dup_source).await.unwrap(), 1);
+        assert_eq!(counts(&pool, seed_key, dup_source).await, (1, 1, 1, 1));
+        assert_eq!(counts(&pool, key, dup_source).await, (1, 0, 0, 0));
+        let duplicate = money_unit(&pool, key, dup_source).await;
+        match &duplicate {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.kind, FailureKind::Unavailable);
+                assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
+            }
+            _ => panic!("duplicate money snapshot business row must fail as unavailable"),
+        }
+        assert_eq!(counts(&pool, key, dup_source).await, (1, 0, 0, 0));
+        assert_eq!(counts(&pool, key, ok_source).await, (0, 0, 0, 0));
+        assert_eq!(money_unit(&pool, key, ok_source).await.unwrap(), 1);
+        assert_eq!(counts(&pool, key, ok_source).await, (1, 1, 1, 1));
+        assert_eq!(counts(&pool, key, dup_source).await, (1, 1, 1, 1));
+        assert_eq!(counts(&pool, seed_key, dup_source).await, (1, 1, 1, 1));
+    })
+    .await;
+}
+
+async fn exec_on56(
+    connection: &mut PgConnection,
+    company: &str,
+    kind: &str,
+    values: Vec<Value>,
+    key: &str,
+    user: &str,
+    assignment: &str,
+) -> Result<u64, PgTransactionError<BusinessError>> {
+    let mut repository =
+        PgFinanceOwnerWriteRepository::new(connection, CompanyId::new(company).unwrap());
+    repository
+        .set_actor(user, assignment)
+        .map_err(PgTransactionError::Business)?;
+    let outcome = execute_command(kind, values, key, 10, &mut repository)
+        .await
+        .map_err(PgTransactionError::Business)?;
+    Ok(outcome.rows)
+}
+
+async fn exec56(
+    pool: &DatabasePool,
+    company: &str,
+    kind: &str,
+    values: Vec<Value>,
+    key: &str,
+    user: &str,
+    assignment: &str,
+) -> Result<u64, PgTransactionError<BusinessError>> {
+    let company = company.to_owned();
+    let kind = kind.to_owned();
+    let key = key.to_owned();
+    let user = user.to_owned();
+    let assignment = assignment.to_owned();
+    PgUnitOfWork::new(pool.clone())
+        .run(TransactionOptions::default(), move |connection| {
+            let company = company.clone();
+            let kind = kind.clone();
+            let values = values.clone();
+            let key = key.clone();
+            let user = user.clone();
+            let assignment = assignment.clone();
+            Box::pin(async move {
+                exec_on56(
+                    connection,
+                    &company,
+                    &kind,
+                    values,
+                    &key,
+                    &user,
+                    &assignment,
+                )
+                .await
+            })
+        })
+        .await
+}
+
+#[tokio::test]
+async fn money_snapshot_exact_key_collision_rejected_zero_mutation_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "f56-collision-key";
+        let accepted_key = "f56-accepted-key";
+        let source_a = "f56-collision-source-a";
+        let source_b = "f56-collision-source-b";
+        assert_eq!(counts(&pool, key, source_a).await, (0, 0, 0, 0));
+        assert_eq!(money_unit(&pool, key, source_a).await.unwrap(), 1);
+        assert_eq!(counts(&pool, key, source_a).await, (1, 1, 1, 1));
+        let collision = money_unit(&pool, key, source_b).await;
+        assert_conflict(&collision);
+        assert_eq!(counts(&pool, key, source_b).await, (0, 1, 1, 1));
+        assert_eq!(counts(&pool, key, source_a).await, (1, 1, 1, 1));
+        let retry = money_unit(&pool, key, source_a).await;
+        assert_unavailable48(&retry);
+        assert_eq!(counts(&pool, key, source_a).await, (1, 1, 1, 1));
+        assert_eq!(counts(&pool, key, source_b).await, (0, 1, 1, 1));
+        assert_eq!(money_unit(&pool, accepted_key, source_b).await.unwrap(), 1);
+        assert_eq!(counts(&pool, accepted_key, source_b).await, (1, 1, 1, 1));
+        assert_eq!(counts(&pool, key, source_a).await, (1, 1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn money_snapshot_exact_key_collision_rolls_back_owned_unit_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "f56-owned-collision-key";
+        let source_c = "f56-owned-source-c";
+        let source_d = "f56-owned-source-d";
+        let owned_key = key.to_owned();
+        let owned: Result<u64, PgTransactionError<BusinessError>> = PgUnitOfWork::new(pool.clone())
+            .run(TransactionOptions::default(), move |connection| {
+                let key = owned_key.clone();
+                Box::pin(async move {
+                    execute_once(connection, &key, money_values(source_c)).await?;
+                    execute_once(connection, &key, money_values(source_d)).await?;
+                    Ok(1_u64)
+                })
+            })
+            .await;
+        assert_conflict(&owned);
+        assert_eq!(counts(&pool, key, source_c).await, (0, 0, 0, 0));
+        assert_eq!(counts(&pool, key, source_d).await, (0, 0, 0, 0));
+        assert_eq!(money_unit(&pool, key, source_c).await.unwrap(), 1);
+        assert_eq!(counts(&pool, key, source_c).await, (1, 1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn money_batch_exact_key_collision_zero_second_effect_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "f56-batch-key";
+        let accepted_key = "f56-batch-accepted-key";
+        let first = "f56-batch-a1";
+        let second = "f56-batch-a2";
+        let third = "f56-batch-b1";
+        let fourth = "f56-batch-b2";
+        let mut accepted = values48(first, 10);
+        accepted.extend(values48(second, 20));
+        assert_eq!(
+            exec48(
+                &pool,
+                "money_snapshot_batch_insert",
+                accepted,
+                key,
+                "maker-1",
+                "assign-maker",
+            )
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(count48(&pool, first).await, 1);
+        assert_eq!(count48(&pool, second).await, 1);
+        assert_eq!(ledger48(&pool, key).await, (1, 1, 1));
+        assert_eq!(totals48(&pool, "co").await, (2, "30".to_owned()));
+        let mut collision = values48(third, 15);
+        collision.extend(values48(fourth, 25));
+        let rejected = exec48(
+            &pool,
+            "money_snapshot_batch_insert",
+            collision.clone(),
+            key,
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_conflict(&rejected);
+        assert_eq!(count48(&pool, third).await, 0);
+        assert_eq!(count48(&pool, fourth).await, 0);
+        assert_eq!(count48(&pool, first).await, 1);
+        assert_eq!(count48(&pool, second).await, 1);
+        assert_eq!(ledger48(&pool, key).await, (1, 1, 1));
+        assert_eq!(totals48(&pool, "co").await, (2, "30".to_owned()));
+        assert_eq!(
+            exec48(
+                &pool,
+                "money_snapshot_batch_insert",
+                collision,
+                accepted_key,
+                "maker-1",
+                "assign-maker",
+            )
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(count48(&pool, third).await, 1);
+        assert_eq!(count48(&pool, fourth).await, 1);
+        assert_eq!(ledger48(&pool, accepted_key).await, (1, 1, 1));
+        assert_eq!(totals48(&pool, "co").await, (4, "70".to_owned()));
+        let rollback_key = "f56-batch-rollback-key";
+        let mut rollback_first = values48("f56-batch-r1", 5);
+        rollback_first.extend(values48("f56-batch-r2", 7));
+        let mut rollback_second = values48("f56-batch-r3", 11);
+        rollback_second.extend(values48("f56-batch-r4", 13));
+        let unit_key = rollback_key.to_owned();
+        let rolled: Result<u64, PgTransactionError<BusinessError>> =
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), move |connection| {
+                    let key = unit_key.clone();
+                    let rollback_first = rollback_first.clone();
+                    let rollback_second = rollback_second.clone();
+                    Box::pin(async move {
+                        exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            rollback_first,
+                            &key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            rollback_second,
+                            &key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        Ok(2_u64)
+                    })
+                })
+                .await;
+        assert_conflict(&rolled);
+        assert_eq!(count48(&pool, "f56-batch-r1").await, 0);
+        assert_eq!(count48(&pool, "f56-batch-r2").await, 0);
+        assert_eq!(count48(&pool, "f56-batch-r3").await, 0);
+        assert_eq!(count48(&pool, "f56-batch-r4").await, 0);
+        assert_eq!(ledger48(&pool, rollback_key).await, (0, 0, 0));
+        assert_eq!(totals48(&pool, "co").await, (4, "70".to_owned()));
+        let mut retry = values48("f56-batch-r1", 5);
+        retry.extend(values48("f56-batch-r2", 7));
+        assert_eq!(
+            exec48(
+                &pool,
+                "money_snapshot_batch_insert",
+                retry,
+                rollback_key,
+                "maker-1",
+                "assign-maker",
+            )
+            .await
+            .unwrap(),
+            2
+        );
+        assert_eq!(count48(&pool, "f56-batch-r1").await, 1);
+        assert_eq!(count48(&pool, "f56-batch-r2").await, 1);
+        assert_eq!(totals48(&pool, "co").await, (6, "82".to_owned()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn money_cross_kind_exact_key_collision_zero_second_effect_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "f56-xkind-key";
+        let base = "f56-xkind-base";
+        let carry_source = "f56-xkind-carry";
+        let reversal_source = "f56-xkind-rev";
+        let batch_source = "f56-xkind-batch";
+        assert_eq!(money_unit(&pool, key, base).await.unwrap(), 1);
+        assert_eq!(counts(&pool, key, base).await, (1, 1, 1, 1));
+        let mut carry = values48(carry_source, 40);
+        carry.push(json!(SOURCE_TYPE));
+        carry.push(json!(base));
+        carry.push(json!(AMOUNT_KIND));
+        carry.push(json!(0));
+        let carry_result = exec48(
+            &pool,
+            "money_snapshot_insert2",
+            carry,
+            key,
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_idempotency_conflict(&carry_result);
+        assert_eq!(count48(&pool, carry_source).await, 0);
+        assert_eq!(counts(&pool, key, carry_source).await, (0, 1, 1, 1));
+        let mut reversal = values48(reversal_source, -25);
+        reversal.push(json!(SOURCE_TYPE));
+        reversal.push(json!(base));
+        reversal.push(json!(AMOUNT_KIND));
+        let reversal_result = exec48(
+            &pool,
+            "money_snapshot_insert3",
+            reversal,
+            key,
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_idempotency_conflict(&reversal_result);
+        assert_eq!(count48(&pool, reversal_source).await, 0);
+        assert_eq!(counts(&pool, key, reversal_source).await, (0, 1, 1, 1));
+        let batch_result = exec48(
+            &pool,
+            "money_snapshot_batch_insert",
+            values48(batch_source, 10),
+            key,
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_idempotency_conflict(&batch_result);
+        assert_eq!(count48(&pool, batch_source).await, 0);
+        assert_eq!(counts(&pool, key, batch_source).await, (0, 1, 1, 1));
+        assert_eq!(counts(&pool, key, base).await, (1, 1, 1, 1));
+        assert_eq!(totals48(&pool, "co").await, (1, "100".to_owned()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn money_cross_company_exact_key_collision_zero_second_effect_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES \
+             ('other56','company','other56','Other56 Co',NULL,'other56',NULL,'active',1)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let key = "f56-xco-key";
+        let accepted_key = "f56-xco-accepted-key";
+        let home = "f56-xco-home";
+        let away = "f56-xco-away";
+        let other_actor = "f56-xco-other-actor";
+        assert_eq!(money_unit(&pool, key, home).await.unwrap(), 1);
+        assert_eq!(counts(&pool, key, home).await, (1, 1, 1, 1));
+        let away_result = exec56(
+            &pool,
+            "other56",
+            "money_snapshot_insert",
+            money_values(away),
+            key,
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_conflict(&away_result);
+        assert_eq!(count48(&pool, away).await, 0);
+        assert_eq!(counts(&pool, key, away).await, (0, 1, 1, 1));
+        assert_eq!(counts(&pool, key, home).await, (1, 1, 1, 1));
+        assert_eq!(ledger48(&pool, key).await, (1, 1, 1));
+        assert_eq!(totals48(&pool, "other56").await, (0, "0".to_owned()));
+        let actor_result = exec48(
+            &pool,
+            "money_snapshot_insert",
+            money_values(other_actor),
+            key,
+            "maker-2",
+            "assign-maker",
+        )
+        .await;
+        assert_idempotency_conflict(&actor_result);
+        assert_eq!(count48(&pool, other_actor).await, 0);
+        assert_eq!(counts(&pool, key, other_actor).await, (0, 1, 1, 1));
+        assert_eq!(counts(&pool, key, home).await, (1, 1, 1, 1));
+        assert_eq!(
+            exec56(
+                &pool,
+                "other56",
+                "money_snapshot_insert",
+                money_values(away),
+                accepted_key,
+                "maker-1",
+                "assign-maker",
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(count48(&pool, away).await, 1);
+        assert_eq!(totals48(&pool, "other56").await, (1, "100".to_owned()));
+        assert_eq!(totals48(&pool, "co").await, (1, "100".to_owned()));
+        assert_eq!(ledger48(&pool, accepted_key).await, (1, 1, 1));
+    })
+    .await;
+}
+
+async fn money_key_race56(
+    pool: &DatabasePool,
+    key: &str,
+    winner_source: &str,
+    loser_source: &str,
+) -> PgTransactionError<BusinessError> {
+    let (inside_tx, mut inside_rx) = watch::channel(false);
+    let (snapshot_tx, mut snapshot_rx) = watch::channel(false);
+    let (release_tx, release_rx) = watch::channel(false);
+    let winner_task = tokio::spawn({
+        let pool = pool.clone();
+        let key = key.to_owned();
+        let winner_source = winner_source.to_owned();
+        let inside_tx = inside_tx.clone();
+        let release_rx = release_rx.clone();
+        async move {
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |connection| {
+                    let key = key.clone();
+                    let winner_source = winner_source.clone();
+                    let inside_tx = inside_tx.clone();
+                    let mut release_rx = release_rx.clone();
+                    Box::pin(async move {
+                        let rows = exec_on48(
+                            connection,
+                            "money_snapshot_insert",
+                            money_values(&winner_source),
+                            &key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        let _ = inside_tx.send(true);
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            release_rx.wait_for(|open| *open),
+                        )
+                        .await
+                        .expect("money key winner release exceeded bound");
+                        Ok(rows)
+                    })
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), inside_rx.wait_for(|open| *open))
+        .await
+        .expect("money key winner did not reach gate")
+        .expect("winner gate closed");
+    let loser_task = tokio::spawn({
+        let pool = pool.clone();
+        let key = key.to_owned();
+        let loser_source = loser_source.to_owned();
+        let snapshot_tx = snapshot_tx.clone();
+        async move {
+            PgUnitOfWork::new(pool)
+                .run(TransactionOptions::default(), move |connection| {
+                    let key = key.clone();
+                    let loser_source = loser_source.clone();
+                    let snapshot_tx = snapshot_tx.clone();
+                    Box::pin(async move {
+                        let seen: i64 = sqlx::query_scalar(
+                            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+                        )
+                        .bind(key.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .expect("money key loser snapshot read failed");
+                        let _ = seen;
+                        let _ = snapshot_tx.send(true);
+                        exec_on48(
+                            connection,
+                            "money_snapshot_insert",
+                            money_values(&loser_source),
+                            &key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await
+                    })
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), snapshot_rx.wait_for(|open| *open))
+        .await
+        .expect("money key loser did not snapshot")
+        .expect("loser gate closed");
+    let _ = release_tx.send(true);
+    let (winner_join, loser_join) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(winner_task, loser_task)
+    })
+    .await
+    .expect("money key concurrent workers exceeded bound");
+    let winner_result = winner_join.expect("money key winner task panicked");
+    let loser_result = loser_join.expect("money key loser task panicked");
+    match (winner_result, loser_result) {
+        (Ok(1), Err(loser_error)) => loser_error,
+        (Ok(rows), _) => panic!("money key winner must affect one row, got {rows}"),
+        (Err(error), Ok(_)) => panic!("money key winner failed: {error:?}"),
+        (Err(first), Err(second)) => {
+            panic!("money key concurrent calls both failed: {first:?} {second:?}")
+        }
+    }
+}
+
+#[tokio::test]
+async fn money_snapshot_concurrent_exact_key_collision_one_effect_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "f56-race-key";
+        let winner = "f56-race-winner";
+        let loser = "f56-race-loser";
+        assert_eq!(counts(&pool, key, winner).await, (0, 0, 0, 0));
+        assert_eq!(counts(&pool, key, loser).await, (0, 0, 0, 0));
+        let loser_error = money_key_race56(&pool, key, winner, loser).await;
+        assert_race_loser_contract(&loser_error);
+        assert_eq!(counts(&pool, key, winner).await, (1, 1, 1, 1));
+        assert_eq!(counts(&pool, key, loser).await, (0, 1, 1, 1));
+        assert_eq!(count48(&pool, loser).await, 0);
+        let retry = money_unit(&pool, key, loser).await;
+        assert_conflict(&retry);
+        assert_eq!(counts(&pool, key, loser).await, (0, 1, 1, 1));
+        assert_eq!(counts(&pool, key, winner).await, (1, 1, 1, 1));
+    })
+    .await;
+}

@@ -1778,6 +1778,16 @@ fn parent_insert_denial(kind: &str, affected: u64) -> Option<BusinessError> {
     }
 }
 
+fn money_snapshot_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "money_snapshot_insert"
+            | "money_snapshot_insert2"
+            | "money_snapshot_insert3"
+            | MONEY_SNAPSHOT_BATCH_KIND
+    )
+}
+
 struct StoredReceipt {
     operation: String,
     actor_id: String,
@@ -2113,7 +2123,9 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             .execute(&mut *self.connection)
             .await
             .map_err(statement_error)?;
-            if self.envelope.present() && receipt_insert.rows_affected() == 0 {
+            if (self.envelope.present() || money_snapshot_kind(kind))
+                && receipt_insert.rows_affected() == 0
+            {
                 match read_stored_receipt(&mut *self.connection, key).await? {
                     Some(stored) => {
                         let (operation, request_hash, record_id) =
@@ -2502,6 +2514,28 @@ mod tests {
         }
         assert!(parent_insert_denial("finance_stmt_1", 0).is_none());
         assert!(parent_insert_denial("run_insert", 0).is_none());
+    }
+
+    #[test]
+    fn money_snapshot_kind_covers_only_snapshot_kinds() {
+        for kind in [
+            "money_snapshot_insert",
+            "money_snapshot_insert2",
+            "money_snapshot_insert3",
+            MONEY_SNAPSHOT_BATCH_KIND,
+        ] {
+            assert!(money_snapshot_kind(kind), "{kind}");
+        }
+        for kind in [
+            "currency_preference_insert",
+            "currency_scale_insert",
+            "fx_rate_insert",
+            "finance_command_receipt",
+            "finance_stmt_1",
+            "",
+        ] {
+            assert!(!money_snapshot_kind(kind), "{kind}");
+        }
     }
 
     #[test]
