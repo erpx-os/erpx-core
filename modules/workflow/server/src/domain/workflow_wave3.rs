@@ -229,6 +229,13 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "commerce.commerce_rd_guard_attachment_source_return",
     "commerce.commerce_rd_transit_active_location",
     "commerce.commerce_rd_transit_product_version",
+    "inventory.inventory_rd_transit_version_guard",
+    "inventory.inventory_rd_transit_approved_source_guard",
+    "inventory.inventory_rd_transit_movement_date_guard",
+    "inventory.inventory_rd_transit_dispatch_lot_guard",
+    "inventory.inventory_rd_transit_target_lot_version_guard",
+    "inventory.inventory_rd_transit_target_lot_absent_guard",
+    "inventory.inventory_rd_transit_pending_loss_guard",
     "commerce.commerce_rd_guard_fulfillment_invoice_absent",
     "commerce.commerce_rd_guard_invoice_goods_carrying",
     "commerce.commerce_rd_guard_mfg_functional_currency",
@@ -273,6 +280,9 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "marketing.marketing_guard_file_authority",
     "marketing.attachment_source_asset_witness_guard",
     "marketing.attachment_source_campaign_witness_guard",
+    "finance.finance_rd_guard_transit_open_period",
+    "finance.finance_rd_guard_transit_loss_account",
+    "finance.finance_rd_guard_transit_loss_period",
 ];
 pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static str> {
     match identifier {
@@ -410,6 +420,13 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "commerce.commerce_rd_guard_attachment_source_return" => Some(COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_RETURN_CONDITION),
         "commerce.commerce_rd_transit_active_location" => Some(COMMERCE_RD_TRANSIT_ACTIVE_LOCATION_CONDITION),
         "commerce.commerce_rd_transit_product_version" => Some(COMMERCE_RD_TRANSIT_PRODUCT_VERSION_CONDITION),
+        "inventory.inventory_rd_transit_version_guard" => Some(INVENTORY_RD_TRANSIT_VERSION_GUARD_CONDITION),
+        "inventory.inventory_rd_transit_approved_source_guard" => Some(INVENTORY_RD_TRANSIT_APPROVED_SOURCE_GUARD_CONDITION),
+        "inventory.inventory_rd_transit_movement_date_guard" => Some(INVENTORY_RD_TRANSIT_MOVEMENT_DATE_GUARD_CONDITION),
+        "inventory.inventory_rd_transit_dispatch_lot_guard" => Some(INVENTORY_RD_TRANSIT_DISPATCH_LOT_GUARD_CONDITION),
+        "inventory.inventory_rd_transit_target_lot_version_guard" => Some(INVENTORY_RD_TRANSIT_TARGET_LOT_VERSION_GUARD_CONDITION),
+        "inventory.inventory_rd_transit_target_lot_absent_guard" => Some(INVENTORY_RD_TRANSIT_TARGET_LOT_ABSENT_GUARD_CONDITION),
+        "inventory.inventory_rd_transit_pending_loss_guard" => Some(INVENTORY_RD_TRANSIT_PENDING_LOSS_GUARD_CONDITION),
         "commerce.commerce_rd_guard_fulfillment_invoice_absent" => Some(COMMERCE_RD_GUARD_FULFILLMENT_INVOICE_ABSENT_CONDITION),
         "commerce.commerce_rd_guard_invoice_goods_carrying" => Some(COMMERCE_RD_GUARD_INVOICE_GOODS_CARRYING_CONDITION),
         "commerce.commerce_rd_guard_mfg_functional_currency" => Some(COMMERCE_RD_GUARD_MFG_FUNCTIONAL_CURRENCY_CONDITION),
@@ -454,6 +471,9 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "marketing.marketing_guard_file_authority" => Some(MARKETING_GUARD_FILE_AUTHORITY_CONDITION),
         "marketing.attachment_source_asset_witness_guard" => Some(MARKETING_ATTACHMENT_SOURCE_ASSET_WITNESS_GUARD_CONDITION),
         "marketing.attachment_source_campaign_witness_guard" => Some(MARKETING_ATTACHMENT_SOURCE_CAMPAIGN_WITNESS_GUARD_CONDITION),
+        "finance.finance_rd_guard_transit_open_period" => Some(FINANCE_RD_GUARD_TRANSIT_OPEN_PERIOD_CONDITION),
+        "finance.finance_rd_guard_transit_loss_account" => Some(FINANCE_RD_GUARD_TRANSIT_LOSS_ACCOUNT_CONDITION),
+        "finance.finance_rd_guard_transit_loss_period" => Some(FINANCE_RD_GUARD_TRANSIT_LOSS_PERIOD_CONDITION),
         _ => None,
     }
 }
@@ -1289,6 +1309,15 @@ pub const COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_ORDER_CONDITION: &str = r#"(SELECT
 pub const COMMERCE_RD_GUARD_ATTACHMENT_SOURCE_RETURN_CONDITION: &str = r#"(SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_returns commerce_file_target WHERE commerce_file_target.id=?)=?::jsonb AND EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND kind=? AND branch_id IS NOT DISTINCT FROM ?::text AND department_id IS NOT DISTINCT FROM ?::text)"#;
 pub const COMMERCE_RD_TRANSIT_ACTIVE_LOCATION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_warehouses WHERE id=? AND company_id=? AND branch_id=? AND status='active')"#;
 pub const COMMERCE_RD_TRANSIT_PRODUCT_VERSION_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_products WHERE id=? AND company_id=? AND status='active' AND version=?)"#;
+pub const INVENTORY_RD_TRANSIT_VERSION_GUARD_CONDITION: &str = r#"EXISTS(SELECT 1 FROM inventory_transit WHERE id=? AND company_id=? AND version=? AND status=?)"#;
+pub const INVENTORY_RD_TRANSIT_APPROVED_SOURCE_GUARD_CONDITION: &str = r#"EXISTS(SELECT 1 FROM inventory_transfers WHERE id=? AND company_id=? AND status='posted' AND delivery_mode='transit' AND approved_by=?)"#;
+pub const INVENTORY_RD_TRANSIT_MOVEMENT_DATE_GUARD_CONDITION: &str = r#"NOT EXISTS(SELECT 1 FROM inventory_ledger WHERE warehouse_id=? AND product_id=? AND movement_date>?)"#;
+pub const INVENTORY_RD_TRANSIT_DISPATCH_LOT_GUARD_CONDITION: &str = r#"EXISTS(SELECT 1 FROM inventory_lot_balances WHERE lot_id=? AND warehouse_id=? AND quantity_milli>=?)"#;
+pub const INVENTORY_RD_TRANSIT_TARGET_LOT_VERSION_GUARD_CONDITION: &str = r#"EXISTS(SELECT 1 FROM inventory_lot_balances WHERE lot_id=? AND warehouse_id=? AND version=?)"#;
+pub const INVENTORY_RD_TRANSIT_TARGET_LOT_ABSENT_GUARD_CONDITION: &str =
+    r#"NOT EXISTS(SELECT 1 FROM inventory_lot_balances WHERE lot_id=? AND warehouse_id=?)"#;
+pub const INVENTORY_RD_TRANSIT_PENDING_LOSS_GUARD_CONDITION: &str =
+    r#"NOT EXISTS(SELECT 1 FROM inventory_transit_events WHERE proposal_id=?)"#;
 pub const COMMERCE_RD_GUARD_FULFILLMENT_INVOICE_ABSENT_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_fulfillments WHERE id=? AND version=? AND invoice_id IS NULL)"#;
 pub const COMMERCE_RD_GUARD_INVOICE_GOODS_CARRYING_CONDITION: &str = r#"EXISTS(SELECT 1 FROM commerce_fulfillments f
       JOIN commerce_fulfillment_lines l ON l.fulfillment_id=f.id JOIN (SELECT "id","company_id","chart_id","period_id","journal_number","entry_date","currency","fx_rate_micros","source_type","source_id","memo","status","is_opening","version","created_by","posted_by","posted_at","reversed_by","reversed_at","created_at","updated_at" FROM finance_journals) j ON j.id=f.journal_id
@@ -1397,6 +1426,9 @@ pub const MARKETING_GUARD_FILE_AUTHORITY_CONDITION: &str = r#"(SELECT EXISTS(SEL
     AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=marketing_file_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=marketing_file_scope.department_id)) FROM (SELECT ?::text company_id,?::text branch_id,?::text department_id) marketing_file_scope)"#;
 pub const MARKETING_ATTACHMENT_SOURCE_ASSET_WITNESS_GUARD_CONDITION: &str = r#"(SELECT (to_jsonb(source)-'version'-'updated_at')::text witness FROM marketing_assets source WHERE source.id=? AND source.company_id=?)::jsonb=?::jsonb"#;
 pub const MARKETING_ATTACHMENT_SOURCE_CAMPAIGN_WITNESS_GUARD_CONDITION: &str = r#"(SELECT (to_jsonb(source)-'version'-'updated_at')::text witness FROM marketing_campaigns source WHERE source.id=? AND source.company_id=?)::jsonb=?::jsonb"#;
+pub const FINANCE_RD_GUARD_TRANSIT_OPEN_PERIOD_CONDITION: &str = r#"1=(SELECT count(*) FROM finance_periods WHERE company_id=? AND state='open' AND start_date<=? AND end_date>=?)"#;
+pub const FINANCE_RD_GUARD_TRANSIT_LOSS_ACCOUNT_CONDITION: &str = r#"EXISTS(SELECT 1 FROM finance_accounts WHERE id=? AND company_id=? AND chart_id=? AND category='expense' AND status='active')"#;
+pub const FINANCE_RD_GUARD_TRANSIT_LOSS_PERIOD_CONDITION: &str = r#"EXISTS(SELECT 1 FROM finance_periods WHERE id=? AND company_id=? AND state='open' AND start_date<=? AND end_date>=?)"#;
 /// Byte-exact caller-unit statements for the retired asset caller-unit
 /// JSON contract values, named so the arms below never duplicate literals.
 pub const ASSET_ATTACHMENT_VERSION_STEP_SQL: &str =
@@ -2736,6 +2768,9 @@ mod tests {
             "unknown-identifier",
             "EXISTS(SELECT 1 FROM t WHERE a=?)",
             "SELECT 1; DELETE FROM approval_instances",
+            "finance.finance_rd_guard_transit_open-period",
+            "finance.finance_rd_guard_transit_loss_period ",
+            "finance.finance_rd_transit_loss_period",
             oversized.as_str(),
         ] {
             let values = vec![json!("command-1"), json!("step-0"), json!(unknown)];
