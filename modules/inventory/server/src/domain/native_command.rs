@@ -52,29 +52,6 @@ impl NativeCommand {
             now,
         })
     }
-
-    pub fn plan<'a>(
-        &'a self,
-        statement: &'a crate::adapters::native_command_sql::NativeStatement,
-    ) -> Result<CommandPlan<'a>, BusinessError> {
-        if statement.kind != self.kind || self.values.len() != statement.bind_count {
-            return Err(invalid());
-        }
-        Ok(CommandPlan {
-            kind: statement.kind,
-            sql: statement.sql,
-            values: &self.values,
-            now: self.now,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct CommandPlan<'a> {
-    pub kind: &'a str,
-    pub sql: &'a str,
-    pub values: &'a [Value],
-    pub now: i64,
 }
 
 fn serialized_len(value: &Value) -> usize {

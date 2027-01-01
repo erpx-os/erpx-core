@@ -1,8 +1,9 @@
 use crate::adapters::native_command_sql::{NativeStatement, statement};
 use crate::domain::native_command::{
-    self, ActorScope, CommandPlan, NativeCommand, conflict, fingerprint,
+    self, ActorScope, NativeCommand, conflict, fingerprint, invalid,
 };
 use erpx_platform_shared_server::public::BusinessError;
+use serde_json::Value;
 use sqlx::PgConnection;
 use std::future::Future;
 use std::pin::Pin;
@@ -44,6 +45,31 @@ pub fn admit<'a>(
     actor.validate()?;
     actor.require(WRITE_PERMISSION)?;
     statement(&command.kind).ok_or_else(native_command::invalid)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CommandPlan<'a> {
+    pub kind: &'a str,
+    pub sql: &'a str,
+    pub values: &'a [Value],
+    pub now: i64,
+}
+
+impl NativeCommand {
+    pub fn plan<'a>(
+        &'a self,
+        statement: &'a NativeStatement,
+    ) -> Result<CommandPlan<'a>, BusinessError> {
+        if statement.kind != self.kind || self.values.len() != statement.bind_count {
+            return Err(invalid());
+        }
+        Ok(CommandPlan {
+            kind: statement.kind,
+            sql: statement.sql,
+            values: &self.values,
+            now: self.now,
+        })
+    }
 }
 
 pub fn plan<'a>(
@@ -91,6 +117,7 @@ mod tests {
 
     struct Fake {
         seen: Mutex<Vec<String>>,
+        probes: Mutex<usize>,
         receipt: Option<Receipt>,
     }
 
@@ -98,6 +125,7 @@ mod tests {
         fn new(receipt: Option<Receipt>) -> Self {
             Self {
                 seen: Mutex::new(Vec::new()),
+                probes: Mutex::new(0),
                 receipt,
             }
         }
@@ -112,6 +140,7 @@ mod tests {
             &'a mut self,
             _key: &'a str,
         ) -> NativeCommandFuture<'a, Option<Receipt>> {
+            *self.probes.lock().unwrap() += 1;
             let receipt = self.receipt.clone();
             Box::pin(async move { Ok(receipt) })
         }
@@ -206,6 +235,98 @@ mod tests {
             .is_err());
         assert!(admit(&command(), &reader).is_err());
         assert!(plan(&command(), &actor()).is_ok());
+        assert!(repo.seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn plan_rejects_kind_mismatch_with_invalid_error() {
+        let cmd = command();
+        let admitted = statement("inventory_stmt_3").unwrap();
+        assert_eq!(admitted.bind_count, cmd.values.len());
+        assert_ne!(admitted.kind, cmd.kind.as_str());
+        let error = cmd.plan(admitted).unwrap_err();
+        assert_eq!(error.code, "INVENTORY_NATIVE_COMMAND_INVALID");
+    }
+
+    #[test]
+    fn plan_rejects_missing_and_surplus_binds_with_invalid_error() {
+        let admitted = admit(&command(), &actor()).unwrap();
+        let missing = NativeCommand {
+            values: vec![json!(5), json!(10), json!("warehouse-1")],
+            ..command()
+        };
+        let error = missing.plan(admitted).unwrap_err();
+        assert_eq!(error.code, "INVENTORY_NATIVE_COMMAND_INVALID");
+        let surplus = NativeCommand {
+            values: vec![
+                json!(5),
+                json!(10),
+                json!("warehouse-1"),
+                json!("product-1"),
+                json!(15),
+            ],
+            ..command()
+        };
+        let error = surplus.plan(admitted).unwrap_err();
+        assert_eq!(error.code, "INVENTORY_NATIVE_COMMAND_INVALID");
+    }
+
+    #[test]
+    fn plan_preserves_kind_sql_values_and_now() {
+        let cmd = NativeCommand {
+            now: 42,
+            ..command()
+        };
+        let admitted = admit(&cmd, &actor()).unwrap();
+        let planned = cmd.plan(admitted).unwrap();
+        assert_eq!(planned.kind, "inventory_stmt_9");
+        assert_eq!(planned.kind, admitted.kind);
+        assert!(std::ptr::eq(planned.sql, admitted.sql));
+        assert_eq!(planned.values, cmd.values.as_slice());
+        assert!(std::ptr::eq(planned.values, cmd.values.as_slice()));
+        assert_eq!(planned.now, 42);
+        let parsed = NativeCommand::parse(
+            &json!({"kind":"inventory_stmt_9","values":[5,10,"warehouse-1","product-1"]}),
+        )
+        .unwrap();
+        assert_eq!(parsed.now, 0);
+        let planned = parsed.plan(admitted).unwrap();
+        assert_eq!(planned.kind, "inventory_stmt_9");
+        assert_eq!(planned.values, parsed.values.as_slice());
+        assert_eq!(planned.now, 0);
+    }
+
+    #[tokio::test]
+    async fn execute_rejects_malformed_bind_count_before_probe_or_mutation() {
+        let mut repo = Fake::new(Some(Receipt {
+            fingerprint: fingerprint("inventory_stmt_9", &[json!(1)]),
+            rows: 1,
+        }));
+        let missing = NativeCommand {
+            values: vec![json!(5), json!(10), json!("warehouse-1")],
+            ..command()
+        };
+        let error = execute_native_command(&missing, "key-1", &actor(), &mut repo)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "INVENTORY_NATIVE_COMMAND_INVALID");
+        assert_eq!(*repo.probes.lock().unwrap(), 0);
+        assert!(repo.seen.lock().unwrap().is_empty());
+        let surplus = NativeCommand {
+            values: vec![
+                json!(5),
+                json!(10),
+                json!("warehouse-1"),
+                json!("product-1"),
+                json!(15),
+            ],
+            ..command()
+        };
+        let error = execute_native_command(&surplus, "key-1", &actor(), &mut repo)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "INVENTORY_NATIVE_COMMAND_INVALID");
+        assert_eq!(*repo.probes.lock().unwrap(), 0);
         assert!(repo.seen.lock().unwrap().is_empty());
     }
 }
