@@ -1741,3 +1741,127 @@ async fn non_money_absent_envelope_suppressed_receipt_rolls_back_unit_postgres()
     })
     .await;
 }
+
+fn encoded_batch_values(source_id: &str) -> Vec<Value> {
+    let thai = "\u{0e01}";
+    let emoji = "\u{1f600}";
+    vec![
+        json!("co"),
+        json!(thai.repeat(100)),
+        json!(source_id),
+        json!(emoji.repeat(50)),
+        json!("2026-11-01"),
+        json!("USD"),
+        json!(2),
+        json!("10700"),
+        json!("297"),
+        Value::Null,
+        json!(false),
+        json!(1_000_000_000_000_i64),
+    ]
+}
+
+#[tokio::test]
+async fn money_batch_encoded_row_persists_retry_and_rollback_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "mwpg100-batchenc-key";
+        let thai = "\u{0e01}";
+        let emoji = "\u{1f600}";
+        let source_type = thai.repeat(100);
+        let source_id = format!("0:{}", "\u{1}".repeat(190));
+        let amount_kind = emoji.repeat(50);
+        assert_eq!(count48(&pool, &source_id).await, 0);
+        assert_eq!(ledger48(&pool, key).await, (0, 0, 0));
+        assert_eq!(totals48(&pool, "co").await, (0, "0".to_owned()));
+        assert_eq!(
+            exec48(
+                &pool,
+                "money_snapshot_batch_insert",
+                encoded_batch_values(&source_id),
+                key,
+                "maker-1",
+                "assign-maker",
+            )
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(count48(&pool, &source_id).await, 1);
+        assert_eq!(ledger48(&pool, key).await, (1, 1, 1));
+        assert_eq!(totals48(&pool, "co").await, (1, "10700".to_owned()));
+        {
+            let mut conn = pool.raw().acquire().await.unwrap();
+            let row = sqlx::query(
+                "SELECT source_type,source_id,amount_kind,currency,transaction_date::text AS day,amount_units::text AS amount,usd_units::text AS usd,captured_at FROM money_transaction_snapshots WHERE company_id=$1 AND source_id=$2",
+            )
+            .bind("co")
+            .bind(source_id.as_str())
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+            assert_eq!(row.get::<String, _>("source_type"), source_type.as_str());
+            assert_eq!(row.get::<String, _>("source_id"), source_id.as_str());
+            assert_eq!(row.get::<String, _>("amount_kind"), amount_kind.as_str());
+            assert_eq!(row.get::<String, _>("currency"), "USD");
+            assert_eq!(row.get::<String, _>("day"), "2026-11-01");
+            assert_eq!(row.get::<String, _>("amount"), "10700");
+            assert_eq!(row.get::<String, _>("usd"), "297");
+            assert_eq!(row.get::<i64, _>("captured_at"), 1_000_000_000_000_i64);
+        }
+        let retry = exec48(
+            &pool,
+            "money_snapshot_batch_insert",
+            encoded_batch_values(&source_id),
+            key,
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_unavailable48(&retry);
+        assert_eq!(count48(&pool, &source_id).await, 1);
+        assert_eq!(ledger48(&pool, key).await, (1, 1, 1));
+        assert_eq!(totals48(&pool, "co").await, (1, "10700".to_owned()));
+        let rollback_key = "mwpg100-batchenc-rollback-key";
+        let rollback_first_id = format!("1:{}", "\u{1}".repeat(190));
+        let rollback_second_id = format!("2:{}", "\u{1}".repeat(190));
+        let rollback_first = encoded_batch_values(&rollback_first_id);
+        let rollback_second = encoded_batch_values(&rollback_second_id);
+        let unit_key = rollback_key.to_owned();
+        let rolled: Result<u64, PgTransactionError<BusinessError>> =
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), move |connection| {
+                    let unit_key = unit_key.clone();
+                    let rollback_first = rollback_first.clone();
+                    let rollback_second = rollback_second.clone();
+                    Box::pin(async move {
+                        exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            rollback_first,
+                            &unit_key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        exec_on48(
+                            connection,
+                            "money_snapshot_batch_insert",
+                            rollback_second,
+                            &unit_key,
+                            "maker-1",
+                            "assign-maker",
+                        )
+                        .await?;
+                        Ok(1_u64)
+                    })
+                })
+                .await;
+        assert_conflict(&rolled);
+        assert_eq!(count48(&pool, &rollback_first_id).await, 0);
+        assert_eq!(count48(&pool, &rollback_second_id).await, 0);
+        assert_eq!(ledger48(&pool, rollback_key).await, (0, 0, 0));
+        assert_eq!(totals48(&pool, "co").await, (1, "10700".to_owned()));
+    })
+    .await;
+}
