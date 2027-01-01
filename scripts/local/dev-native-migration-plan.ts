@@ -108,12 +108,10 @@ export function listDevNativeMigrationKinds(target: DevNativeMigrationTarget): r
   return Object.freeze([...load().keys()]);
 }
 
-export function planDevNativeMigration(
+function planEntry(
   kind: string,
   values: readonly unknown[] = [],
-  target: DevNativeMigrationTarget,
 ): DevNativeMigrationPlan {
-  assertDevNativeMigrationTarget(target);
   if (typeof kind !== "string" || kind === "") fail("DEV_NATIVE_MIGRATION_KIND_REQUIRED");
   const entry = load().get(kind);
   if (!entry) fail(`DEV_NATIVE_MIGRATION_KIND_UNKNOWN:${kind}`);
@@ -137,12 +135,48 @@ export function assertDevNativeMigrationLoopback(url: URL): void {
     fail("DEV_NATIVE_MIGRATION_CONNECTION_NOT_LOOPBACK");
 }
 
+export function planDevNativeMigration(
+  kind: string,
+  values: readonly unknown[] = [],
+  target: DevNativeMigrationTarget,
+): DevNativeMigrationPlan {
+  assertDevNativeMigrationTarget(target);
+  return planEntry(kind, values);
+}
+
 export function createDevNativeMigrationPlanner(
   target: DevNativeMigrationTarget,
 ): (kind: string, values?: readonly unknown[]) => Promise<DevNativeMigrationPlan> {
   const checked = assertDevNativeMigrationTarget(target);
   return async (kind: string, values: readonly unknown[] = []): Promise<DevNativeMigrationPlan> =>
     planDevNativeMigration(kind, values, checked);
+}
+
+export type SuiteNativeMigrationTarget = Readonly<{ database: string }>;
+
+const suiteDb = /^erpx_test_[a-f0-9]{10}_(?:control(?:_read)?|h00[1-3](?:_read)?)_db$/;
+
+export function assertSuiteNativeMigrationTarget(target: SuiteNativeMigrationTarget): SuiteNativeMigrationTarget {
+  if (!target || typeof target.database !== "string" || !suiteDb.test(target.database))
+    fail("SUITE_NATIVE_MIGRATION_DATABASE_UNSUPPORTED");
+  return Object.freeze({ database: target.database });
+}
+
+export function planSuiteNativeMigration(
+  kind: string,
+  values: readonly unknown[] = [],
+  target: SuiteNativeMigrationTarget,
+): DevNativeMigrationPlan {
+  assertSuiteNativeMigrationTarget(target);
+  return planEntry(kind, values);
+}
+
+export function createSuiteNativeMigrationPlanner(
+  target: SuiteNativeMigrationTarget,
+): (kind: string, values?: readonly unknown[]) => Promise<DevNativeMigrationPlan> {
+  const checked = assertSuiteNativeMigrationTarget(target);
+  return async (kind: string, values: readonly unknown[] = []): Promise<DevNativeMigrationPlan> =>
+    planSuiteNativeMigration(kind, values, checked);
 }
 
 if (import.meta.main) {

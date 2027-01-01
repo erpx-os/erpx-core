@@ -8,6 +8,7 @@ import { migrateDatabase, refreshMigrationCoverage } from "@erpx/platform-runtim
 import type { SqlDatabase } from "@erpx/platform-runtime-server/adapters/runtime/types";
 import { assertSuiteDatabaseIdentity, createSuiteDatabases, cleanupSuiteDatabases, databaseTracks, type DatabaseSlot, type NativeFixturePlan } from './postgres-templates';
 import { startNativeAccountSsoProxy, stopNativeAccountSsoProxy, nativeStartupDiagnostic } from './native-account-sso';
+import { createSuiteNativeMigrationPlanner } from "../../scripts/local/dev-native-migration-plan";
 
 const adminUrl=process.env.ERPX_TEST_ADMIN_URL ?? 'postgresql://erpx_test_admin@127.0.0.1:5432/postgres';
 const parsedAdminUrl=new URL(adminUrl);
@@ -98,7 +99,7 @@ export async function setupDatabases(){
     // cases; those cases apply their own exact migration roots. The native
     // Account fixture never reads this slot.
     for (const name of selectedNames.filter(name => name !== 'CONTROL_READ_DB'))
-      await migrateDatabase(databases[name], databaseTracks[name]);
+      await migrateDatabase(databases[name], databaseTracks[name], undefined, createSuiteNativeMigrationPlanner({ database: `${prefix}_${name.toLowerCase()}` }));
   }
   const manifestPath=join(directory,'databases.json'),manifestDatabases=Object.fromEntries(selectedNames.map(name=>{const url=new URL(adminUrl);url.pathname=`${prefix}_${name.toLowerCase()}`;return [name,url.href];}));
   const slots=['h001','h002','h003'].filter(id=>selectedNames.includes(`${id.toUpperCase()}_DB` as DatabaseSlot)&&selectedNames.includes(`${id.toUpperCase()}_READ_DB` as DatabaseSlot)).map(id=>({id,write:`${id.toUpperCase()}_DB`,read:`${id.toUpperCase()}_READ_DB`,files:`${id.toUpperCase()}_FILES`}));
