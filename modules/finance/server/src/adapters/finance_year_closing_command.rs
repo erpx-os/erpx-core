@@ -32,10 +32,14 @@
 //!   (`package_id` FK to `finance_statement_packages`), which a
 //!   closing id cannot satisfy; this owner writes
 //!   `finance_year_closing_events` directly (FIND-1 / W-YC-EVENT).
-//! - the TS `prepareMoney` step on post builds a money-snapshot
-//!   statement and discards it (validation only); this owner runs
-//!   the same validation gate and writes no snapshot row
-//!   (FIND-2 / W-YC-MONEY).
+//! - the TS `prepareMoney` step on post discards the returned
+//!   sequencing statement after `snapshotMoney` has already
+//!   executed the snapshot insert through System; this owner
+//!   persists the same snapshot row on its own unit through the
+//!   shared money-snapshot producer. After flushing deferred
+//!   effects and verifying the saved receipt, it rechecks the
+//!   quote and snapshot so the journal, event and money roll back
+//!   together (FIND-2 / W-YC-MONEY).
 //! The post journal reuses the landed C5c posted-journal insert
 //! (`insert_posted_journal` in
 //! `finance_billing_correction_command`), inserted BEFORE the
@@ -54,7 +58,12 @@
 use super::finance_billing_correction_command::{
     insert_posted_journal, sha256_hex, JournalLineDraft,
 };
+use super::finance_deferred_effects::flush_finance_deferred_effects;
 use super::finance_owner_write_postgres::PgFinanceOwnerWriteRepository;
+use super::money_snapshot::{
+    MoneySnapshotInput, RetainedMoneySnapshot, lock_money_snapshot_sources,
+    prepare_money_snapshot,
+};
 use super::native_finance_lock_sql::{lock_statement, FINANCE_LOCK_REPORTING_REVISIONS_ROWU};
 use super::native_finance_read_sql::{
     guard_statement, read_statement, FINANCE_RD_REPORTING_SOURCE_LINES, FINANCE_RD_REPORT_TOTALS,
@@ -62,9 +71,10 @@ use super::native_finance_read_sql::{
     RD_REPORT_PROFILE, RD_REPORT_REVISION, RD_REPORT_YEAR_CLOSING,
 };
 use crate::application::finance_owner_write::{execute_command, OwnerWriteRepository};
-use crate::domain::company_money::{resolve_manual_rate, FinanceCollation};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, CommandKey, CompanyId, FailureKind};
+use erpx_platform_shared_server::public::{
+    BusinessError, Clock, CommandKey, CompanyId, FailureKind, TimestampMillis,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection, Row};
@@ -74,6 +84,14 @@ pub(crate) type Error = PgTransactionError<BusinessError>;
 const RECEIPT_KIND: &str = "finance_command_receipt";
 const MAX_SAFE: i128 = 9_007_199_254_740_991;
 const PREPARE_OPERATION: &str = "finance.year-close.prepare";
+
+struct FixedClock(TimestampMillis);
+
+impl Clock for FixedClock {
+    fn now(&self) -> TimestampMillis {
+        self.0
+    }
+}
 
 fn decide_operation(action: &str) -> String {
     format!("finance.year-close.{action}")
@@ -315,8 +333,9 @@ pub async fn lock_finance_year_closing_command_sources(c: &mut PgConnection) -> 
     sqlx::query(
         "LOCK TABLE finance_year_closings,finance_year_closing_events,finance_charts,finance_accounts,finance_accounting_profiles,finance_reporting_revisions,finance_periods,finance_journals,finance_journal_lines IN SHARE MODE",
     )
-    .execute(c)
+    .execute(&mut *c)
     .await?;
+    lock_money_snapshot_sources(c).await?;
     Ok(())
 }
 
@@ -682,14 +701,18 @@ where
     } = *p;
     let company = CompanyId::new(actor.company_id.clone()).map_err(|_| unavailable())?;
     let expected = serde_json::to_value(result).map_err(|_| unavailable())?;
+    let authority = authority_value(actor);
     let mut repository = PgFinanceOwnerWriteRepository::new(&mut *c, company);
+    repository
+        .set_actor(&actor.user_id, &actor.assignment_id)
+        .map_err(Error::from)?;
     {
         let envelope = repository.envelope_mut();
         envelope.operation = Some(operation.to_owned());
         envelope.record_id = Some(record_id.to_owned());
         envelope.request_hash = Some(request_hash.to_owned());
         envelope.result = Some(expected.clone());
-        envelope.authority = Some(authority_value(actor));
+        envelope.authority = Some(authority.clone());
     }
     let values = vec![
         json!(operation),
@@ -705,6 +728,30 @@ where
         .await
         .map_err(Error::from)?;
     if outcome.result.as_ref() != Some(&expected) {
+        return Err(unavailable());
+    }
+
+    // Execute book projections before the remaining deferred triggers.
+    // The owner result echoes the envelope. Check the actual locked row
+    // before the caller rechecks the retained quote and snapshot.
+    flush_finance_deferred_effects(c).await?;
+    let saved = sqlx::query(
+        "SELECT 1 FROM public.command_receipts \
+         WHERE command_id=$1 AND operation=$2 AND actor_id=$3 AND request_hash=$4 \
+         AND record_id=$5 AND result_json::jsonb=$6::jsonb AND created_at=$7 \
+         AND authority_json::jsonb=$8::jsonb FOR UPDATE",
+    )
+    .bind(command.as_str())
+    .bind(operation)
+    .bind(&actor.user_id)
+    .bind(request_hash)
+    .bind(record_id)
+    .bind(&expected)
+    .bind(now)
+    .bind(&authority)
+    .fetch_optional(&mut *c)
+    .await?;
+    if saved.is_none() {
         return Err(unavailable());
     }
     Ok(result.clone())
@@ -799,34 +846,51 @@ async fn lock_revision_row(c: &mut PgConnection, chart_id: &str) -> Result<(), E
     Ok(())
 }
 
-/// TS `prepareMoney` validation gate on post (FIND-2): the TS
-/// step builds a money-snapshot statement and DISCARDS it, so
-/// only its validations are observable — the hardcoded scale
-/// 2 (unreachable after the journal scale gate) and a USD
-/// manual-rate existence check for non-USD base currencies.
-/// This gate replicates the rate existence check only and
-/// writes no snapshot row. The discarded conversion result
-/// (and any malformed-quote surface) is probed (W-YC-MONEY).
-async fn money_snapshot_gate(
+/// Persist the post money snapshot (FIND-2): preparation
+/// rejects a preexisting source row, `persist` rechecks
+/// absence before inserting, and the caller retains the row
+/// and rechecks it current after the receipt. The currency
+/// detail of `MANUAL_RATE_REQUIRED` is preserved.
+async fn persist_year_closing_money(
     c: &mut PgConnection,
     company: &str,
     currency: &str,
     end_date: &str,
-) -> Result<(), Error> {
-    if currency == "USD" {
-        return Ok(());
-    }
-    let rates = super::company_money_read::company_fx_rates(c, company).await?;
-    let collation = FinanceCollation::english().map_err(|_| unavailable())?;
-    resolve_manual_rate(&rates, currency, end_date, &collation).ok_or_else(|| {
-        invalid(
-            "MANUAL_RATE_REQUIRED",
-            leak(format!(
-                "A confirmed manual {currency}/USD rate is required."
-            )),
-        )
+    closing_id: &str,
+    profit_minor: i64,
+    now: i64,
+) -> Result<RetainedMoneySnapshot, Error> {
+    let company = CompanyId::new(company.to_owned()).map_err(|_| unavailable())?;
+    let clock = FixedClock(TimestampMillis::new(now));
+    let prepared = prepare_money_snapshot(
+        c,
+        &company,
+        MoneySnapshotInput {
+            source_type: "finance_year_closing".to_owned(),
+            source_id: closing_id.to_owned(),
+            amount_kind: "profit_transfer".to_owned(),
+            transaction_date: end_date.to_owned(),
+            currency: currency.to_owned(),
+            currency_scale: Some(2),
+            amount_units: profit_minor,
+        },
+        &clock,
+    )
+    .await
+    .map_err(|error| match error {
+        PgTransactionError::Business(business)
+            if business.code == "MANUAL_RATE_REQUIRED" =>
+        {
+            invalid(
+                "MANUAL_RATE_REQUIRED",
+                leak(format!(
+                    "A confirmed manual {currency}/USD rate is required."
+                )),
+            )
+        }
+        other => other,
     })?;
-    Ok(())
+    prepared.persist(c).await
 }
 
 async fn read_chart(
@@ -1409,8 +1473,9 @@ fn post_commit_guards(
 /// expected-version, independent approver (post/reject),
 /// cancel approve recheck, post-only revision recheck,
 /// snapshot parse + transfer lines, commit guards, post
-/// journal (before the flip, FIND-3) + money gate
-/// (validation only, FIND-2), predicated update, decision
+/// journal (before the flip, FIND-3) + money snapshot
+/// retained through deferred effects and receipt verification
+/// (FIND-2), predicated update, decision
 /// event (into `finance_year_closing_events`, FIND-1),
 /// receipt. Result
 /// `{id,status,version:next,profitMinor,journalId}` with
@@ -1557,6 +1622,7 @@ pub async fn decide_year_closing(
             return Err(unavailable());
         }
     }
+    let mut retained_money: Option<RetainedMoneySnapshot> = None;
     let journal_id = if action == "post" && !lines.is_empty() {
         let memo = format!("Fiscal closing {} to {}", row.start_date, row.end_date);
         let inserted = insert_posted_journal(
@@ -1575,7 +1641,18 @@ pub async fn decide_year_closing(
             now,
         )
         .await?;
-        money_snapshot_gate(c, &actor.company_id, &base_currency, &row.end_date).await?;
+        retained_money = Some(
+            persist_year_closing_money(
+                c,
+                &actor.company_id,
+                &base_currency,
+                &row.end_date,
+                closing_id,
+                snapshot_profit,
+                now,
+            )
+            .await?,
+        );
         Some(inserted)
     } else {
         None
@@ -1623,7 +1700,7 @@ pub async fn decide_year_closing(
         journal_id,
     };
     let request_hash = fingerprint(actor, &operation, closing_id, &input_json);
-    commit_receipt(
+    let result = commit_receipt(
         c,
         &ReceiptCommit {
             actor,
@@ -1636,7 +1713,11 @@ pub async fn decide_year_closing(
             result: &result,
         },
     )
-    .await
+    .await?;
+    if let Some(retained) = retained_money {
+        retained.require_current(c).await?;
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
