@@ -5,11 +5,15 @@ mod review;
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{HeaderMap, Request, StatusCode},
+    http::{Request, StatusCode},
 };
+#[cfg(not(feature = "private-field-api"))]
+use axum::http::HeaderMap;
 use erpx_commercial_server::public::purchases::current_package_catalogue;
+use erpx_identity_access_server::public::SystemAuthenticationSecrets;
+#[cfg(not(feature = "private-field-api"))]
 use erpx_identity_access_server::public::{
-    RequestAudience, SystemAuthenticationSecrets, account_auth_router,
+    RequestAudience, account_auth_router,
     account_sso::{
         AccountSso, PostgresAccountSso, SsoPolicy, SystemSsoCryptography, account_sso_router,
     },
@@ -18,20 +22,30 @@ use erpx_identity_access_server::public::{
         WorkPermissionRequirement,
     },
 };
+#[cfg(not(feature = "private-field-api"))]
 use erpx_inventory_server::public::{
     native_command::ActorScope,
     native_transit_reads::{TransitAuthority, TransitAuthorityFuture, TransitTarget},
 };
 use erpx_platform_composition::{
     field_service_reservation_read_http::FieldServiceReadScopeHeaders,
-    http_scope::BusinessScopeSlugs,
     inventory_owner_commands_http::{
         InventoryTransferHttpTarget, inventory_transfer_http_router,
     },
     inventory_transfer_commands::InventoryTransferCommand,
+};
+#[cfg(not(feature = "private-field-api"))]
+use erpx_platform_composition::{
+    http_scope::BusinessScopeSlugs,
     native_work_roles_http::{NativeWorkRoleTarget, native_work_roles_router},
 };
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+#[cfg(feature = "private-field-api")]
+use erpx_platform_composition::private_development_api::{
+    DevelopmentApiConfiguration, DevelopmentApiRuntime, assemble_development_api,
+};
+use erpx_platform_runtime_server::public::postgres::DatabasePool;
+#[cfg(not(feature = "private-field-api"))]
+use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_client::{Context as ClientContext, Transport, TransportResponse};
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
 use erpx_supply_product_ui::port::{HttpSupplyPort, SupplyError, SupplyPort};
@@ -535,9 +549,11 @@ async fn seed_transit(pool: &DatabasePool, now: i64) {
     tx.commit().await.unwrap();
 }
 
+#[cfg(not(feature = "private-field-api"))]
 #[derive(Clone, Copy)]
 struct NoopSources;
 
+#[cfg(not(feature = "private-field-api"))]
 impl HoldingWorkSourcePreparation for NoopSources {
     fn prepare<'c>(
         &'c self,
@@ -547,12 +563,14 @@ impl HoldingWorkSourcePreparation for NoopSources {
     }
 }
 
+#[cfg(not(feature = "private-field-api"))]
 struct TestTransitAuthority {
     policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     scopes: Arc<dyn BusinessScopeSlugs>,
 }
 
+#[cfg(not(feature = "private-field-api"))]
 impl TransitAuthority for TestTransitAuthority {
     fn resolve<'a>(
         &'a self,
@@ -650,13 +668,128 @@ impl TransitAuthority for TestTransitAuthority {
     }
 }
 
+#[cfg(feature = "private-field-api")]
+#[path = "../../support/runtime/private-session-config.rs"]
+mod private_session_config;
+
+#[cfg(feature = "private-field-api")]
+fn lease_guard(database: &serde_json::Value) {
+    let token = database["leaseToken"].as_str().unwrap_or_default();
+    assert!(
+        token.len() == 32
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "transit lease token invalid"
+    );
+    let url = url::Url::parse(database["url"].as_str().unwrap_or_default()).unwrap();
+    assert!(
+        matches!(url.scheme(), "postgres" | "postgresql"),
+        "transit lease scheme invalid"
+    );
+    assert!(
+        matches!(
+            url.host_str(),
+            Some("127.0.0.1" | "localhost" | "::1")
+        ),
+        "transit lease host invalid"
+    );
+    assert!(
+        url.query().is_none() && url.fragment().is_none(),
+        "transit lease url invalid"
+    );
+    assert!(
+        url.path().trim_start_matches("/") == format!("erpx_dev_rust_{token}"),
+        "transit lease database invalid"
+    );
+}
+
+#[cfg(feature = "private-field-api")]
+async fn transit_runtime(
+    system: &review::account::System,
+) -> DevelopmentApiRuntime {
+    let mut shared = false;
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_string_lossy();
+        if key == "BETTER_AUTH_SECRET"
+            || key == "RESEND_API_KEY"
+            || key == "RESEND_FROM"
+            || (key.starts_with("ERPX_") && key != "ERPX_TEST_ADMIN_URL")
+        {
+            shared = true;
+            break;
+        }
+    }
+    assert!(
+        !shared,
+        "transit test environment must use only the leased admin configuration"
+    );
+    let truthy = |name: &str| {
+        std::env::var(name).ok().is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "true" | "1" | "yes"
+            )
+        })
+    };
+    assert!(
+        !truthy("ERPX_MINIO_REQUIRED"),
+        "transit minio must not be required"
+    );
+    assert!(
+        !truthy("ERPX_POS_STRIPE_RUNTIME_ENABLED"),
+        "transit stripe must be disabled"
+    );
+    assert!(
+        std::env::var("ERPX_MINIO_ENDPOINT")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .is_none(),
+        "transit minio endpoint must be unset"
+    );
+    let mut doc = private_session_config::document(&system.control, &system.holdings).await;
+    lease_guard(&doc["control"]);
+    lease_guard(&doc["holdings"][0]["database"]);
+    lease_guard(&doc["holdings"][1]["database"]);
+    for key in [
+        "webBundleDir",
+        "graphWebhook",
+        "financeWorkflowManifest",
+        "controlRead",
+        "readDatabase",
+        "projectionDatabase",
+        "productDatabases",
+    ] {
+        assert!(doc.get(key).is_none(), "transit test document key must be absent");
+    }
+    doc["accountBootstrap"] = true.into();
+    doc["financeJournalReads"] =
+        serde_json::json!([{"holdingId": "h001", "companyId": COMPANY}]);
+    doc["inventoryAvailabilityReads"] =
+        serde_json::json!([{"holdingId": "h001", "companyId": COMPANY}]);
+    let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();
+    assemble_development_api(
+        config,
+        system.scenario.clock.clone(),
+        Arc::new(SystemAuthenticationSecrets),
+    )
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn transit_gets_succeed_after_supported_sign_in_sso_and_work_selection() {
     review::account::with_system(|system| async move {
         let holding = system.holdings[0].clone();
         let now = review::account::fixture::account::NOW;
         seed_transit(&holding, now).await;
-        let policy_value = review::account::fixture::account::policy();
+        #[cfg(feature = "private-field-api")]
+        let runtime = transit_runtime(&system).await;
+        #[cfg(feature = "private-field-api")]
+        let router = runtime.router();
+        #[cfg(not(feature = "private-field-api"))]
+        let router = {
+            let policy_value = review::account::fixture::account::policy();
         let policy = Arc::new(policy_value.clone());
         let registry = review::account::fixture::account::holding_registry();
         let clock = system.scenario.clock.clone();
@@ -723,10 +856,12 @@ async fn transit_gets_succeed_after_supported_sign_in_sso_and_work_selection() {
             )],
         )
         .unwrap();
-        let router = account_auth_router(system.scenario.auth.clone())
-            .merge(account_sso_router(sso))
-            .merge(work_roles)
-            .merge(transit);
+            account_auth_router(system.scenario.auth.clone())
+                .merge(account_sso_router(sso))
+                .merge(work_roles)
+                .merge(transit)
+        };
+        let body = async move {
         let mut account_jar: BTreeMap<String, String> = BTreeMap::new();
         let sign_in = call(
             &router,
@@ -1257,6 +1392,19 @@ async fn transit_gets_succeed_after_supported_sign_in_sso_and_work_selection() {
         .await;
         assert_eq!(stale_version.status, StatusCode::CONFLICT, "{}", stale_version.json);
         assert_eq!(stale_version.json["error"]["code"], "WORK_CONTEXT_CHANGED");
+        };
+        #[cfg(feature = "private-field-api")]
+        {
+            let result = tokio::spawn(body).await;
+            runtime.close().await;
+            match result {
+                Ok(()) => {}
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(_) => panic!("transit test was cancelled"),
+            }
+        }
+        #[cfg(not(feature = "private-field-api"))]
+        body.await;
     })
     .await;
 }
