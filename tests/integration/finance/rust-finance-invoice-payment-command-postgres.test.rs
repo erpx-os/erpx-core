@@ -806,3 +806,108 @@ async fn invoice_and_payment_commands_write_receipts_and_replay_without_extra_ro
     })
     .await;
 }
+
+#[tokio::test]
+async fn payment_create_late_outbox_rolls_back_then_retry_replays_exactly_once() {
+    lease();
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let _ = starter(&p).await;
+        seed(&p.pool).await;
+        let mut input = pay_input("100.00");
+        input.payment_number = "RC-CMD-ROLLBACK-1".to_owned();
+        let key = "pay-cmd-rollback-001";
+        assert_no_writes(&p, key, 0, 0).await;
+        sqlx::raw_sql(
+            "CREATE SEQUENCE payment_create_outbox_fault_seen; \
+             CREATE FUNCTION payment_create_outbox_fault() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN PERFORM nextval('payment_create_outbox_fault_seen'); \
+             RAISE EXCEPTION 'PAYMENT_CREATE_LATE_OUTBOX_FAULT' USING ERRCODE='23514'; \
+             RETURN NULL; END; $$; \
+             CREATE TRIGGER payment_create_outbox_fault AFTER INSERT ON outbox_events \
+             FOR EACH ROW WHEN (NEW.event_type='finance.payment.create' AND NEW.command_id='pay-cmd-rollback-001') \
+             EXECUTE FUNCTION payment_create_outbox_fault()",
+        )
+        .execute(p.pool.raw())
+        .await
+        .unwrap();
+        let failed = payment(&p, key, &input).await;
+        assert!(failed.is_err(), "late outbox fault must fail create_payment");
+        let reached: bool =
+            sqlx::query_scalar("SELECT is_called FROM payment_create_outbox_fault_seen")
+                .fetch_one(p.pool.raw())
+                .await
+                .unwrap();
+        assert!(reached, "payment-create outbox trigger never fired");
+        sqlx::raw_sql(
+            "DROP TRIGGER payment_create_outbox_fault ON outbox_events; \
+             DROP FUNCTION payment_create_outbox_fault(); DROP SEQUENCE payment_create_outbox_fault_seen",
+        )
+        .execute(p.pool.raw())
+        .await
+        .unwrap();
+        assert_no_writes(&p, key, 0, 0).await;
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*) FROM finance_payments WHERE payment_number=$1",
+                "RC-CMD-ROLLBACK-1"
+            )
+            .await,
+            0
+        );
+        let paid = payment(&p, key, &input).await.unwrap();
+        assert_eq!(paid.amount, "100.00");
+        assert_eq!(paid.status, "draft");
+        assert_eq!(paid.version, 1);
+        check_receipt(&p, key, "finance.payment.create", key).await;
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*) FROM finance_payments WHERE payment_number=$1",
+                "RC-CMD-ROLLBACK-1"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='finance_payment' AND source_id=$1 AND amount_kind='requested'",
+                &paid.id
+            )
+            .await,
+            1
+        );
+        let replayed = payment(&p, key, &input).await.unwrap();
+        assert_eq!(replayed, paid);
+        assert_eq!(
+            count_all(
+                &p,
+                "SELECT count(*) FROM finance_payments WHERE company_id='company'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*) FROM finance_payments WHERE payment_number=$1",
+                "RC-CMD-ROLLBACK-1"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &p,
+                "SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='finance_payment' AND source_id=$1 AND amount_kind='requested'",
+                &paid.id
+            )
+            .await,
+            1
+        );
+        check_receipt(&p, key, "finance.payment.create", key).await;
+    })
+    .await;
+}
