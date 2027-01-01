@@ -2203,7 +2203,7 @@ it('dispatches registered workflow approvals reads to the native owner', async (
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
-it('forwards supply procurement with server stamps, bills and transit without injected context user while leave and supplier-bill policy still receive it', async () => {
+it('forwards supply procurement with server stamps, bills without injected context user, and transit with session-derived user and modules while leave and supplier-bill policy still receive it', async () => {
   await free(3104);
   const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-supply-injection-dispatch-')));
   const calls: Array<{ assignment?: string; company?: string; method?: string; modules?: string; permissions?: string; revision?: string; transport?: string; url?: string; user?: string }> = [];
@@ -2263,7 +2263,7 @@ it('forwards supply procurement with server stamps, bills and transit without in
     expect((await send(acme, transit, 'GET')).status).toBe(200);
     expect((await send(acme, transit + '/bogus-557', 'GET')).status).toBe(200);
     expect((await send(acme, transit + '/transit-1/dispatch', 'POST', { 'Idempotency-Key': 'transit-dispatch-557' })).status).toBe(200);
-    expect(contextCalls).toBe(4);
+    expect(contextCalls).toBe(7);
     expect(workRolesCalls).toBe(4);
     expect(calls).toEqual([
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', permissions: 'commerce.read,commerce.purchase', revision: '1', transport: 'public', url: rfqs, user: 'native-user' },
@@ -2273,9 +2273,9 @@ it('forwards supply procurement with server stamps, bills and transit without in
       { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', permissions: 'commerce.read,commerce.purchase', revision: '1', transport: 'public', url: rfqs, user: 'native-user' },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: transit, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: transit + '/bogus-557', user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: transit + '/transit-1/dispatch', user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', permissions: undefined, revision: '1', transport: 'public', url: transit, user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', permissions: undefined, revision: '1', transport: 'public', url: transit + '/bogus-557', user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: 'procurement,supply', permissions: undefined, revision: '1', transport: 'public', url: transit + '/transit-1/dispatch', user: 'native-user' },
     ]);
     const leave = '/api/v1/holdings/acme/leave/summary';
     const policy = bills + '/policy';
@@ -2289,7 +2289,7 @@ it('forwards supply procurement with server stamps, bills and transit without in
       { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: 'procurement,supply', revision: '1', transport: 'public', url: policy, user: 'native-user' },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: bills + '/bogus-557', user: 'native-user' },
     ]);
-    expect(contextCalls).toBe(8);
+    expect(contextCalls).toBe(11);
     expect(workRolesCalls).toBe(4);
     expect((await send(northstar, rfqs, 'GET')).status).toBe(404);
     expect(calls).toHaveLength(14);

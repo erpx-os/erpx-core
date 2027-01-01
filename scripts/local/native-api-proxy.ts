@@ -806,6 +806,8 @@ export function nativeHoldingRouteUnavailable(res: ServerResponse, resource: Dir
     return nativeApiError(res, 503, "NATIVE_ATTACHMENT_WRITER_UNAVAILABLE", "The native file writer is unavailable.");
   if (resource === 'agents')
     return nativeApiError(res, 503, "NATIVE_AGENT_UNAVAILABLE", "The native Agent service is unavailable.");
+  if (resource === 'stock-transit')
+    return nativeApiError(res, 503, "INVENTORY_TRANSIT_UNAVAILABLE", "The native Inventory transit service is unavailable.");
   if (resource === 'assets')
     return nativeApiError(res, 503, "NATIVE_ASSETS_UNAVAILABLE", "The native Assets service is unavailable.");
   if (resource === 'maintenance' || resource === 'maintenance/plans')
@@ -878,7 +880,8 @@ export async function proxyNativeApi(options: { base: URL; environment?: NodeJS.
   const customerAccessCommand = customerAccess && req.method === "POST";
   const signedDirectRoute = withdrawal || staffWork || assetCommand || maintenance || customerAccess ||
     directHoldingResource === "customer-reviews/counts" || directHoldingResource === "finance" ||
-    directHoldingResource === "finance-project-cost-sources" || directHoldingResource === "agents";
+    directHoldingResource === "finance-project-cost-sources" || directHoldingResource === "agents" ||
+    directHoldingResource === "stock-transit";
   const transferDetailDirect = !directHoldingResource && req.method === "POST"
     && /^\/api\/v1\/holdings\/[^/]+\/inventory\/native-transfer-detail\/read$/.test(apiPath);
   if (withdrawal) {

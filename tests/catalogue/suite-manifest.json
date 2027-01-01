@@ -214071,6 +214071,35 @@
       "packages": [
         "@erpx/platform-contracts"
       ]
+    },
+    {
+      "id": "shared.testing.native-api-proxy-transit-preconditions.unit",
+      "lane": "unit",
+      "owner": "shared.testing",
+      "modules": [
+        "inventory"
+      ],
+      "files": [
+        "tests/unit/shared.testing/native-api-proxy-transit-preconditions.test.ts"
+      ],
+      "verificationInputs": [
+        "scripts/local/native-api-proxy.ts"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "The gateway must resolve the Transit session context itself, deny forged or stale browser stamps with zero upstream calls, and fail closed when anonymous or the session is invalid."
+      },
+      "apps": [
+        "supply"
+      ],
+      "packages": [
+        "@erpx/platform-contracts"
+      ]
     }
   ]
 }
