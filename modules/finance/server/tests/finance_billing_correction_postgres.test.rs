@@ -4904,3 +4904,328 @@ async fn billing_refund_confirm_foreign_credit_guard_rollback_retry_replay_postg
     })
     .await;
 }
+
+#[tokio::test]
+async fn billing_correction_post_notification_fault_rollback_retry_replay_postgres_legs() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let base = baseline_counts(&pool).await;
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let mut tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_billing_correction_command_sources(&mut tx)
+            .await
+            .unwrap();
+        let prepared = prepare_billing_correction(
+            &mut tx,
+            &maker(),
+            &write_facts(),
+            &CommandKey::new("bcfault05-prep-001").unwrap(),
+            "bill-1",
+            &correction_input(),
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.status, "draft");
+        assert_eq!(prepared.version, 1);
+        let after_prepare = counts_in_tx(&mut tx).await;
+        assert_eq!(after_prepare.0, base.0 + 1);
+        assert_eq!(after_prepare.5, base.5 + 1);
+        sqlx::query(
+            "INSERT INTO money_transaction_snapshots(company_id,source_type,source_id,amount_kind,transaction_date,currency,currency_scale,amount_units,usd_units,fx_rate_id,used_latest_fallback,captured_at) VALUES('co','finance_invoice','inv-1','total','2026-01-15'::date,'THB',2,10000::numeric,10000::numeric,NULL,false,1)",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-bcfault05','co','THB','2026-01-01',36,'maker-1',1,'')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let invoice_before: (String, i64, i64, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor,base_outstanding_minor,version::bigint FROM finance_invoices WHERE id='inv-1'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            invoice_before,
+            ("partially_paid".to_owned(), 6000, 6000, 2)
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE FUNCTION billing_refund_notification_fault05() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'BILLING_REFUND_NOTIFICATION_FAULT' USING ERRCODE='23514'; END; $$; CREATE TRIGGER billing_refund_notification_fault05 BEFORE INSERT ON staff_notifications FOR EACH ROW WHEN (NEW.record_id='{}' AND NEW.company_id='co') EXECUTE FUNCTION billing_refund_notification_fault05();",
+            format!("refund-{}", prepared.id)
+        )))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let post_key = CommandKey::new("bcfault05-post-001").unwrap();
+        sqlx::raw_sql("SAVEPOINT billing_notification_fault_guard")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let fault_error = post_billing_correction(
+            &mut tx,
+            &approver(),
+            &approve_facts(),
+            &post_key,
+            &prepared.id,
+            &BillingCorrectionDecisionInput {
+                expected_version: 1,
+                reason: "Reviewed full credit, corrected price and retained actual refund".to_owned(),
+            },
+            20,
+        )
+        .await
+        .err()
+        .unwrap();
+        match &fault_error {
+            PgTransactionError::Persistence(error) => {
+                assert_eq!(error.code, "POSTGRES_OPERATION_FAILED");
+                assert_eq!(error.sql_state(), Some("23514"));
+            }
+            PgTransactionError::Business(error) => {
+                panic!("unexpected business fault {}", error.code)
+            }
+        }
+        sqlx::raw_sql("ROLLBACK TO SAVEPOINT billing_notification_fault_guard")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::raw_sql("RELEASE SAVEPOINT billing_notification_fault_guard")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "DROP TRIGGER billing_refund_notification_fault05 ON staff_notifications; DROP FUNCTION billing_refund_notification_fault05();",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(counts_in_tx(&mut tx).await, after_prepare);
+        let correction_after_fault: (String, i64) = sqlx::query_as(
+            "SELECT status,version::bigint FROM finance_billing_corrections WHERE id=$1",
+        )
+        .bind(&prepared.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(correction_after_fault, ("draft".to_owned(), 1));
+        let invoice_after_fault: (String, i64, i64, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor,base_outstanding_minor,version::bigint FROM finance_invoices WHERE id='inv-1'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(invoice_after_fault, invoice_before);
+        let refund_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_refund_obligations WHERE id=$1",
+        )
+        .bind(format!("refund-{}", prepared.id))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(refund_count, 0);
+        let notification_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE id LIKE 'bcfault05-post-001-%'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(notification_count, 0);
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='bcfault05-post-001'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count, 0);
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_events WHERE command_id='bcfault05-post-001'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 0);
+        let outbox_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE command_id='bcfault05-post-001'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(outbox_count, 0);
+        let evidence_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM decision_evidence WHERE command_id='bcfault05-post-001'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(evidence_count, 0);
+        let journal_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE source_type='business_billing_credit' AND source_id=$1",
+        )
+        .bind(&prepared.id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(journal_count, 0);
+        let run_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_business_billing_runs WHERE parent_run_id='bill-1'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(run_count, 0);
+        let posted = post_billing_correction(
+            &mut tx,
+            &approver(),
+            &approve_facts(),
+            &post_key,
+            &prepared.id,
+            &BillingCorrectionDecisionInput {
+                expected_version: 1,
+                reason: "Reviewed full credit, corrected price and retained actual refund".to_owned(),
+            },
+            20,
+        )
+        .await
+        .unwrap();
+        assert_eq!(posted.id, prepared.id);
+        assert_eq!(posted.status, "posted");
+        assert_eq!(posted.version, 2);
+        assert_eq!(posted.credited_minor, 6000);
+        assert_eq!(posted.refund_minor, 4000);
+        assert_eq!(
+            posted.refund_id,
+            Some(format!("refund-{}", prepared.id))
+        );
+        let posted_counts = counts_in_tx(&mut tx).await;
+        let replayed = post_billing_correction(
+            &mut tx,
+            &approver(),
+            &approve_facts(),
+            &post_key,
+            &prepared.id,
+            &BillingCorrectionDecisionInput {
+                expected_version: 1,
+                reason: "Reviewed full credit, corrected price and retained actual refund".to_owned(),
+            },
+            20,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.id, posted.id);
+        assert_eq!(replayed.status, posted.status);
+        assert_eq!(replayed.version, posted.version);
+        assert_eq!(replayed.credit_journal_id, posted.credit_journal_id);
+        assert_eq!(replayed.replacement_bill_id, posted.replacement_bill_id);
+        assert_eq!(replayed.credited_minor, posted.credited_minor);
+        assert_eq!(replayed.refund_minor, posted.refund_minor);
+        assert_eq!(replayed.refund_id, posted.refund_id);
+        assert_eq!(counts_in_tx(&mut tx).await, posted_counts);
+        let conflict_error = post_billing_correction(
+            &mut tx,
+            &approver(),
+            &approve_facts(),
+            &post_key,
+            &prepared.id,
+            &BillingCorrectionDecisionInput {
+                expected_version: 1,
+                reason: "Different reviewed reason for the same command".to_owned(),
+            },
+            20,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error_code(&conflict_error), "IDEMPOTENCY_CONFLICT");
+        assert_eq!(counts_in_tx(&mut tx).await, posted_counts);
+        let invoice_after_post: (String, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor FROM finance_invoices WHERE id='inv-1'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(invoice_after_post, ("paid".to_owned(), 0));
+        let obligation: (String, i64, i64, String) = sqlx::query_as(
+            "SELECT direction,amount_minor,outstanding_minor,billing_correction_id FROM finance_refund_obligations WHERE id=$1",
+        )
+        .bind(format!("refund-{}", prepared.id))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            obligation,
+            ("outgoing".to_owned(), 4000, 4000, prepared.id.clone())
+        );
+        let notifications: Vec<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT id,user_id,record_type,record_id,message FROM staff_notifications WHERE record_id=$1 ORDER BY user_id",
+        )
+        .bind(format!("refund-{}", prepared.id))
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            notifications,
+            vec![
+                (
+                    "bcfault05-post-001-approver-2".to_owned(),
+                    "approver-2".to_owned(),
+                    "refund".to_owned(),
+                    format!("refund-{}", prepared.id),
+                    "Reviewed billing credit requires independent refund beneficiary approval".to_owned(),
+                ),
+                (
+                    "bcfault05-post-001-manager-1".to_owned(),
+                    "manager-1".to_owned(),
+                    "refund".to_owned(),
+                    format!("refund-{}", prepared.id),
+                    "Reviewed billing credit requires independent refund beneficiary approval".to_owned(),
+                ),
+                (
+                    "bcfault05-post-001-owner-1".to_owned(),
+                    "owner-1".to_owned(),
+                    "refund".to_owned(),
+                    format!("refund-{}", prepared.id),
+                    "Reviewed billing credit requires independent refund beneficiary approval".to_owned(),
+                ),
+            ]
+        );
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='bcfault05-post-001'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count, 1);
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_events WHERE command_id='bcfault05-post-001'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 1);
+        let outbox_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE command_id='bcfault05-post-001'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(outbox_count, 1);
+        let obligation_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_refund_obligations WHERE id=$1",
+        )
+        .bind(format!("refund-{}", prepared.id))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(obligation_count, 1);
+        tx.rollback().await.unwrap();
+        assert_eq!(baseline_counts(&pool).await, base);
+    })
+    .await;
+}
