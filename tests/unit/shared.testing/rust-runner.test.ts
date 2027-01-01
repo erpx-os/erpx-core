@@ -55,7 +55,8 @@ describe('Rust catalogue and source selection', () => {
     for(const environment of overrides){
       expect(()=>cargoChildEnvironment({...provider,provider:{...provider.provider!,environment}},original)).toThrow('CI_CARGO_PROFILE');
     }
-    for(const environment of [{SCCACHE_CACHE_SIZE:'10G'},{CARGO_PROFILE_DEV_INCREMENTAL:'false'},{CARGO_PROFILE_TEST_INCREMENTAL:'false'}]){
+    const allowed:Record<string,string>[]=[{SCCACHE_CACHE_SIZE:'10G'},{CARGO_PROFILE_DEV_INCREMENTAL:'false'},{CARGO_PROFILE_TEST_INCREMENTAL:'false'}];
+    for(const environment of allowed){
       expect(()=>cargoChildEnvironment({...provider,provider:{...provider.provider!,environment}},original)).not.toThrow();
     }
     expect(cargoChildEnvironment(nativeSuite(),{CARGO_INCREMENTAL:'1',CARGO_PROFILE_DEV_DEBUG:'2'})).toMatchObject({CARGO_INCREMENTAL:'1',CARGO_PROFILE_DEV_DEBUG:'2'});

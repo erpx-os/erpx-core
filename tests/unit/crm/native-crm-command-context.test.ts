@@ -41,7 +41,7 @@ it('routes CRM POSTs as crm-command and refuses unstamped or stale writes before
   expect(holdingNativeCutoverPath('/api/v1/holdings/acme/crm/activities', 'acme', 'POST')).toBe('crm-command');
   expect(holdingNativeCutoverPath(endpoint, 'acme', 'GET')).toBeUndefined();
 
-  const calls: Array<{ method?: string; path?: string; body: string; revision?: string; company?: string; assignment?: string; assignmentVersion?: string }> = [];
+  const calls: Array<{ method?: string; path?: string; body: string; revision?: string | string[]; company?: string | string[]; assignment?: string | string[]; assignmentVersion?: string | string[] }> = [];
   const owner = createServer((req, res) => {
     if (req.url?.startsWith('/internal/session-context?')) {
       res.setHeader('content-type', 'application/json');
