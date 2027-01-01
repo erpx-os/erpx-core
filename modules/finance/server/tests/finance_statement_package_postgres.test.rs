@@ -1665,6 +1665,235 @@ async fn yc_suppressed_counts(pool: &Pool, key: &str) -> (i64, i64, i64, i64) {
     (receipts, audit, outbox, events)
 }
 
+async fn yc_suppressed_trigger_count(pool: &Pool) -> i64 {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_trigger t JOIN pg_inherits i ON i.inhrelid = t.tgrelid JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = 'command_receipts' AND t.tgname = 'yrzero22_suppress_receipt_trigger' AND NOT t.tgisinternal",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap()
+}
+
+async fn yc_install_suppressed_receipt(pool: &Pool) {
+    let partitions = yc_receipt_partitions(pool).await;
+    let mut conn = pool.raw().acquire().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE OR REPLACE FUNCTION yrzero22_suppress_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "DO $$ DECLARE r record; BEGIN FOR r IN SELECT inhrelid::regclass::text AS relation FROM pg_inherits WHERE inhparent = 'command_receipts'::regclass LOOP EXECUTE format('DROP TRIGGER IF EXISTS yrzero22_suppress_receipt_trigger ON %s', r.relation); END LOOP; END $$",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "DO $$ DECLARE r record; BEGIN FOR r IN SELECT inhrelid::regclass::text AS relation FROM pg_inherits WHERE inhparent = 'command_receipts'::regclass LOOP EXECUTE format('CREATE TRIGGER yrzero22_suppress_receipt_trigger BEFORE INSERT ON %s FOR EACH ROW EXECUTE FUNCTION yrzero22_suppress_receipt()', r.relation); END LOOP; END $$",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    assert_eq!(
+        yc_suppressed_trigger_count(pool).await,
+        partitions.len() as i64
+    );
+}
+
+async fn yc_drop_suppressed_receipt(pool: &Pool) {
+    let partitions = yc_receipt_partitions(pool).await;
+    assert_eq!(
+        yc_suppressed_trigger_count(pool).await,
+        partitions.len() as i64
+    );
+    let mut conn = pool.raw().acquire().await.unwrap();
+    sqlx::raw_sql(
+        "DO $$ DECLARE r record; BEGIN FOR r IN SELECT inhrelid::regclass::text AS relation FROM pg_inherits WHERE inhparent = 'command_receipts'::regclass LOOP EXECUTE format('DROP TRIGGER yrzero22_suppress_receipt_trigger ON %s', r.relation); END LOOP; END $$",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    assert_eq!(yc_suppressed_trigger_count(pool).await, 0);
+    let mut conn = pool.raw().acquire().await.unwrap();
+    sqlx::raw_sql("DROP FUNCTION yrzero22_suppress_receipt()")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+}
+
+async fn yc_receipt_probe(pool: &Pool, key: &str, record_id: &str) -> u64 {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let result = sqlx::query(
+        "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(command_id) DO NOTHING",
+    )
+    .bind(key)
+    .bind("finance.year-close.post")
+    .bind("checker-1")
+    .bind(sha256_hex(key))
+    .bind(record_id)
+    .bind("{}")
+    .bind(20_i64)
+    .bind("{\"role\":\"finance_maker\",\"assignmentId\":\"assign-checker\",\"companyId\":\"co\",\"branchId\":null,\"departmentId\":null}")
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    result.rows_affected()
+}
+
+#[tokio::test]
+async fn year_closing_post_suppressed_receipt_rolls_back_then_retry_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let mut conn = pool.raw().acquire().await.unwrap();
+        sqlx::query(
+            "INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-thb-1','co','THB','2026-01-01',36,'maker-1',1,'')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        drop(conn);
+        let maker_actor = yc_actor("maker-1", "assign-maker");
+        let checker_actor = yc_actor("checker-1", "assign-checker");
+        let prepared = yc_prepare_once(
+            &pool,
+            &CommandKey::new("year-prepare-2201").unwrap(),
+            &maker_actor,
+            &yc_write_facts(),
+            &yc_input("Fiscal year closing preparation evidence"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.id, "year-closing-year-prepare-2201");
+        assert_eq!(prepared.status, "draft");
+        assert_eq!(prepared.version, 1);
+        assert_eq!(prepared.profit_minor, 5000);
+        let draft = closing_row(&pool, &prepared.id).await;
+        assert_eq!(draft["status"], "draft");
+        assert!(draft["journal_id"].is_null());
+        assert_eq!(fiscal_journal_count(&pool).await, 0);
+        let post_key = CommandKey::new("year-post-2200001").unwrap();
+        assert_eq!(
+            yc_suppressed_counts(&pool, post_key.as_str()).await,
+            (0, 0, 0, 0)
+        );
+        yc_install_suppressed_receipt(&pool).await;
+        let witness_key = CommandKey::new("year-post-2200001-witness").unwrap();
+        assert_eq!(
+            yc_receipt_probe(&pool, witness_key.as_str(), &prepared.id).await,
+            0
+        );
+        assert_eq!(
+            yc_suppressed_counts(&pool, witness_key.as_str()).await,
+            (0, 0, 0, 0)
+        );
+        let failed = yc_decide_once(
+            &pool,
+            &post_key,
+            &checker_actor,
+            &yc_approve_facts(),
+            &prepared.id,
+            "post",
+            &yc_decision(1, "Independent review posted the fiscal closing"),
+        )
+        .await;
+        assert_eq!(
+            yc_receipt_probe(&pool, witness_key.as_str(), &prepared.id).await,
+            0
+        );
+        yc_drop_suppressed_receipt(&pool).await;
+        assert_eq!(
+            yc_receipt_probe(&pool, witness_key.as_str(), &prepared.id).await,
+            1
+        );
+        let mut conn = pool.raw().acquire().await.unwrap();
+        sqlx::query("DELETE FROM command_receipts WHERE command_id=$1")
+            .bind(witness_key.as_str())
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+        let failed_error = failed.as_ref().err().unwrap();
+        assert_eq!(
+            error_code(failed_error),
+            "FINANCE_YEAR_CLOSING_COMMAND_UNAVAILABLE"
+        );
+        assert_eq!(
+            error_message(failed_error),
+            "The year closing command is unavailable."
+        );
+        match failed_error {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.kind, FailureKind::Unavailable);
+                assert_eq!(error.code, "FINANCE_YEAR_CLOSING_COMMAND_UNAVAILABLE");
+            }
+            PgTransactionError::Persistence(_) => {
+                panic!("suppressed receipt failure must be business UNAVAILABLE")
+            }
+        }
+        let after_failure = closing_row(&pool, &prepared.id).await;
+        assert_eq!(after_failure, draft);
+        assert_eq!(after_failure["status"], "draft");
+        assert_eq!(after_failure["version"].as_i64(), Some(1));
+        assert!(after_failure["journal_id"].is_null());
+        assert_eq!(fiscal_journal_count(&pool).await, 0);
+        assert_eq!(money_snapshot_count(&pool, &prepared.id).await, 0);
+        assert_eq!(
+            yc_suppressed_counts(&pool, post_key.as_str()).await,
+            (0, 0, 0, 0)
+        );
+        let posted = yc_decide_once(
+            &pool,
+            &post_key,
+            &checker_actor,
+            &yc_approve_facts(),
+            &prepared.id,
+            "post",
+            &yc_decision(1, "Independent review posted the fiscal closing"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(posted.id, prepared.id);
+        assert_eq!(posted.status, "posted");
+        assert_eq!(posted.version, 2);
+        assert_eq!(posted.profit_minor, 5000);
+        assert_eq!(
+            posted.journal_id.as_deref(),
+            Some("journal-year-post-2200001")
+        );
+        let row = closing_row(&pool, &prepared.id).await;
+        assert_eq!(row["status"], "posted");
+        assert_eq!(row["version"].as_i64(), Some(2));
+        assert_eq!(row["reviewed_by"], "checker-1");
+        assert_eq!(row["journal_id"], "journal-year-post-2200001");
+        assert_eq!(fiscal_journal_count(&pool).await, 1);
+        assert_eq!(
+            yc_suppressed_counts(&pool, post_key.as_str()).await,
+            (1, 1, 1, 1)
+        );
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let lines: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=$1 ORDER BY ordinal",
+        )
+        .bind(posted.journal_id.as_deref().unwrap())
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                ("acc-revenue".to_owned(), 7000, 0),
+                ("acc-expense".to_owned(), 0, 2000),
+                ("acc-capital".to_owned(), 0, 5000),
+            ]
+        );
+    })
+    .await;
+}
+
 async fn yc_receipt_partitions(pool: &Pool) -> Vec<String> {
     let partitions: Vec<String> = {
         let mut conn = pool.raw().acquire().await.unwrap();
