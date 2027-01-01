@@ -271,20 +271,31 @@ if (import.meta.main) {
 /** Read both sides of a candidate without switching the shared checkout. */
 export function loadRevisionWorkspaceGraph(revision: string, root = repositoryRoot): WorkspaceGraph {
   const sha = execFileSync('git', ['rev-parse', '--verify', `${revision}^{commit}`], { cwd: root, encoding: 'utf8' }).trim();
-  const entries = execFileSync('git', ['ls-tree', '-rz', sha], { cwd: root, encoding: 'utf8', maxBuffer:64*1024*1024 }).split('\0').filter(Boolean).map(row => {
+  const entries = execFileSync('git', ['ls-tree', '-rz', '-l', sha], { cwd: root, encoding: 'utf8', maxBuffer:64*1024*1024 }).split('\0').filter(Boolean).map(row => {
     const separator = row.indexOf('\t');
-    return { file: row.slice(separator + 1), symlink: row.startsWith('120000 ') };
+    return { file: row.slice(separator + 1), symlink: row.startsWith('120000 '), size: Number(row.slice(0, separator).split(/\s+/).at(-1)) };
   });
   function read(tree:typeof entries,roots:readonly string[]=[]) {
     const paths=tree.map(({file})=>file);
     if(paths.some(file=>/[\r\n]/.test(file)))throw new Error('UNSUPPORTED_GIT_SOURCE_NAME');
-    const contents=execFileSync('git',['cat-file','--batch'],{cwd:root,input:paths.map(file=>`${sha}:${file}\n`).join(''),maxBuffer:512*1024*1024});
-    const files=new Map<string,string>();let offset=0;
-    for(const {file,symlink}of tree){
-      const end=contents.indexOf(10,offset),metadata=contents.subarray(offset,end).toString().split(' '),size=Number(metadata.at(-1));
-      if(metadata[1]!=='blob'||!Number.isSafeInteger(size))throw new Error(`GIT_SOURCE_UNREADABLE:${file}`);
-      offset=end+1;files.set(file,graphContent(file,contents.subarray(offset,offset+size),symlink,!workspacePath(file)&&declaredCargoResource(file,roots)));offset+=size+1;
+    const files=new Map<string,string>();let chunk:typeof tree=[],bytes=0;
+    const flush=()=>{
+      if(!chunk.length)return;
+      const contents=execFileSync('git',['cat-file','--batch'],{cwd:root,input:chunk.map(({file})=>`${sha}:${file}\n`).join(''),maxBuffer:bytes+chunk.reduce((total,{file})=>total+file.length+512,8192)});
+      let offset=0;
+      for(const {file,symlink}of chunk){
+        const end=contents.indexOf(10,offset),metadata=contents.subarray(offset,end).toString().split(' '),size=Number(metadata.at(-1));
+        if(metadata[1]!=='blob'||!Number.isSafeInteger(size))throw new Error(`GIT_SOURCE_UNREADABLE:${file}`);
+        offset=end+1;files.set(file,graphContent(file,contents.subarray(offset,offset+size),symlink,!workspacePath(file)&&declaredCargoResource(file,roots)));offset+=size+1;
+      }
+      chunk=[];bytes=0;
+    };
+    for(const entry of tree){
+      const size=Number.isSafeInteger(entry.size)&&entry.size>=0?entry.size:0;
+      if(chunk.length&&bytes+size>16*1024*1024)flush();
+      chunk.push(entry);bytes+=size;
     }
+    flush();
     return files;
   }
   const manifests=read(entries.filter(({file,symlink})=>!symlink&&file.endsWith('/Cargo.toml')&&workspacePath(file)));
