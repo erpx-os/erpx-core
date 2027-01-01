@@ -1012,7 +1012,7 @@ async fn year_closing_post_outbox_failure_rolls_back_then_retry_postgres() {
         .await;
         assert_eq!(
             error_code(failed.as_ref().err().unwrap()),
-            "FINANCE_OWNER_WRITE_UNAVAILABLE"
+            "FINANCE_YEAR_CLOSING_COMMAND_UNAVAILABLE"
         );
         let after_failure = closing_row(&pool, &prepared.id).await;
         assert_eq!(after_failure["status"], "draft");
