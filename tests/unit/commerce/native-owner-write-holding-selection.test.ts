@@ -25,7 +25,8 @@ beforeAll(async () => {
     req.on('end', () => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
-      requests.push({ url: url.pathname, host: req.headers.host, origin: req.headers.origin, company: req.headers['x-erpx-context-company'], body });
+      const company = req.headers['x-erpx-context-company'];
+      requests.push({ url: url.pathname, host: req.headers.host, origin: req.headers.origin, company: Array.isArray(company) ? company[0] : company, body });
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ data: { id: String(body.recordId), kind: String(body.kind) } }));
     });

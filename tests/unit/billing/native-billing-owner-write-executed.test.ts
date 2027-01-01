@@ -4,6 +4,7 @@
 // its page/snapshot pair). No client, no retry, no statement fallback;
 // each page is capped at 500 rows by SQL.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { QueryResult } from "pg";
 
 const nativeRequest = vi.hoisted(() => vi.fn());
 const incomingHeaders = vi.hoisted(() =>
@@ -232,7 +233,7 @@ describe("nativeBillingOwnerExecutedQuery (R1 evidence kinds)", () => {
 describe("statement mode is unchanged (caller transaction isolation)", () => {
   it("nativeBillingOwnerQuery executes the owner statement once through the caller client", async () => {
     fixture({ sql: "SELECT $1 AS id", values: ["source-1"] });
-    const client = { query: vi.fn(async () => ({ rows: [{ id: "source-1" }], rowCount: 1 })) };
+    const client = { query: vi.fn(async (_sql: string, _values: readonly unknown[]): Promise<QueryResult> => ({ command: "SELECT", rowCount: 1, oid: 0, fields: [], rows: [{ id: "source-1" }] })) };
     const result = await nativeBillingOwnerQuery(client, "billing_rd_evidence_sources", []);
     expect(result.rows).toEqual([{ id: "source-1" }]);
     expect(client.query).toHaveBeenCalledTimes(1);
@@ -241,7 +242,7 @@ describe("statement mode is unchanged (caller transaction isolation)", () => {
 
   it("nativeBillingOwnerQuery still rejects executed {rows} replies and never touches the client", async () => {
     fixture({ rows: [{ id: "source-1" }] });
-    const client = { query: vi.fn(async () => ({ rows: [], rowCount: 0 })) };
+    const client = { query: vi.fn(async (_sql: string, _values: readonly unknown[]): Promise<QueryResult> => ({ command: "SELECT", rowCount: 0, oid: 0, fields: [], rows: [] })) };
     await expect(
       nativeBillingOwnerQuery(client, "billing_rd_evidence_sources", []),
     ).rejects.toMatchObject({ status: 503, code: "NATIVE_BILLING_RESPONSE_INVALID" });
