@@ -495,3 +495,312 @@ async fn records_and_procurement_linkage_matches_original_typescript_and_detects
         let rollback:(Option<String>,i64,i64,i64)=sqlx::query_as("SELECT (SELECT purchase_order_id FROM employee_requests WHERE id='req-late'),(SELECT count(*) FROM command_receipts WHERE command_id='linkage-drift-command'),(SELECT count(*) FROM audit_events WHERE command_id='linkage-drift-command'),(SELECT count(*) FROM outbox_events WHERE command_id='linkage-drift-command')").fetch_one(db.raw()).await.unwrap();assert_eq!(rollback,(None,0,0,0));sqlx::raw_sql("DROP TRIGGER test_linkage_deferred_drift ON outbox_events; DROP FUNCTION test_linkage_deferred_drift(); DROP SEQUENCE test_linkage_drift_calls").execute(db.raw()).await.unwrap();
     }).await;
 }
+
+#[tokio::test]
+async fn masters_product_post_write_money_retention_replay_and_rollback() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let db = &p.system.holdings[0];
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('branch','branch','branch','Branch','company','company',NULL,'active'); INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_finance_review',2,'[\"commerce.read\",\"commerce.sales\",\"commerce.approve\",\"module.sales.read\",\"inventory.prepare\",\"module.finance.read\"]','[]','[\"holding\"]','fixture',0); UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review'; UPDATE assignments SET version=4 WHERE id='finance-fixture-a'; UPDATE active_work_contexts SET assignment_version=4 WHERE assignment_id='finance-fixture-a'; INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) VALUES('company','fixture-a','local:fixture-a','active','local',1)").execute(db.raw()).await.unwrap();
+        sqlx::raw_sql("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,status,created_at,updated_at) SELECT 'a-'||n,'chart','company','AC-'||n,'Account '||n,category,'THB','active',0,0 FROM (VALUES('1','asset'),('2','liability'),('3','revenue'),('4','asset'),('5','liability'),('6','expense'),('7','asset'),('8','liability'),('9','asset')) a(n,category); INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES('company','chart','THB','a-1','a-2','a-3','a-4','a-5','a-6','a-7','a-8','a-9')").execute(db.raw()).await.unwrap();
+        sqlx::raw_sql("INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('masters-fx-retention','company','THB','2026-11-10',40,'fixture-b',1000,'Reviewed Company quote')").execute(db.raw()).await.unwrap();
+        let clock: Arc<dyn erpx_platform_shared_server::public::Clock + Send + Sync> =
+            p.system.scenario.clock.clone();
+        let app = erpx_platform_composition::commerce_masters::commerce_masters_composed_router(
+            "acme.example.test",
+            "acme",
+            "https://acme.example.test",
+            db.clone(),
+            clock,
+            p.authorizer.clone(),
+            Arc::new(review::account::fixture::account::policy()),
+        )
+        .unwrap();
+        let a = p.maker_token.expose();
+        let save = |path: &str, body: String, key: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("cookie", format!("__Host-erpx-product={a}"))
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "finance-fixture-a")
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "4")
+                .header("content-type", "application/json")
+                .header("idempotency-key", key)
+                .body(Body::from(body))
+                .unwrap()
+        };
+        let create_key = "masters-retention-create";
+        let record = format!("products-{create_key}");
+        let source_id = format!("{record}:1");
+        let create_body = serde_json::json!({"sku": "MRET-1", "name": "Retained Widget", "price": "9.90"})
+            .to_string();
+        let (status, created) = json(
+            app.clone()
+                .oneshot(save(
+                    "/api/v1/holdings/acme/commerce/products",
+                    create_body.clone(),
+                    create_key,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["data"]["id"], record.as_str());
+        assert_eq!(created["data"]["version"], 1);
+        let product: (String, i64, i64) = sqlx::query_as(
+            "SELECT sku,price_minor,version FROM public.commerce_products WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&record)
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(product, ("MRET-1".to_owned(), 990, 1));
+        let retained: (String, String, i64, String, bool, String) = sqlx::query_as(
+            "SELECT amount_units::text,currency,currency_scale::bigint,fx_rate_id,used_latest_fallback,amount_kind FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_product_revision' AND source_id=$1",
+        )
+        .bind(&source_id)
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            retained,
+            (
+                "990".to_owned(),
+                "THB".to_owned(),
+                2,
+                "masters-fx-retention".to_owned(),
+                false,
+                "unit_price".to_owned()
+            )
+        );
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(create_key)
+                .fetch_one(db.raw())
+                .await
+                .unwrap();
+        assert_eq!(receipts, 1);
+        let (status, replayed) = json(
+            app.clone()
+                .oneshot(save(
+                    "/api/v1/holdings/acme/commerce/products",
+                    create_body,
+                    create_key,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{replayed}");
+        assert_eq!(replayed["data"]["id"], record.as_str());
+        assert_eq!(replayed["data"]["version"], 1);
+        let after_replay: (String, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT sku FROM public.commerce_products WHERE id=$1),(SELECT price_minor FROM public.commerce_products WHERE id=$1),(SELECT version FROM public.commerce_products WHERE id=$1),(SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_product_revision' AND source_id=$2),(SELECT count(*) FROM command_receipts WHERE command_id=$3)",
+        )
+        .bind(&record)
+        .bind(&source_id)
+        .bind(create_key)
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(after_replay, ("MRET-1".to_owned(), 990, 1, 1, 1));
+        let stale_key = "masters-retention-stale";
+        let stale_body = serde_json::json!({"sku": "MRET-1", "name": "Retained Widget", "price": "10.90", "expectedVersion": 99})
+            .to_string();
+        let (status, denied) = json(
+            app.clone()
+                .oneshot(save(
+                    &format!("/api/v1/holdings/acme/commerce/products/{record}"),
+                    stale_body,
+                    stale_key,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+        assert_eq!(denied["error"]["code"], "VERSION_CONFLICT");
+        let after_rollback: (String, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT sku FROM public.commerce_products WHERE id=$1),(SELECT price_minor FROM public.commerce_products WHERE id=$1),(SELECT version FROM public.commerce_products WHERE id=$1),(SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_product_revision' AND source_id=$2),(SELECT count(*) FROM command_receipts WHERE command_id=$3),(SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_product_revision')",
+        )
+        .bind(&record)
+        .bind(format!("{record}:100"))
+        .bind(stale_key)
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(after_rollback, ("MRET-1".to_owned(), 990, 1, 0, 0, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn masters_party_post_write_money_retention_replay_and_rollback() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let db = &p.system.holdings[0];
+        sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('branch','branch','branch','Branch','company','company',NULL,'active'); INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_finance_review',2,'[\"commerce.read\",\"commerce.sales\",\"commerce.approve\",\"module.sales.read\",\"inventory.prepare\",\"module.finance.read\"]','[]','[\"holding\"]','fixture',0); UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review'; UPDATE assignments SET version=4 WHERE id='finance-fixture-a'; UPDATE active_work_contexts SET assignment_version=4 WHERE assignment_id='finance-fixture-a'; INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) VALUES('company','fixture-a','local:fixture-a','active','local',1)").execute(db.raw()).await.unwrap();
+        sqlx::raw_sql("INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,status,created_at,updated_at) SELECT 'a-'||n,'chart','company','AC-'||n,'Account '||n,category,'THB','active',0,0 FROM (VALUES('1','asset'),('2','liability'),('3','revenue'),('4','asset'),('5','liability'),('6','expense'),('7','asset'),('8','liability'),('9','asset')) a(n,category); INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES('company','chart','THB','a-1','a-2','a-3','a-4','a-5','a-6','a-7','a-8','a-9')").execute(db.raw()).await.unwrap();
+        sqlx::raw_sql("INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('masters-fx-retention','company','THB','2026-11-10',40,'fixture-b',1000,'Reviewed Company quote')").execute(db.raw()).await.unwrap();
+        let clock: Arc<dyn erpx_platform_shared_server::public::Clock + Send + Sync> =
+            p.system.scenario.clock.clone();
+        let app = erpx_platform_composition::commerce_masters::commerce_masters_composed_router(
+            "acme.example.test",
+            "acme",
+            "https://acme.example.test",
+            db.clone(),
+            clock,
+            p.authorizer.clone(),
+            Arc::new(review::account::fixture::account::policy()),
+        )
+        .unwrap();
+        let a = p.maker_token.expose();
+        let save = |path: &str, body: String, key: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .header("cookie", format!("__Host-erpx-product={a}"))
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "finance-fixture-a")
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "4")
+                .header("content-type", "application/json")
+                .header("idempotency-key", key)
+                .body(Body::from(body))
+                .unwrap()
+        };
+        let create_key = "masters-party-retention-create";
+        let record = format!("parties-{create_key}");
+        let source_id = format!("{record}:1");
+        let create_body = serde_json::json!({"kind": "customer", "code": "PRET-1", "name": "Retained Party", "creditLimit": "9.90"})
+            .to_string();
+        let (status, created) = json(
+            app.clone()
+                .oneshot(save(
+                    "/api/v1/holdings/acme/commerce/parties",
+                    create_body.clone(),
+                    create_key,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["data"]["id"], record.as_str());
+        assert_eq!(created["data"]["version"], 1);
+        let party: (String, String, i64, i64) = sqlx::query_as(
+            "SELECT code,kind,credit_limit_minor,version FROM public.finance_parties WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&record)
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(party, ("PRET-1".to_owned(), "customer".to_owned(), 990, 1));
+        let retained: (String, String, i64, String, bool, String) = sqlx::query_as(
+            "SELECT amount_units::text,currency,currency_scale::bigint,fx_rate_id,used_latest_fallback,amount_kind FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_party_revision' AND source_id=$1",
+        )
+        .bind(&source_id)
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            retained,
+            (
+                "990".to_owned(),
+                "THB".to_owned(),
+                2,
+                "masters-fx-retention".to_owned(),
+                false,
+                "credit_limit".to_owned()
+            )
+        );
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE command_id=$1")
+                .bind(create_key)
+                .fetch_one(db.raw())
+                .await
+                .unwrap();
+        assert_eq!(receipts, 1);
+        let (status, replayed) = json(
+            app.clone()
+                .oneshot(save(
+                    "/api/v1/holdings/acme/commerce/parties",
+                    create_body,
+                    create_key,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{replayed}");
+        assert_eq!(replayed["data"]["id"], record.as_str());
+        assert_eq!(replayed["data"]["version"], 1);
+        let after_replay: (String, String, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT code FROM public.finance_parties WHERE id=$1),(SELECT kind FROM public.finance_parties WHERE id=$1),(SELECT credit_limit_minor FROM public.finance_parties WHERE id=$1),(SELECT version FROM public.finance_parties WHERE id=$1),(SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_party_revision' AND source_id=$2),(SELECT count(*) FROM command_receipts WHERE command_id=$3)",
+        )
+        .bind(&record)
+        .bind(&source_id)
+        .bind(create_key)
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            after_replay,
+            (
+                "PRET-1".to_owned(),
+                "customer".to_owned(),
+                990,
+                1,
+                1,
+                1
+            )
+        );
+        let stale_key = "masters-party-retention-stale";
+        let stale_body = serde_json::json!({"kind": "customer", "code": "PRET-1", "name": "Retained Party", "creditLimit": "10.90", "expectedVersion": 99})
+            .to_string();
+        let (status, denied) = json(
+            app.clone()
+                .oneshot(save(
+                    &format!("/api/v1/holdings/acme/commerce/parties/{record}"),
+                    stale_body,
+                    stale_key,
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+        assert_eq!(denied["error"]["code"], "VERSION_CONFLICT");
+        let after_rollback: (String, String, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT code FROM public.finance_parties WHERE id=$1),(SELECT kind FROM public.finance_parties WHERE id=$1),(SELECT credit_limit_minor FROM public.finance_parties WHERE id=$1),(SELECT version FROM public.finance_parties WHERE id=$1),(SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_party_revision' AND source_id=$2),(SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_party_revision' AND source_id=$3),(SELECT count(*) FROM command_receipts WHERE command_id=$4),(SELECT count(*) FROM public.money_transaction_snapshots WHERE company_id='company' AND source_type='commerce_party_revision')",
+        )
+        .bind(&record)
+        .bind(&source_id)
+        .bind(format!("{record}:100"))
+        .bind(stale_key)
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            after_rollback,
+            (
+                "PRET-1".to_owned(),
+                "customer".to_owned(),
+                990,
+                1,
+                1,
+                0,
+                0,
+                1
+            )
+        );
+    })
+    .await;
+}

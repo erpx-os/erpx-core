@@ -25,7 +25,8 @@ use erpx_commerce_server::public::commerce_masters_http::{
     CommerceMastersHttpTarget, commerce_masters_http_router,
 };
 use erpx_finance_server::public::money_snapshot::{
-    MoneySnapshotInput, lock_money_snapshot_sources, prepare_money_snapshot,
+    MoneySnapshotInput, RetainedMoneySnapshot, lock_money_snapshot_sources,
+    prepare_money_snapshot,
 };
 use erpx_finance_server::public::native_r3_posting_prereq::PostingPrereqSessionPort;
 use erpx_identity_access_server::public::AccountPolicy;
@@ -141,7 +142,7 @@ struct MoneySnapshotRequest<'a> {
 async fn money_snapshot(
     connection: &mut PgConnection,
     request: &MoneySnapshotRequest<'_>,
-) -> PgResult<()> {
+) -> PgResult<RetainedMoneySnapshot> {
     if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&request.amount_units) {
         return Err(PgTransactionError::Business(BusinessError::invalid(
             "MONEY_OVERFLOW",
@@ -166,8 +167,7 @@ async fn money_snapshot(
         &FixedClock(TimestampMillis::new(request.now)),
     )
     .await?;
-    prepared.persist(connection).await?;
-    Ok(())
+    prepared.persist(connection).await
 }
 
 /// Commerce masters backend for one Holding pool.
@@ -235,7 +235,7 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                         if let Some(result) = probe.replay {
                             return Ok(result);
                         }
-                        money_snapshot(
+                        let retained = money_snapshot(
                             connection,
                             &MoneySnapshotRequest {
                                 company_id: &company_id,
@@ -249,7 +249,7 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                             },
                         )
                         .await?;
-                        save_product_master(
+                        let result = save_product_master(
                             connection,
                             &company_id,
                             &actor_id,
@@ -258,7 +258,9 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                             &key,
                             now,
                         )
-                        .await
+                        .await?;
+                        retained.require_current(connection).await?;
+                        Ok(result)
                     })
                 })
                 .await
@@ -315,7 +317,7 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                         if let Some(result) = probe.replay {
                             return Ok(result);
                         }
-                        money_snapshot(
+                        let retained = money_snapshot(
                             connection,
                             &MoneySnapshotRequest {
                                 company_id: &company_id,
@@ -329,7 +331,7 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                             },
                         )
                         .await?;
-                        save_party_master(
+                        let result = save_party_master(
                             connection,
                             SavePartyMaster {
                                 company_id: &company_id,
@@ -341,7 +343,9 @@ impl CommerceMastersHttpBackend for CommerceMastersBackend {
                                 now,
                             },
                         )
-                        .await
+                        .await?;
+                        retained.require_current(connection).await?;
+                        Ok(result)
                     })
                 })
                 .await
