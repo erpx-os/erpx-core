@@ -558,6 +558,39 @@ async fn transit_evidence_dispatch_rejects_wrong_parent_transfer() {
 }
 
 #[tokio::test]
+async fn transit_evidence_dispatch_binds_inventory_transfer_parent() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        let changed = sqlx::query(
+            "UPDATE attachment_sets SET target_type='inventory_transfer' WHERE id='dispatch-set'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
+        let target_type: String =
+            sqlx::query_scalar("SELECT target_type FROM attachment_sets WHERE id='dispatch-set'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(target_type, "inventory_transfer");
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","status":"in_transit","version":2})
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn transit_evidence_dispatch_rejects_other_branch_and_company_scope_selection() {
     review::account::with_system(|system| async move {
         let p = review::setup_without_finance_references(system).await;
@@ -680,6 +713,76 @@ async fn transit_evidence_set_state(
     .fetch_one(pool.raw())
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_rejects_set_for_another_dispatch() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        seed_transit_evidence_set(
+            pool,
+            "dispatch-set-other",
+            "dispatch-upload-other",
+            "dispatch-file-other",
+            "dispatch-link-other",
+            "dispatch_evidence",
+            "another-dispatch",
+            "fixture-a",
+            'e',
+        )
+        .await;
+        sqlx::query(
+            "UPDATE attachment_sets SET branch_id='branch',component_kind='action',\
+             expected_target_version=1 WHERE id='dispatch-set-other'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let wrong_dispatch = r#"{
+            "expectedVersion":1,"expectedTransferVersion":3,"attachmentSetIds":["dispatch-set-other"],
+            "date":"2026-11-13","trackingReference":"SIM-PROOF","evidence":"Wrong dispatch context must be rejected"
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                Some("branch"),
+                EVIDENCE_DISPATCH_PATH,
+                "dispatch-other-dispatch",
+                wrong_dispatch,
+            )
+            .await,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "ATTACHMENT_BINDING_CONTEXT",
+        );
+        assert_eq!(
+            transit_evidence_set_state(pool, "dispatch-set-other").await,
+            ("draft".to_owned(), "draft".to_owned(), None, None)
+        );
+        assert_eq!(receipts(pool, "dispatch-other-dispatch").await, 0);
+        assert_eq!(side_effects(pool, "dispatch-other-dispatch").await, (0, 0));
+        assert_dispatch_state(pool, "warehouse-two", None).await;
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("awaiting_dispatch".to_owned(), 1));
+        add_ready_dispatch_file(pool).await;
+        let (status, posted) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","status":"in_transit","version":2})
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -2551,6 +2654,240 @@ async fn transit_partial_receipt_rounding_independent_receiver_final_settlement(
         .await
         .unwrap();
         assert_eq!(transit, ("completed".into(), 3));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transit_http_partial_receipt_replay_conflicts_and_final_settlement() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        let adjusted = sqlx::query(
+            "UPDATE inventory_transit_lines SET quantity_milli=3000,value_minor=1000 WHERE id='transit-line-proof'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(adjusted.rows_affected(), 1);
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        let (status, dispatched) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{dispatched}");
+        assert_eq!(receipts(pool, EVIDENCE_DISPATCH_KEY).await, 1);
+        assert_eq!(side_effects(pool, EVIDENCE_DISPATCH_KEY).await, (1, 1));
+        assert_eq!(counts(pool, "transfer-proof").await, (1, 1, 0, 0, 0));
+        assert_eq!(stock(pool, "warehouse").await, (4000, 6000));
+        assert_eq!(
+            transit_evidence_set_state(pool, "dispatch-set").await,
+            (
+                "bound".to_owned(),
+                "bound".to_owned(),
+                Some("inventory_transit_dispatch".to_owned()),
+                Some(format!("transit-dispatch-{EVIDENCE_DISPATCH_KEY}"))
+            )
+        );
+        let events: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT kind,actor_id,quantity_milli,value_minor FROM inventory_transit_events \
+             WHERE transit_id='transit-proof'",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![(
+                "dispatch".to_owned(),
+                "fixture-a".to_owned(),
+                3000,
+                1000
+            )]
+        );
+        let in_transit: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM inventory_in_transit WHERE transit_id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(in_transit, (3000, 1000));
+        seed_ready_receipt_evidence(pool).await;
+        let denied = r#"{
+            "expectedVersion":2,"attachmentSetIds":[],
+            "date":"2026-11-14","evidence":"Dispatcher cannot confirm own receipt",
+            "lines":[{"lineId":"transit-line-proof","quantity":"1"}]
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                Some("branch-two"),
+                "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+                "case2-receive-denied",
+                denied,
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "INDEPENDENT_RECEIVER_REQUIRED",
+        );
+        assert_eq!(receipts(pool, "case2-receive-denied").await, 0);
+        assert_eq!(side_effects(pool, "case2-receive-denied").await, (0, 0));
+        let first = r#"{
+            "expectedVersion":2,"date":"2026-11-14",
+            "evidence":"First unit physically counted at receiving bay",
+            "attachmentSetIds":["receive-set"],
+            "lines":[{"lineId":"transit-line-proof","quantity":"1"}]
+        }"#;
+        let (status, posted) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+            "case2-receive-first",
+            first,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","version":3})
+        );
+        assert_eq!(
+            transit_evidence_set_state(pool, "receive-set").await,
+            (
+                "bound".to_owned(),
+                "bound".to_owned(),
+                Some("inventory_transit_receipt".to_owned()),
+                Some("transit-receipt-case2-receive-first".to_owned())
+            )
+        );
+        let (status, replay) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+            "case2-receive-first",
+            first,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay, posted);
+        assert_eq!(stock(pool, "warehouse-two").await, (1000, 333));
+        let remaining: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM inventory_in_transit WHERE transit_id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(remaining, (2000, 667));
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id='transit-line-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (1000, 0, 333));
+        let transit: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit, ("in_transit".to_owned(), 3));
+        let changed = r#"{
+            "expectedVersion":2,"date":"2026-11-14",
+            "evidence":"First unit physically counted at receiving bay",
+            "attachmentSetIds":["receive-set"],
+            "lines":[{"lineId":"transit-line-proof","quantity":"1.5"}]
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-b",
+                Some("branch-two"),
+                "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+                "case2-receive-first",
+                changed,
+            )
+            .await,
+            StatusCode::CONFLICT,
+            "IDEMPOTENCY_CONFLICT",
+        );
+        let stale = r#"{
+            "expectedVersion":2,"attachmentSetIds":[],
+            "date":"2026-11-14","evidence":"First unit physically counted at receiving bay",
+            "lines":[{"lineId":"transit-line-proof","quantity":"1"}]
+        }"#;
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-b",
+                Some("branch-two"),
+                "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+                "case2-receive-stale",
+                stale,
+            )
+            .await,
+            StatusCode::CONFLICT,
+            "TRANSIT_SOURCE_CHANGED",
+        );
+        assert_eq!(receipts(pool, "case2-receive-stale").await, 0);
+        assert_eq!(side_effects(pool, "case2-receive-stale").await, (0, 0));
+        let final_body = r#"{
+            "expectedVersion":3,"attachmentSetIds":[],
+            "date":"2026-11-14","evidence":"Remaining two units physically counted at receiving bay",
+            "lines":[{"lineId":"transit-line-proof","quantity":"2"}]
+        }"#;
+        let (status, posted) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+            "case2-receive-final",
+            final_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","version":4})
+        );
+        assert_eq!(stock(pool, "warehouse-two").await, (3000, 1000));
+        assert_eq!(stock(pool, "warehouse").await, (4000, 6000));
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id='transit-line-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (3000, 0, 1000));
+        let transit: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit, ("completed".to_owned(), 4));
+        let ledger: (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(sum(quantity_milli),0)::bigint,COALESCE(sum(value_minor),0)::bigint FROM inventory_ledger WHERE source_id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(ledger, (0, 0));
+        let remaining_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_in_transit WHERE transit_id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(remaining_rows, 0);
     })
     .await;
 }
