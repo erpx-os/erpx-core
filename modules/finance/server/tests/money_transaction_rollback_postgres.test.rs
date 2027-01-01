@@ -1649,3 +1649,95 @@ async fn money_snapshot_concurrent_exact_key_collision_one_effect_postgres() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn non_money_absent_envelope_suppressed_receipt_rolls_back_unit_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let key = "mcontrol86-neg-key";
+        let values = vec![json!("co"), json!("user-1"), json!("THB"), json!(10)];
+        assert_eq!(pref_counts(&pool, key).await, (0, 0, 0, 0));
+        assert_eq!(pref_state(&pool).await, None);
+        let unit_key = key.to_owned();
+        let unit_values = values.clone();
+        let result: Result<u64, PgTransactionError<BusinessError>> =
+            PgUnitOfWork::new(pool.clone())
+                .run(TransactionOptions::default(), move |connection| {
+                    let unit_key = unit_key.clone();
+                    let unit_values = unit_values.clone();
+                    Box::pin(async move {
+                        assert_eq!(
+                            exec_on48(
+                                connection,
+                                "currency_preference_insert",
+                                unit_values.clone(),
+                                &unit_key,
+                                "maker-1",
+                                "assign-maker",
+                            )
+                            .await?,
+                            1
+                        );
+                        assert_eq!(
+                            exec_on48(
+                                connection,
+                                "currency_preference_insert",
+                                unit_values,
+                                &unit_key,
+                                "maker-1",
+                                "assign-maker",
+                            )
+                            .await?,
+                            1
+                        );
+                        let receipts: i64 = sqlx::query_scalar(
+                            "SELECT count(*) FROM command_receipts WHERE command_id=$1",
+                        )
+                        .bind(unit_key.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .expect("in-unit receipt count failed");
+                        let audit: i64 = sqlx::query_scalar(
+                            "SELECT count(*) FROM audit_events WHERE command_id=$1",
+                        )
+                        .bind(unit_key.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .expect("in-unit audit count failed");
+                        let outbox: i64 = sqlx::query_scalar(
+                            "SELECT count(*) FROM outbox_events WHERE command_id=$1",
+                        )
+                        .bind(unit_key.as_str())
+                        .fetch_one(&mut *connection)
+                        .await
+                        .expect("in-unit outbox count failed");
+                        let version: i64 = sqlx::query_scalar(
+                            "SELECT version FROM user_currency_preferences \
+                             WHERE company_id=$1 AND user_id=$2",
+                        )
+                        .bind("co")
+                        .bind("user-1")
+                        .fetch_one(&mut *connection)
+                        .await
+                        .expect("in-unit preference version failed");
+                        assert_eq!((receipts, audit, outbox, version), (1, 2, 2, 2));
+                        Err(PgTransactionError::Business(BusinessError::new(
+                            FailureKind::Unavailable,
+                            "FINANCE_OWNER_WRITE_UNAVAILABLE",
+                            "The native Finance owner write is unavailable.",
+                        )))
+                    })
+                })
+                .await;
+        match &result {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "FINANCE_OWNER_WRITE_UNAVAILABLE");
+            }
+            _ => panic!("explicit rollback sentinel must surface as unavailable"),
+        }
+        assert_eq!(pref_counts(&pool, key).await, (0, 0, 0, 0));
+        assert_eq!(pref_state(&pool).await, None);
+        assert_eq!(pref_result(&pool, key).await, None);
+    })
+    .await;
+}
