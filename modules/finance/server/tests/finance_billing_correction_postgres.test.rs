@@ -4068,3 +4068,839 @@ async fn billing_refund_prepare_instruction_postgres_legs() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn billing_refund_confirm_late_outbox_rollback_retry_replay_postgres_legs() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let input = RefundConfirmationInput {
+            expected_version: 1,
+            bank_transaction_id: "bank-rfout37".to_owned(),
+            bank_version: 1,
+            period_id: "per-1".to_owned(),
+            bank_reference: "BKREF-RFOUT37".to_owned(),
+            evidence: "Statement line matched".to_owned(),
+            attachment_set_ids: Vec::new(),
+        };
+        let key = CommandKey::new("rfout37-confirm-001").unwrap();
+        let ports = RefundCommandPorts::default();
+        let treasury = refund_treasury();
+        let facts = refund_treasury_facts();
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let mut setup_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_billing_corrections(id,company_id,billing_run_id,invoice_id,number,entry_date,period_id,input_json,result_json,source_hash,source_json,subtotal_minor,tax_minor,total_minor,credited_minor,refund_minor,status,prepared_by,reason,created_at,updated_at) VALUES ('corr-rfout37','co','bill-1','inv-1','BC-RFOUT37','2026-06-15','per-1','{}','{}','corr-rfout37-hash','{}',10000,0,10000,0,10000,'draft','maker-1','Bank confirmation fixture',1,1); \
+             INSERT INTO finance_refund_obligations(id,company_id,branch_id,department_id,return_id,billing_correction_id,invoice_id,party_id,direction,currency,chart_id,balance_account_id,amount_minor,outstanding_minor,status,beneficiary_name,beneficiary_account,approval_reason,created_by,approved_by,approved_at,version,created_at,updated_at) VALUES ('ref-rfout37','co',NULL,NULL,NULL,'corr-rfout37','inv-1','cust-1','outgoing','THB','ch-1','acc-rec',4000,4000,'approved','Beneficiary','123-456','Verified beneficiary','maker-1','approver-1',2,2,1,1); \
+             INSERT INTO finance_refund_instructions(id,obligation_id,company_id,amount_minor,planned_date,bank_account,cash_account_id,status,export_hash,export_command_id,exported_at,bank_reference,evidence,payment_id,bank_transaction_id,prepared_by,resolved_by,version,created_at,updated_at) VALUES ('rins-rfout37','ref-rfout37','co',4000,'2026-06-01','bank-acc-1','acc-def','exported','export-hash-rfout37',NULL,NULL,NULL,NULL,NULL,NULL,'treasury-1',NULL,1,1,1); \
+             INSERT INTO finance_bank_statements(id,company_id,bank_account,statement_number,statement_date,opening_minor,closing_minor,status,source_hash,version,imported_by,created_at) VALUES ('stmt-rfout37','co','bank-acc-1','ST-RFOUT37','2026-06-02',0,-4000,'imported','stmt-hash-rfout37',1,'treasury-1',1); \
+             INSERT INTO finance_bank_transactions(id,statement_id,company_id,transaction_date,external_id,description,amount_minor,currency,match_status,matched_type,matched_id,version) VALUES ('bank-rfout37','stmt-rfout37','co','2026-06-02','ext-rfout37-1','Refund payout',-4000,'THB','unmatched',NULL,NULL,1); \
+             INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-rfout37','co','THB','2026-01-01',36,'maker-1',1,'');",
+        )
+        .execute(&mut *setup_tx)
+        .await
+        .unwrap();
+        setup_tx.commit().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE FUNCTION refund_outbox_fault37() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'REFUND_CONFIRM_LATE_OUTBOX' USING ERRCODE='23514'; END; $$; \
+             CREATE TRIGGER refund_outbox_fault37 AFTER INSERT ON outbox_events FOR EACH ROW WHEN (NEW.event_type='finance.refund.confirm') EXECUTE FUNCTION refund_outbox_fault37();",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let mut fault_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut fault_tx).await.unwrap();
+        let outcome = confirm_refund_instruction(
+            &mut fault_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rfout37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await;
+        assert!(outcome.is_err());
+        fault_tx.rollback().await.unwrap();
+        sqlx::raw_sql(
+            "DROP TRIGGER refund_outbox_fault37 ON outbox_events; DROP FUNCTION refund_outbox_fault37();",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let instruction: (String, i64, Option<i64>, Option<i64>, Option<String>) = sqlx::query_as(
+            "SELECT status,version,base_carrying_minor,cash_base_minor,payment_id FROM finance_refund_instructions WHERE id='rins-rfout37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            instruction,
+            ("exported".to_owned(), 1, None, None, None)
+        );
+        let bank: (String, i64, Option<String>) = sqlx::query_as(
+            "SELECT match_status,version,matched_id FROM finance_bank_transactions WHERE id='bank-rfout37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(bank, ("unmatched".to_owned(), 1, None));
+        let obligation: (String, i64, i64, Option<i64>) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version,base_outstanding_minor FROM finance_refund_obligations WHERE id='ref-rfout37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(obligation, ("approved".to_owned(), 4000, 2, None));
+        let journals: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE source_type IN ('return_refund','return_refund_fx') AND source_id='rins-rfout37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(journals, 0);
+        let payment: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_payments WHERE id='refund-payment-rfout37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(payment, 0);
+        let snapshot: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='co' AND source_type='finance_payment' AND source_id='refund-payment-rfout37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(snapshot, 0);
+        let receipt: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='rfout37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipt, 0);
+        let audit: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_events WHERE command_id='rfout37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audit, 0);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE command_id='rfout37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 0);
+        let notifications: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE id LIKE 'rfout37-confirm-001-%'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(notifications, 0);
+        let mut retry_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut retry_tx).await.unwrap();
+        let confirmed = confirm_refund_instruction(
+            &mut retry_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rfout37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(confirmed.id, "rins-rfout37");
+        assert_eq!(confirmed.status, "confirmed");
+        assert_eq!(confirmed.version, 2);
+        assert_eq!(
+            confirmed.payment_id,
+            "refund-payment-rfout37-confirm-001"
+        );
+        assert_eq!(confirmed.bank_transaction_id, "bank-rfout37");
+        assert_eq!(confirmed.fx_journal_id, None);
+        assert_eq!(confirmed.base_carrying_minor, 4000);
+        assert_eq!(confirmed.cash_base_minor, 4000);
+        assert_eq!(confirmed.realized_fx_minor, 0);
+        let settled: (String, i64, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version FROM finance_refund_obligations WHERE id='ref-rfout37'",
+        )
+        .fetch_one(&mut *retry_tx)
+        .await
+        .unwrap();
+        assert_eq!(settled, ("settled".to_owned(), 0, 3));
+        let deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,user_id,record_version FROM staff_notifications WHERE record_type='refund' AND record_id='ref-rfout37' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+        )
+        .fetch_all(&mut *retry_tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            deliveries,
+            vec![
+                (
+                    "rfout37-confirm-001-approver-1".to_owned(),
+                    "approver-1".to_owned(),
+                    3,
+                ),
+                (
+                    "rfout37-confirm-001-maker-1".to_owned(),
+                    "maker-1".to_owned(),
+                    3,
+                ),
+            ]
+        );
+        retry_tx.commit().await.unwrap();
+        let mut replay_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut replay_tx).await.unwrap();
+        let replayed = confirm_refund_instruction(
+            &mut replay_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rfout37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, confirmed);
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='rfout37-confirm-001' AND operation='finance.refund.confirm'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count, 1);
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_events WHERE command_id='rfout37-confirm-001'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 1);
+        let outbox_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE command_id='rfout37-confirm-001' AND event_type='finance.refund.confirm'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(outbox_count, 1);
+        let journal_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE source_type IN ('return_refund','return_refund_fx') AND source_id='rins-rfout37'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(journal_count, 1);
+        let snapshot_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='co' AND source_type='finance_payment' AND source_id='refund-payment-rfout37-confirm-001'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(snapshot_count, 1);
+        let after_deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,user_id,record_version FROM staff_notifications WHERE record_type='refund' AND record_id='ref-rfout37' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+        )
+        .fetch_all(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(after_deliveries, deliveries);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn billing_refund_confirm_bank_guard_rollback_retry_replay_postgres_legs() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let input = RefundConfirmationInput {
+            expected_version: 1,
+            bank_transaction_id: "bank-rfbank37".to_owned(),
+            bank_version: 1,
+            period_id: "per-1".to_owned(),
+            bank_reference: "BKREF-RFBANK37".to_owned(),
+            evidence: "Statement line matched".to_owned(),
+            attachment_set_ids: Vec::new(),
+        };
+        let key = CommandKey::new("rfbank37-confirm-001").unwrap();
+        let ports = RefundCommandPorts::default();
+        let treasury = refund_treasury();
+        let facts = refund_treasury_facts();
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let mut setup_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_billing_corrections(id,company_id,billing_run_id,invoice_id,number,entry_date,period_id,input_json,result_json,source_hash,source_json,subtotal_minor,tax_minor,total_minor,credited_minor,refund_minor,status,prepared_by,reason,created_at,updated_at) VALUES ('corr-rfbank37','co','bill-1','inv-1','BC-RFBANK37','2026-06-15','per-1','{}','{}','corr-rfbank37-hash','{}',10000,0,10000,0,10000,'draft','maker-1','Bank confirmation fixture',1,1); \
+             INSERT INTO finance_refund_obligations(id,company_id,branch_id,department_id,return_id,billing_correction_id,invoice_id,party_id,direction,currency,chart_id,balance_account_id,amount_minor,outstanding_minor,status,beneficiary_name,beneficiary_account,approval_reason,created_by,approved_by,approved_at,version,created_at,updated_at) VALUES ('ref-rfbank37','co',NULL,NULL,NULL,'corr-rfbank37','inv-1','cust-1','outgoing','THB','ch-1','acc-rec',4000,4000,'approved','Beneficiary','123-456','Verified beneficiary','maker-1','approver-1',2,2,1,1); \
+             INSERT INTO finance_refund_instructions(id,obligation_id,company_id,amount_minor,planned_date,bank_account,cash_account_id,status,export_hash,export_command_id,exported_at,bank_reference,evidence,payment_id,bank_transaction_id,prepared_by,resolved_by,version,created_at,updated_at) VALUES ('rins-rfbank37','ref-rfbank37','co',4000,'2026-06-01','bank-acc-1','acc-def','exported','export-hash-rfbank37',NULL,NULL,NULL,NULL,NULL,NULL,'treasury-1',NULL,1,1,1); \
+             INSERT INTO finance_bank_statements(id,company_id,bank_account,statement_number,statement_date,opening_minor,closing_minor,status,source_hash,version,imported_by,created_at) VALUES ('stmt-rfbank37','co','bank-acc-1','ST-RFBANK37','2026-06-02',0,-4000,'imported','stmt-hash-rfbank37',1,'treasury-1',1); \
+             INSERT INTO finance_bank_transactions(id,statement_id,company_id,transaction_date,external_id,description,amount_minor,currency,match_status,matched_type,matched_id,version) VALUES ('bank-rfbank37','stmt-rfbank37','co','2026-06-02','ext-rfbank37-1','Refund payout',-4000,'THB','unmatched',NULL,NULL,1); \
+             INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-rfbank37','co','THB','2026-01-01',36,'maker-1',1,'');",
+        )
+        .execute(&mut *setup_tx)
+        .await
+        .unwrap();
+        setup_tx.commit().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE FUNCTION refund_bank_guard_fault37() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE finance_bank_transactions SET version=version+1 WHERE id='bank-rfbank37'; RETURN NEW; END; $$; \
+             CREATE TRIGGER refund_bank_guard_fault37 AFTER INSERT ON money_transaction_snapshots FOR EACH ROW WHEN (NEW.source_type='finance_payment' AND NEW.source_id='refund-payment-rfbank37-confirm-001') EXECUTE FUNCTION refund_bank_guard_fault37();",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let mut fault_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut fault_tx).await.unwrap();
+        let outcome = confirm_refund_instruction(
+            &mut fault_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rfbank37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await;
+        assert_eq!(
+            error_code(outcome.as_ref().unwrap_err()),
+            "FINANCE_REFUND_COMMAND_UNAVAILABLE"
+        );
+        fault_tx.rollback().await.unwrap();
+        sqlx::raw_sql(
+            "DROP TRIGGER refund_bank_guard_fault37 ON money_transaction_snapshots; DROP FUNCTION refund_bank_guard_fault37();",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let instruction: (String, i64, Option<i64>, Option<i64>, Option<String>) = sqlx::query_as(
+            "SELECT status,version,base_carrying_minor,cash_base_minor,payment_id FROM finance_refund_instructions WHERE id='rins-rfbank37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            instruction,
+            ("exported".to_owned(), 1, None, None, None)
+        );
+        let bank: (String, i64, Option<String>) = sqlx::query_as(
+            "SELECT match_status,version,matched_id FROM finance_bank_transactions WHERE id='bank-rfbank37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(bank, ("unmatched".to_owned(), 1, None));
+        let obligation: (String, i64, i64, Option<i64>) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version,base_outstanding_minor FROM finance_refund_obligations WHERE id='ref-rfbank37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(obligation, ("approved".to_owned(), 4000, 2, None));
+        let journals: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE source_type IN ('return_refund','return_refund_fx') AND source_id='rins-rfbank37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(journals, 0);
+        let payment: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_payments WHERE id='refund-payment-rfbank37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(payment, 0);
+        let snapshot: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='co' AND source_type='finance_payment' AND source_id='refund-payment-rfbank37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(snapshot, 0);
+        let receipt: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='rfbank37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipt, 0);
+        let audit: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_events WHERE command_id='rfbank37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audit, 0);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE command_id='rfbank37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 0);
+        let notifications: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE id LIKE 'rfbank37-confirm-001-%'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(notifications, 0);
+        let mut retry_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut retry_tx).await.unwrap();
+        let confirmed = confirm_refund_instruction(
+            &mut retry_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rfbank37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(confirmed.id, "rins-rfbank37");
+        assert_eq!(confirmed.status, "confirmed");
+        assert_eq!(confirmed.version, 2);
+        assert_eq!(
+            confirmed.payment_id,
+            "refund-payment-rfbank37-confirm-001"
+        );
+        assert_eq!(confirmed.bank_transaction_id, "bank-rfbank37");
+        assert_eq!(confirmed.fx_journal_id, None);
+        assert_eq!(confirmed.base_carrying_minor, 4000);
+        assert_eq!(confirmed.cash_base_minor, 4000);
+        assert_eq!(confirmed.realized_fx_minor, 0);
+        let settled: (String, i64, i64) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version FROM finance_refund_obligations WHERE id='ref-rfbank37'",
+        )
+        .fetch_one(&mut *retry_tx)
+        .await
+        .unwrap();
+        assert_eq!(settled, ("settled".to_owned(), 0, 3));
+        let deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,user_id,record_version FROM staff_notifications WHERE record_type='refund' AND record_id='ref-rfbank37' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+        )
+        .fetch_all(&mut *retry_tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            deliveries,
+            vec![
+                (
+                    "rfbank37-confirm-001-approver-1".to_owned(),
+                    "approver-1".to_owned(),
+                    3,
+                ),
+                (
+                    "rfbank37-confirm-001-maker-1".to_owned(),
+                    "maker-1".to_owned(),
+                    3,
+                ),
+            ]
+        );
+        retry_tx.commit().await.unwrap();
+        let mut replay_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut replay_tx).await.unwrap();
+        let replayed = confirm_refund_instruction(
+            &mut replay_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rfbank37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, confirmed);
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='rfbank37-confirm-001' AND operation='finance.refund.confirm'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count, 1);
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_events WHERE command_id='rfbank37-confirm-001'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 1);
+        let outbox_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE command_id='rfbank37-confirm-001' AND event_type='finance.refund.confirm'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(outbox_count, 1);
+        let journal_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE source_type IN ('return_refund','return_refund_fx') AND source_id='rins-rfbank37'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(journal_count, 1);
+        let snapshot_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='co' AND source_type='finance_payment' AND source_id='refund-payment-rfbank37-confirm-001'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(snapshot_count, 1);
+        let after_deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,user_id,record_version FROM staff_notifications WHERE record_type='refund' AND record_id='ref-rfbank37' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+        )
+        .fetch_all(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(after_deliveries, deliveries);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn billing_refund_confirm_foreign_credit_guard_rollback_retry_replay_postgres_legs() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let input = RefundConfirmationInput {
+            expected_version: 1,
+            bank_transaction_id: "bank-rffx37".to_owned(),
+            bank_version: 1,
+            period_id: "per-1".to_owned(),
+            bank_reference: "BKREF-RFFX37".to_owned(),
+            evidence: "Statement line matched".to_owned(),
+            attachment_set_ids: Vec::new(),
+        };
+        let key = CommandKey::new("rffx37-confirm-001").unwrap();
+        let ports = RefundCommandPorts::default();
+        let treasury = refund_treasury();
+        let facts = refund_treasury_facts();
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let mut setup_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,currency,control_kind,status,created_at,updated_at) VALUES \
+             ('acc-ctrl37','ch-1','co','CTRL37','Refund control','liability','USD','payable','active',0,0), \
+             ('acc-cash37','ch-1','co','CASH37','Refund cash','asset','USD','bank','active',0,0), \
+             ('acc-trade37','ch-1','co','TRADE37','Refund trade','expense','USD','none','active',0,0), \
+             ('acc-fxg37','ch-1','co','FXG37','Refund FX gain','other_income','THB','none','active',0,0), \
+             ('acc-fxl37','ch-1','co','FXL37','Refund FX loss','other_expense','THB','none','active',0,0); \
+             INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) VALUES \
+             ('cust-fx37','co','supplier','FX37','Foreign customer','USD',0,0); \
+             INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,fx_rate_micros,source_type,source_id,status,created_by,posted_by,posted_at,created_at,updated_at) VALUES \
+             ('jrn-credit37','co','ch-1','per-1','J-FX37','2026-06-01','USD',35000000,'commerce_return','ret-rffx37','posted','maker-1','maker-1',1,1,1); \
+             INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal) VALUES \
+             ('ln-credit37-1','jrn-credit37','acc-ctrl37',10000,0,350000,0,0), \
+             ('ln-credit37-2','jrn-credit37','acc-trade37',0,10000,0,350000,1); \
+             INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES('br-1','branch','br-1','Br-1','co','co',NULL,'active',1); \
+             INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name) VALUES('wh-rffx37','co','br-1','wh-rffx37','Synthetic refund handoff warehouse'); \
+             INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,state,subtotal_minor,tax_minor,created_by,created_at,updated_at) VALUES('ord-rffx37','co','br-1','purchase','ord-rffx37','cust-fx37','wh-rffx37','USD','2026-06-01','2026-06-02','fulfilled',10000,0,'maker-1',1,1); \
+             INSERT INTO commerce_fulfillments(id,order_id,number,fulfillment_date,created_by,created_at,invoice_id) VALUES('ful-rffx37','ord-rffx37','ful-rffx37','2026-06-01','maker-1',1,'inv-1'); \
+             INSERT INTO commerce_returns(id,company_id,branch_id,order_id,fulfillment_id,invoice_id,kind,number,return_date,reason,status,subtotal_minor,total_minor,credited_minor,refund_minor,base_credit_minor,base_credited_minor,base_refund_minor,credit_journal_id,requested_by,approved_by,created_at,updated_at) VALUES('ret-rffx37','co','br-1','ord-rffx37','ful-rffx37','inv-1','supplier_return','ret-rffx37','2026-06-01','Synthetic retained owner handoff','posted',10000,10000,0,10000,350000,0,350000,'jrn-credit37','maker-1','approver-1',1,1);",
+        )
+        .execute(&mut *setup_tx)
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_refund_obligations(id,company_id,branch_id,department_id,return_id,billing_correction_id,invoice_id,party_id,direction,currency,chart_id,balance_account_id,amount_minor,outstanding_minor,base_amount_minor,base_outstanding_minor,source_credit_journal_id,status,beneficiary_name,beneficiary_account,approval_reason,created_by,approved_by,approved_at,version,created_at,updated_at) VALUES ('ref-rffx37','co','br-1',NULL,'ret-rffx37',NULL,'inv-1','cust-fx37','incoming','USD','ch-1','acc-ctrl37',10000,10000,350000,350000,'jrn-credit37','approved','Beneficiary','123-456','Verified beneficiary','maker-1','approver-1',2,2,1,1); \
+             INSERT INTO finance_refund_instructions(id,obligation_id,company_id,amount_minor,planned_date,bank_account,cash_account_id,fx_gain_account_id,fx_loss_account_id,status,export_hash,export_command_id,exported_at,bank_reference,evidence,payment_id,bank_transaction_id,prepared_by,resolved_by,version,created_at,updated_at) VALUES ('rins-rffx37','ref-rffx37','co',4001,'2026-06-01','bank-acc-fx37','acc-cash37','acc-fxg37','acc-fxl37','exported','export-hash-rffx37',NULL,NULL,NULL,NULL,NULL,NULL,'treasury-1',NULL,1,1,1); \
+             INSERT INTO finance_bank_statements(id,company_id,bank_account,statement_number,statement_date,opening_minor,closing_minor,status,source_hash,version,imported_by,created_at) VALUES ('stmt-rffx37','co','bank-acc-fx37','ST-RFFX37','2026-06-02',0,4001,'imported','stmt-hash-rffx37',1,'treasury-1',1); \
+             INSERT INTO finance_bank_transactions(id,statement_id,company_id,transaction_date,external_id,description,amount_minor,currency,match_status,matched_type,matched_id,version) VALUES ('bank-rffx37','stmt-rffx37','co','2026-06-02','ext-rffx37-1','Refund receipt',4001,'USD','unmatched',NULL,NULL,1); \
+             INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-rffx37-thb','co','THB','2026-01-01',36,'maker-1',1,'');",
+        )
+        .execute(&mut *setup_tx)
+        .await
+        .unwrap();
+        setup_tx.commit().await.unwrap();
+        sqlx::raw_sql(
+            "CREATE FUNCTION refund_foreign_guard_fault37() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE finance_refund_obligations SET base_outstanding_minor=base_outstanding_minor+1 WHERE id='ref-rffx37'; RETURN NEW; END; $$; \
+             CREATE TRIGGER refund_foreign_guard_fault37 AFTER INSERT ON money_transaction_snapshots FOR EACH ROW WHEN (NEW.source_type='finance_payment' AND NEW.source_id='refund-payment-rffx37-confirm-001') EXECUTE FUNCTION refund_foreign_guard_fault37();",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let mut fault_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut fault_tx).await.unwrap();
+        let outcome = confirm_refund_instruction(
+            &mut fault_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rffx37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await;
+        assert_eq!(
+            error_code(outcome.as_ref().unwrap_err()),
+            "FINANCE_REFUND_COMMAND_UNAVAILABLE"
+        );
+        fault_tx.rollback().await.unwrap();
+        sqlx::raw_sql(
+            "DROP TRIGGER refund_foreign_guard_fault37 ON money_transaction_snapshots; DROP FUNCTION refund_foreign_guard_fault37();",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let instruction: (String, i64, Option<i64>, Option<i64>, Option<String>) = sqlx::query_as(
+            "SELECT status,version,base_carrying_minor,cash_base_minor,payment_id FROM finance_refund_instructions WHERE id='rins-rffx37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            instruction,
+            ("exported".to_owned(), 1, None, None, None)
+        );
+        let bank: (String, i64, Option<String>) = sqlx::query_as(
+            "SELECT match_status,version,matched_id FROM finance_bank_transactions WHERE id='bank-rffx37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(bank, ("unmatched".to_owned(), 1, None));
+        let obligation: (String, i64, i64, Option<i64>) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version,base_outstanding_minor FROM finance_refund_obligations WHERE id='ref-rffx37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(obligation, ("approved".to_owned(), 10000, 2, Some(350000)));
+        let journals: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE source_type IN ('return_refund','return_refund_fx') AND source_id='rins-rffx37'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(journals, 0);
+        let payment: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_payments WHERE id='refund-payment-rffx37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(payment, 0);
+        let snapshot: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='co' AND source_type='finance_payment' AND source_id='refund-payment-rffx37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(snapshot, 0);
+        let receipt: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='rffx37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipt, 0);
+        let audit: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_events WHERE command_id='rffx37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(audit, 0);
+        let outbox: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE command_id='rffx37-confirm-001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(outbox, 0);
+        let notifications: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM staff_notifications WHERE id LIKE 'rffx37-confirm-001-%'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(notifications, 0);
+        let mut retry_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut retry_tx).await.unwrap();
+        let confirmed = confirm_refund_instruction(
+            &mut retry_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rffx37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(confirmed.id, "rins-rffx37");
+        assert_eq!(confirmed.status, "confirmed");
+        assert_eq!(confirmed.version, 2);
+        assert_eq!(
+            confirmed.payment_id,
+            "refund-payment-rffx37-confirm-001"
+        );
+        assert_eq!(confirmed.bank_transaction_id, "bank-rffx37");
+        assert!(confirmed.fx_journal_id.is_some());
+        assert_eq!(confirmed.base_carrying_minor, 140035);
+        assert_eq!(confirmed.cash_base_minor, 144036);
+        assert_eq!(confirmed.realized_fx_minor, 4001);
+        let remaining: (String, i64, i64, Option<i64>) = sqlx::query_as(
+            "SELECT status,outstanding_minor,version,base_outstanding_minor FROM finance_refund_obligations WHERE id='ref-rffx37'",
+        )
+        .fetch_one(&mut *retry_tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            remaining,
+            ("approved".to_owned(), 5999, 3, Some(209965))
+        );
+        let deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,user_id,record_version FROM staff_notifications WHERE record_type='refund' AND record_id='ref-rffx37' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+        )
+        .fetch_all(&mut *retry_tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            deliveries,
+            vec![
+                (
+                    "rffx37-confirm-001-approver-1".to_owned(),
+                    "approver-1".to_owned(),
+                    3,
+                ),
+                (
+                    "rffx37-confirm-001-maker-1".to_owned(),
+                    "maker-1".to_owned(),
+                    3,
+                ),
+            ]
+        );
+        retry_tx.commit().await.unwrap();
+        let mut replay_tx = conn
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        lock_finance_refund_command_sources(&mut replay_tx).await.unwrap();
+        let replayed = confirm_refund_instruction(
+            &mut replay_tx,
+            &treasury,
+            &facts,
+            &ports,
+            RefundConfirm {
+                command: &key,
+                instruction_id: "rins-rffx37",
+                input: &input,
+                now: 40,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed, confirmed);
+        let receipt_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='rffx37-confirm-001' AND operation='finance.refund.confirm'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(receipt_count, 1);
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM audit_events WHERE command_id='rffx37-confirm-001'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(audit_count, 1);
+        let outbox_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM outbox_events WHERE command_id='rffx37-confirm-001' AND event_type='finance.refund.confirm'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(outbox_count, 1);
+        let journal_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_journals WHERE source_type IN ('return_refund','return_refund_fx') AND source_id='rins-rffx37'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(journal_count, 2);
+        let payment_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_payments WHERE id='refund-payment-rffx37-confirm-001'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(payment_count, 1);
+        let snapshot_count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='co' AND source_type='finance_payment' AND source_id='refund-payment-rffx37-confirm-001'",
+        )
+        .fetch_one(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(snapshot_count, 1);
+        let after_deliveries: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT id,user_id,record_version FROM staff_notifications WHERE record_type='refund' AND record_id='ref-rffx37' AND message='Refund bank evidence matched: review the remaining obligation' ORDER BY user_id",
+        )
+        .fetch_all(&mut *replay_tx)
+        .await
+        .unwrap();
+        assert_eq!(after_deliveries, deliveries);
+    })
+    .await;
+}
