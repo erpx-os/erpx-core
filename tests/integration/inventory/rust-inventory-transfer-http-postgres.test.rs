@@ -43,6 +43,8 @@ use erpx_platform_composition::{
 use erpx_platform_composition::private_development_api::{
     DevelopmentApiConfiguration, DevelopmentApiRuntime, assemble_development_api,
 };
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+use erpx_platform_composition::private_development_api::transit_browser_bundle_router;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 #[cfg(not(feature = "private-field-api"))]
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -1636,6 +1638,20 @@ async fn seed_transit(pool: &DatabasePool, now: i64) {
     tx.commit().await.unwrap();
 }
 
+async fn seed_transit_browser_allocations(pool: &DatabasePool) {
+    let mut tx = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(
+        "UPDATE commerce_products SET tracking_mode='lot' WHERE id='product-1';\
+         INSERT INTO inventory_lots(id,company_id,product_id,tracking_mode,lot_code,serial_number,manufactured_date,expiry_date,status,created_by,created_at) VALUES('lot-1','company','product-1','lot','LOT-1',NULL,NULL,'2027-03-01','active','fixture-a',0);\
+         INSERT INTO inventory_transit_lots(id,transit_line_id,lot_id,quantity_milli,value_minor,received_milli,lost_milli,settled_value_minor) VALUES('transit-lot-1','transit-line-1','lot-1',3000,3000,0,0,0);\
+         INSERT INTO inventory_transit_events(id,transit_id,line_id,kind,quantity_milli,value_minor,movement_date,evidence,actor_id,reviewed_version,proposal_id,journal_id,created_at) VALUES('transit-event-1','transit-1','transit-line-1','dispatch',3000,3000,'2026-09-02','Synthetic dispatch','fixture-a',1,NULL,NULL,0);",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 #[cfg(not(feature = "private-field-api"))]
 #[derive(Clone, Copy)]
 struct NoopSources;
@@ -2492,6 +2508,988 @@ async fn transit_gets_succeed_after_supported_sign_in_sso_and_work_selection() {
         }
         #[cfg(not(feature = "private-field-api"))]
         body.await;
+    })
+    .await;
+}
+
+struct GuardBackend;
+
+impl erpx_inventory_server::public::native_command_http::NativeCommandHttpBackend for GuardBackend {
+    fn execute<'a>(
+        &'a self,
+        _request: erpx_inventory_server::public::native_command_http::NativeCommandHttpRequest<'a>,
+    ) -> erpx_inventory_server::public::native_command_http::NativeCommandHttpFuture<'a> {
+        Box::pin(async { Ok(serde_json::json!({"affected": 0})) })
+    }
+}
+
+fn guard_router(pool: &DatabasePool) -> Router {
+    use erpx_inventory_server::public::inventory_plan_execute::PgInventoryPlanExecutor;
+    use erpx_inventory_server::public::native_command_http::native_company_command_router_with_plan_executor_and_origins;
+    native_company_command_router_with_plan_executor_and_origins(
+        vec![COMPANY.to_owned()],
+        Arc::new(GuardBackend),
+        Some(Arc::new(PgInventoryPlanExecutor::new(pool.clone()))),
+        vec![(COMPANY.to_owned(), ACME_ORIGIN.to_owned())],
+    )
+    .unwrap()
+}
+
+async fn guard_call(
+    router: &Router,
+    company: &str,
+    origin: Option<&str>,
+    permissions: &str,
+    body: &str,
+    key: &str,
+) -> (StatusCode, serde_json::Value) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/api/v1/companies/{company}/inventory/guard-plan"
+        ))
+        .header("host", ACME_HOST)
+        .header("x-erpx-context-user", "fixture-a")
+        .header("x-erpx-context-company", COMPANY)
+        .header("x-erpx-context-assignment", ASSIGNMENT)
+        .header("x-erpx-context-revision", "7")
+        .header("x-erpx-context-assignment-version", "3")
+        .header("x-erpx-context-permissions", permissions)
+        .header("x-erpx-context-modules", "inventory")
+        .header("idempotency-key", key)
+        .header("content-type", "application/json");
+    if let Some(origin) = origin {
+        request = request.header("origin", origin);
+    }
+    let response = router
+        .clone()
+        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+async fn seed_guard_plan(pool: &DatabasePool, now: i64) {
+    seed_transit(pool, now).await;
+    sqlx::raw_sql(
+        "UPDATE assignments SET valid_from=0,valid_until=4102444800000 WHERE id='assignment-transit-a';UPDATE inventory_transit SET status='awaiting_dispatch' WHERE id='transit-1';INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,submitted_at,posted_at,created_at,updated_at,delivery_mode,arrival_due_date) VALUES('transfer-independent','company','warehouse-source','warehouse-target','branch','branch',1,1,'TR-IND','2026-09-02','Synthetic independent replenishment','posted',3,3000,'fixture-a','fixture-a','fixture-a',0,0,0,0,'transit','2026-09-04');",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+fn assert_guard_error(
+    response: (StatusCode, serde_json::Value),
+    status: StatusCode,
+    code: &str,
+) {
+    assert_eq!(response.0, status, "{}", response.1);
+    assert_eq!(response.1["error"]["code"], code);
+    assert!(response.1.get("data").is_none());
+}
+
+fn assert_guard_allowed(response: (StatusCode, serde_json::Value), allowed: bool) {
+    assert_eq!(response.0, StatusCode::OK, "{}", response.1);
+    assert_eq!(response.1["data"]["rows"][0]["allowed"], allowed);
+}
+
+#[tokio::test]
+async fn company_guard_plan_origin_scoped_to_transit_kinds() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        seed_guard_plan(pool, review::account::fixture::account::NOW).await;
+        let router = guard_router(pool);
+        let read_prepare = "inventory.read,inventory.prepare";
+        let transit_body = r#"{"kind":"inventory_guard_attachment_owner_transit","values":["transit-1","company",1,"assignment-transit-a","fixture-a","custom_inventory_read",3],"operation":"transit.dispatch"}"#;
+        assert_guard_error(
+            guard_call(&router, COMPANY, None, read_prepare, transit_body, "guard-transit-missing-origin").await,
+            StatusCode::FORBIDDEN,
+            "ORIGIN_FORBIDDEN",
+        );
+        assert_eq!(side_effects(pool, "guard-transit-missing-origin").await, (0, 0));
+        assert_eq!(counts(pool, "transfer-1").await, (1, 1, 0, 0, 0));
+        assert_guard_error(
+            guard_call(&router, COMPANY, Some("https://wrong.example.test"), read_prepare, transit_body, "guard-transit-wrong-origin").await,
+            StatusCode::FORBIDDEN,
+            "ORIGIN_FORBIDDEN",
+        );
+        assert_guard_error(
+            guard_call(&router, COMPANY, Some(ACME_ORIGIN), "inventory.read", transit_body, "guard-transit-read-only").await,
+            StatusCode::FORBIDDEN,
+            "INVENTORY_ACTOR_FORBIDDEN",
+        );
+        assert_eq!(side_effects(pool, "guard-transit-read-only").await, (0, 0));
+        assert_guard_allowed(
+            guard_call(&router, COMPANY, Some(ACME_ORIGIN), read_prepare, transit_body, "guard-transit-exact-origin").await,
+            true,
+        );
+        let parent_body = r#"{"kind":"inventory_guard_attachment_owner_transfers_transit_parent","values":["transfer-1","company",3,"transit-1",1,null,null,"assignment-transit-a","fixture-a",3],"operation":"transit.dispatch"}"#;
+        assert_guard_error(
+            guard_call(&router, COMPANY, None, read_prepare, parent_body, "guard-parent-missing-origin").await,
+            StatusCode::FORBIDDEN,
+            "ORIGIN_FORBIDDEN",
+        );
+        assert_guard_allowed(
+            guard_call(&router, COMPANY, Some(ACME_ORIGIN), read_prepare, parent_body, "guard-parent-exact-origin").await,
+            true,
+        );
+        assert_guard_error(
+            guard_call(&router, COMPANY, Some(ACME_ORIGIN), "inventory.read", parent_body, "guard-parent-read-only").await,
+            StatusCode::FORBIDDEN,
+            "INVENTORY_ACTOR_FORBIDDEN",
+        );
+        let unproven_body = r#"{"kind":"inventory_guard_attachment_owner_transfers_transit_parent","values":["transfer-independent","company",3,"transit-1",1,null,null,"assignment-transit-a","fixture-a",3],"operation":"transit.dispatch"}"#;
+        assert_guard_allowed(
+            guard_call(&router, COMPANY, Some(ACME_ORIGIN), read_prepare, unproven_body, "guard-parent-unproven").await,
+            false,
+        );
+        assert_eq!(counts(pool, "transfer-1").await, (1, 1, 0, 0, 0));
+        assert_eq!(counts(pool, "transfer-independent").await, (1, 0, 0, 0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn company_guard_plan_ordinary_callers_retain_head_origin_behavior() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        seed_guard_plan(pool, review::account::fixture::account::NOW).await;
+        let router = guard_router(pool);
+        let with_write = "inventory.read,inventory.prepare,inventory.write";
+        let transfer_body = r#"{"kind":"inventory_guard_attachment_owner_transfers","values":["transfer-independent","company",3],"operation":"transfer.post"}"#;
+        assert_guard_allowed(
+            guard_call(&router, COMPANY, None, with_write, transfer_body, "guard-ordinary-missing-origin").await,
+            true,
+        );
+        assert_guard_allowed(
+            guard_call(&router, COMPANY, Some("https://wrong.example.test"), with_write, transfer_body, "guard-ordinary-wrong-origin").await,
+            true,
+        );
+        assert_guard_allowed(
+            guard_call(&router, COMPANY, Some(ACME_ORIGIN), with_write, transfer_body, "guard-ordinary-exact-origin").await,
+            true,
+        );
+        assert_guard_error(
+            guard_call(&router, COMPANY, None, "inventory.read,inventory.prepare", transfer_body, "guard-ordinary-no-write").await,
+            StatusCode::FORBIDDEN,
+            "INVENTORY_ACTOR_FORBIDDEN",
+        );
+        assert_eq!(side_effects(pool, "guard-ordinary-no-write").await, (0, 0));
+        let alien_body = r#"{"kind":"inventory_guard_attachment_owner_transfers","values":["transfer-independent","other-company",3],"operation":"transfer.post"}"#;
+        assert_guard_allowed(
+            guard_call(&router, COMPANY, None, with_write, alien_body, "guard-ordinary-alien-company").await,
+            false,
+        );
+        let lot_body = r#"{"kind":"inventory_guard_no_lot_balance","values":["lot-1","warehouse-1"],"operation":"count.post"}"#;
+        let missing = guard_call(&router, COMPANY, None, with_write, lot_body, "guard-lot-missing-origin").await;
+        assert_eq!(missing.0, StatusCode::OK, "{}", missing.1);
+        assert!(missing.1["data"]["rows"][0]["allowed"].is_boolean());
+        let wrong = guard_call(&router, COMPANY, Some("https://wrong.example.test"), with_write, lot_body, "guard-lot-wrong-origin").await;
+        assert_eq!(wrong.0, StatusCode::OK, "{}", wrong.1);
+        assert!(wrong.1["data"]["rows"][0]["allowed"].is_boolean());
+        let transit_body = r#"{"kind":"inventory_guard_attachment_owner_transit","values":["transit-1","company",1,"assignment-transit-a","fixture-a","custom_inventory_read",3],"operation":"transit.dispatch"}"#;
+        assert_guard_error(
+            guard_call(&router, "other-company", Some(ACME_ORIGIN), with_write, transit_body, "guard-transit-unknown-company").await,
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+        );
+        assert_eq!(counts(pool, "transfer-independent").await, (1, 0, 0, 0, 0));
+    })
+    .await;
+}
+
+#[cfg(feature = "private-field-api")]
+use erpx_identity_access_server::public::UnavailableInvitationCredentialAuthority;
+#[cfg(feature = "private-field-api")]
+use erpx_platform_runtime_server::public::postgres::{
+    MigrationTrack, load_migrations, migrate_database,
+};
+#[cfg(feature = "private-field-api")]
+use std::sync::atomic::AtomicI64;
+#[cfg(all(feature = "private-field-api", unix))]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(feature = "private-field-api")]
+use std::path::{Path, PathBuf};
+
+#[cfg(feature = "private-field-api")]
+const BROWSER_ACCOUNT_HOST: &str = "account.erpxbrowser.test:3102";
+#[cfg(feature = "private-field-api")]
+const BROWSER_ACME_HOST: &str = "acme.erpxbrowser.test:3102";
+#[cfg(feature = "private-field-api")]
+const BROWSER_NORTHSTAR_HOST: &str = "northstar.erpxbrowser.test:3102";
+#[cfg(feature = "private-field-api")]
+const BROWSER_ADMIN_HOST: &str = "admin.erpxbrowser.test:3102";
+#[cfg(feature = "private-field-api")]
+const BROWSER_LISTEN: &str = "127.0.0.1:3102";
+
+#[cfg(feature = "private-field-api")]
+fn browser_invalidator(
+    holdings: &[DatabasePool; 3],
+    clock: Arc<review::account::fixture::MutableClock>,
+) -> Arc<
+    dyn erpx_identity_access_server::public::account_revocation::AccountWorkContextInvalidation,
+> {
+    use erpx_identity_access_server::public::account_revocation::{
+        AccountHoldingWriter, PostgresAccountWorkContextInvalidation,
+    };
+    Arc::new(
+        PostgresAccountWorkContextInvalidation::new(
+            BTreeMap::from([
+                (
+                    HoldingId::new("h001").unwrap(),
+                    AccountHoldingWriter {
+                        write_binding: "HOLDING_H001_DB".into(),
+                        pool: holdings[0].clone(),
+                    },
+                ),
+                (
+                    HoldingId::new("h002").unwrap(),
+                    AccountHoldingWriter {
+                        write_binding: "HOLDING_H002_DB".into(),
+                        pool: holdings[1].clone(),
+                    },
+                ),
+                (
+                    HoldingId::new("h003").unwrap(),
+                    AccountHoldingWriter {
+                        write_binding: "HOLDING_H003_DB".into(),
+                        pool: holdings[2].clone(),
+                    },
+                ),
+            ]),
+            clock,
+        )
+        .unwrap(),
+    )
+}
+
+#[cfg(feature = "private-field-api")]
+async fn with_browser_system<F, Fut>(test: F)
+where
+    F: FnOnce(review::account::System, DatabasePool) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    assert!(
+        std::env::var("ERPX_TEST_ADMIN_URL").is_ok(),
+        "transit browser fixture requires ERPX_TEST_ADMIN_URL when explicitly enabled"
+    );
+    review::account::database::with_database_scoped(3, "control_db", move |control| async move {
+        review::account::database::with_database_scoped(3, "h001_db", move |a| async move {
+            review::account::database::with_database_scoped(3, "h002_db", move |b| async move {
+                review::account::database::with_database_scoped(3, "h003_db", move |c| async move {
+                    let holdings = [a.clone(), b.clone()];
+                    let invalidated = [a.clone(), b.clone(), c.clone()];
+                    let files = load_migrations(
+                        review::account::fixture::migration_root(),
+                        MigrationTrack::HoldingWrite,
+                    )
+                    .await
+                    .unwrap();
+                    for pool in [&a, &b, &c] {
+                        migrate_database(pool, MigrationTrack::HoldingWrite, &files)
+                            .await
+                            .unwrap();
+                    }
+                    let clock = Arc::new(review::account::fixture::MutableClock(
+                        AtomicI64::new(review::account::fixture::account::NOW),
+                    ));
+                    let scenario = review::account::fixture::setup_with_clock_and_invalidation(
+                        &control,
+                        Arc::new(UnavailableInvitationCredentialAuthority),
+                        clock.clone(),
+                        browser_invalidator(&invalidated, clock),
+                    )
+                    .await;
+                    sqlx::query("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding) VALUES('h002','northstar','Synthetic Northstar','HOLDING_H002_DB','HOLDING_H002_READ_DB','HOLDING_H002_FILES')").execute(control.raw()).await.unwrap();
+                    sqlx::query("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding) VALUES('h003','erpx','Synthetic Erpx','HOLDING_H003_DB','HOLDING_H003_READ_DB','HOLDING_H003_FILES')").execute(control.raw()).await.unwrap();
+                    test(
+                        review::account::System {
+                            control,
+                            holdings,
+                            scenario,
+                        },
+                        c,
+                    )
+                    .await;
+                })
+                .await;
+            })
+            .await;
+        })
+        .await;
+    })
+    .await;
+}
+
+#[cfg(feature = "private-field-api")]
+fn browser_fixture_env() -> Option<(String, String, String, PathBuf, PathBuf)> {
+    if std::env::var("ERPX_TRANSIT_BROWSER_FIXTURE").ok().as_deref() != Some("1") {
+        return None;
+    }
+    let allowed = [
+        "ERPX_TEST_ADMIN_URL",
+        "ERPX_TRANSIT_BROWSER_FIXTURE",
+        "ERPX_TRANSIT_WEB_BUNDLE_DIR",
+        "ERPX_TRANSIT_READY_FILE",
+        "ERPX_TRANSIT_STOP_FILE",
+        "ERPX_TRANSIT_TLS_CERT_FILE",
+        "ERPX_TRANSIT_TLS_KEY_FILE",
+    ];
+    let denied = ["BETTER_AUTH_SECRET", "RESEND_API_KEY", "RESEND_FROM"];
+    for (key, _) in std::env::vars_os() {
+        let key = key.to_string_lossy().into_owned();
+        assert!(
+            key == "PATH"
+                || allowed.contains(&key.as_str())
+                || (!key.starts_with("ERPX_") && !denied.contains(&key.as_str())),
+            "transit browser fixture environment is not lease-only"
+        );
+    }
+    assert!(
+        std::env::var("ERPX_TEST_ADMIN_URL").is_ok(),
+        "transit browser fixture requires ERPX_TEST_ADMIN_URL when explicitly enabled"
+    );
+    let bundle = std::env::var("ERPX_TRANSIT_WEB_BUNDLE_DIR")
+        .expect("transit web bundle dir required");
+    assert!(
+        std::path::Path::new(&bundle).is_absolute(),
+        "transit web bundle dir must be absolute"
+    );
+    let ready =
+        std::env::var("ERPX_TRANSIT_READY_FILE").expect("transit ready file required");
+    let stop = std::env::var("ERPX_TRANSIT_STOP_FILE").expect("transit stop file required");
+    let scratch = Path::new(&ready)
+        .parent()
+        .expect("transit ready file must have a parent directory")
+        .canonicalize()
+        .expect("transit ready parent directory must exist");
+    let stop_parent = Path::new(&stop)
+        .parent()
+        .expect("transit stop file must have a parent directory")
+        .canonicalize()
+        .expect("transit stop parent directory must exist");
+    assert!(
+        stop_parent == scratch,
+        "transit ready and stop files must share the scratch directory"
+    );
+    let cert = tls_scratch_file(
+        std::env::var("ERPX_TRANSIT_TLS_CERT_FILE").expect("transit TLS cert file required"),
+        &scratch,
+    );
+    let key = tls_scratch_file(
+        std::env::var("ERPX_TRANSIT_TLS_KEY_FILE").expect("transit TLS key file required"),
+        &scratch,
+    );
+    assert!(cert != key, "transit TLS cert and key must be different files");
+    Some((bundle, ready, stop, cert, key))
+}
+
+#[cfg(feature = "private-field-api")]
+fn tls_scratch_file(raw: String, scratch: &Path) -> PathBuf {
+    let path = Path::new(&raw);
+    assert!(path.is_absolute(), "transit TLS path must be absolute");
+    let linked = path
+        .symlink_metadata()
+        .expect("transit TLS path must exist");
+    assert!(
+        !linked.file_type().is_symlink(),
+        "transit TLS path must not be a symlink"
+    );
+    assert!(linked.is_file(), "transit TLS path must be a regular file");
+    let canonical = path.canonicalize().expect("transit TLS path must exist");
+    assert!(canonical.is_file(), "transit TLS path must be a regular file");
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            canonical.metadata().unwrap().permissions().mode() & 0o777,
+            0o600,
+            "transit TLS path must be 0600"
+        );
+    }
+    assert!(
+        canonical.parent() == Some(scratch),
+        "transit TLS path must be in the scratch directory"
+    );
+    canonical
+}
+
+#[cfg(feature = "private-field-api")]
+async fn transit_browser_document(
+    control: &DatabasePool,
+    holdings: &[DatabasePool; 3],
+    bundle: &str,
+) -> serde_json::Value {
+    let doc = serde_json::json!({
+        "version":1,"mode":"development","transport":"direct-loopback","listen":BROWSER_LISTEN,
+        "accountHost":BROWSER_ACCOUNT_HOST,"requireEmailVerification":true,"passwordWorkers":1,"maximumRequests":8,"requestTimeoutMs":5000,
+        "control":private_session_config::scoped(control,"control_db").await,
+        "holdings":[
+            {"holdingId":"h001","slug":"acme","host":BROWSER_ACME_HOST,"writeBinding":"HOLDING_H001_DB","readBinding":"HOLDING_H001_READ_DB","filesBinding":"HOLDING_H001_FILES","database":private_session_config::scoped(&holdings[0],"h001_db").await},
+            {"holdingId":"h002","slug":"northstar","host":BROWSER_NORTHSTAR_HOST,"writeBinding":"HOLDING_H002_DB","readBinding":"HOLDING_H002_READ_DB","filesBinding":"HOLDING_H002_FILES","database":private_session_config::scoped(&holdings[1],"h002_db").await},
+            {"holdingId":"h003","slug":"erpx","host":BROWSER_ADMIN_HOST,"writeBinding":"HOLDING_H003_DB","readBinding":"HOLDING_H003_READ_DB","filesBinding":"HOLDING_H003_FILES","database":private_session_config::scoped(&holdings[2],"h003_db").await}
+        ],
+        "webBundleDir":bundle,
+        "accountBootstrap":true,
+        "inventoryAvailabilityReads":[{"holdingId":"h001","companyId":COMPANY}]
+    });
+    lease_guard(&doc["control"]);
+    for index in 0..3 {
+        lease_guard(&doc["holdings"][index]["database"]);
+    }
+    for key in [
+        "graphWebhook",
+        "financeWorkflowManifest",
+        "controlRead",
+        "readDatabase",
+        "projectionDatabase",
+        "productDatabases",
+        "financeJournalReads",
+    ] {
+        assert!(
+            doc.get(key).is_none(),
+            "transit browser document key must be absent"
+        );
+    }
+    assert_eq!(
+        doc["accountBootstrap"], true,
+        "transit browser document must keep account bootstrap"
+    );
+    assert!(
+        doc.get("inventoryAvailabilityReads").is_some(),
+        "transit browser document must keep inventory reads"
+    );
+    assert_eq!(
+        doc["accountHost"], BROWSER_ACCOUNT_HOST,
+        "transit browser account host must be explicit 3102"
+    );
+    for index in 0..3 {
+        assert!(
+            doc["holdings"][index]["host"]
+                .as_str()
+                .is_some_and(|host| host.ends_with(":3102")),
+            "transit browser holding host must carry 3102"
+        );
+    }
+    doc
+}
+
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+async fn transit_browser_runtime(
+    system: &review::account::System,
+    h003: DatabasePool,
+    bundle: &str,
+) -> DevelopmentApiRuntime {
+    let holdings = [system.holdings[0].clone(), system.holdings[1].clone(), h003];
+    let doc = transit_browser_document(&system.control, &holdings, bundle).await;
+    let config = DevelopmentApiConfiguration::parse_development_synthetic_tls_fixture(
+        &doc.to_string(),
+    )
+    .expect("synthetic TLS fixture configuration");
+    assemble_development_api(
+        config,
+        system.scenario.clock.clone(),
+        Arc::new(SystemAuthenticationSecrets),
+    )
+    .await
+    .unwrap()
+}
+
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+fn transit_browser_document_response(
+    index: &[u8],
+    headers: &axum::http::HeaderMap,
+    expected_host: &str,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let mut values = headers.get_all(axum::http::header::HOST).iter();
+    let host = match (values.next(), values.next()) {
+        (Some(value), None) => value.to_str().ok(),
+        _ => None,
+    };
+    if host != Some(expected_host) {
+        return (axum::http::StatusCode::NOT_FOUND, "Not Found").into_response();
+    }
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "text/html; charset=utf-8",
+            ),
+            (axum::http::header::CACHE_CONTROL, "no-cache"),
+        ],
+        index.to_vec(),
+    )
+        .into_response()
+}
+
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+async fn transit_browser_account_document(
+    axum::Extension(index): axum::Extension<Arc<Vec<u8>>>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    transit_browser_document_response(&index, &headers, BROWSER_ACCOUNT_HOST)
+}
+
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+async fn transit_browser_acme_document(
+    axum::Extension(index): axum::Extension<Arc<Vec<u8>>>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    transit_browser_document_response(&index, &headers, BROWSER_ACME_HOST)
+}
+
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+fn transit_browser_document_router(bundle: &str) -> Router {
+    let index = Arc::new(
+        std::fs::read(Path::new(bundle).join("dom").join("index.html"))
+            .expect("transit browser DOM index unreadable"),
+    );
+    Router::new()
+        .route(
+            "/login",
+            axum::routing::get(transit_browser_account_document),
+        )
+        .route(
+            "/dom/login",
+            axum::routing::get(transit_browser_account_document),
+        )
+        .route(
+            "/blitz/login",
+            axum::routing::get(transit_browser_account_document),
+        )
+        .route(
+            "/choose-work-role",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .route(
+            "/dom/choose-work-role",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .route(
+            "/blitz/choose-work-role",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .route(
+            "/holdings/acme/inventory-quality/transit",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .route(
+            "/dom/holdings/acme/inventory-quality/transit",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .route(
+            "/blitz/holdings/acme/inventory-quality/transit",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .route(
+            "/holdings/acme/inventory-quality/transit/transit-1/overview",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .route(
+            "/dom/holdings/acme/inventory-quality/transit/transit-1/overview",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .route(
+            "/blitz/holdings/acme/inventory-quality/transit/transit-1/overview",
+            axum::routing::get(transit_browser_acme_document),
+        )
+        .layer(axum::Extension(index))
+}
+
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+#[tokio::test]
+async fn transit_browser_document_routes_require_exact_browser_hosts() {
+    let dir = std::env::temp_dir().join(format!(
+        "erpx-transit-browser-doc-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("dom")).unwrap();
+    std::fs::write(dir.join("dom").join("index.html"), b"transit-index").unwrap();
+    let router = transit_browser_document_router(dir.to_str().unwrap());
+    let mut results = Vec::new();
+    for (path, host, expected) in [
+        ("/login", BROWSER_ACCOUNT_HOST, StatusCode::OK),
+        ("/dom/login", BROWSER_ACCOUNT_HOST, StatusCode::OK),
+        ("/blitz/login", BROWSER_ACCOUNT_HOST, StatusCode::OK),
+        ("/choose-work-role", BROWSER_ACME_HOST, StatusCode::OK),
+        ("/dom/choose-work-role", BROWSER_ACME_HOST, StatusCode::OK),
+        ("/blitz/choose-work-role", BROWSER_ACME_HOST, StatusCode::OK),
+        (
+            "/holdings/acme/inventory-quality/transit",
+            BROWSER_ACME_HOST,
+            StatusCode::OK,
+        ),
+        (
+            "/dom/holdings/acme/inventory-quality/transit",
+            BROWSER_ACME_HOST,
+            StatusCode::OK,
+        ),
+        (
+            "/blitz/holdings/acme/inventory-quality/transit",
+            BROWSER_ACME_HOST,
+            StatusCode::OK,
+        ),
+        (
+            "/holdings/acme/inventory-quality/transit/transit-1/overview",
+            BROWSER_ACME_HOST,
+            StatusCode::OK,
+        ),
+        (
+            "/dom/holdings/acme/inventory-quality/transit/transit-1/overview",
+            BROWSER_ACME_HOST,
+            StatusCode::OK,
+        ),
+        (
+            "/blitz/holdings/acme/inventory-quality/transit/transit-1/overview",
+            BROWSER_ACME_HOST,
+            StatusCode::OK,
+        ),
+        ("/login", BROWSER_ACME_HOST, StatusCode::NOT_FOUND),
+        ("/dom/login", BROWSER_ACME_HOST, StatusCode::NOT_FOUND),
+        ("/blitz/login", BROWSER_ACME_HOST, StatusCode::NOT_FOUND),
+        ("/choose-work-role", BROWSER_ACCOUNT_HOST, StatusCode::NOT_FOUND),
+        ("/dom/choose-work-role", BROWSER_ACCOUNT_HOST, StatusCode::NOT_FOUND),
+        ("/blitz/choose-work-role", BROWSER_ACCOUNT_HOST, StatusCode::NOT_FOUND),
+        (
+            "/dom/holdings/acme/inventory-quality/transit",
+            BROWSER_ACCOUNT_HOST,
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "/blitz/holdings/acme/inventory-quality/transit/transit-1/overview",
+            BROWSER_ACCOUNT_HOST,
+            StatusCode::NOT_FOUND,
+        ),
+        ("/login", "account.erpxbrowser.test", StatusCode::NOT_FOUND),
+        (
+            "/dom/holdings/acme/inventory-quality/transit",
+            "acme.erpxbrowser.test",
+            StatusCode::NOT_FOUND,
+        ),
+        ("/launch", BROWSER_ACCOUNT_HOST, StatusCode::NOT_FOUND),
+    ] {
+        let request = Request::builder()
+            .method("GET")
+            .uri(path)
+            .header("host", host)
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        results.push((path, host, expected, status, body));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, host, expected, status, body) in results {
+        assert_eq!(
+            status, expected,
+            "transit browser document {path} host {host}"
+        );
+        if expected == StatusCode::OK {
+            assert_eq!(
+                &body[..],
+                &b"transit-index"[..],
+                "transit browser document body {path}"
+            );
+        }
+    }
+    let mut duplicate = axum::http::HeaderMap::new();
+    duplicate.append(
+        axum::http::header::HOST,
+        axum::http::HeaderValue::from_static(BROWSER_ACCOUNT_HOST),
+    );
+    duplicate.append(
+        axum::http::header::HOST,
+        axum::http::HeaderValue::from_static(BROWSER_ACCOUNT_HOST),
+    );
+    assert_eq!(
+        transit_browser_document_response(b"transit-index", &duplicate, BROWSER_ACCOUNT_HOST)
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        transit_browser_document_response(
+            b"transit-index",
+            &axum::http::HeaderMap::new(),
+            BROWSER_ACCOUNT_HOST,
+        )
+        .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[cfg(feature = "private-field-api")]
+async fn browser_wait_stop(stop: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(900);
+    loop {
+        if std::path::Path::new(stop).exists() {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+struct TlsListener {
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+}
+
+#[cfg(feature = "private-field-api")]
+impl axum::serve::Listener for TlsListener {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        loop {
+            match self.listener.accept().await {
+                Ok((stream, address)) => {
+                    match tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        self.acceptor.accept(stream),
+                    )
+                    .await
+                    {
+                        Ok(Ok(tls)) => return (tls, address),
+                        _ => continue,
+                    }
+                }
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                }
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+fn browser_tls_acceptor(cert: &Path, key: &Path) -> Result<tokio_rustls::TlsAcceptor, &'static str> {
+    let cert_bytes = std::fs::read(cert).map_err(|_| "transit TLS cert unreadable")?;
+    if cert_bytes.is_empty() {
+        return Err("transit TLS cert invalid");
+    }
+    let cert_der = rustls::pki_types::CertificateDer::from(cert_bytes);
+    let key_bytes = std::fs::read(key).map_err(|_| "transit TLS key unreadable")?;
+    if key_bytes.is_empty() {
+        return Err("transit TLS key invalid");
+    }
+    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(key_bytes.into());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|_| "transit TLS config invalid")?
+    .with_no_client_auth()
+    .with_single_cert(vec![cert_der], key_der)
+    .map_err(|_| "transit TLS cert and key mismatch")?;
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
+}
+
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+#[tokio::test]
+async fn transit_browser_loopback_serves_sign_in_sso_and_transit_in_actual_browser() {
+    let Some((bundle, ready, stop, cert, key)) = browser_fixture_env() else {
+        eprintln!("skipping transit browser fixture: ERPX_TRANSIT_BROWSER_FIXTURE=1 required");
+        return;
+    };
+    with_browser_system(move |system, h003| async move {
+        seed_transit(&system.holdings[0], review::account::fixture::account::NOW).await;
+        seed_transit_browser_allocations(&system.holdings[0]).await;
+        let document_router = transit_browser_document_router(&bundle);
+        let runtime = transit_browser_runtime(&system, h003, &bundle).await;
+        let forms_hosts = vec![
+            (BROWSER_ACME_HOST.to_owned(), "acme".to_owned()),
+            (BROWSER_NORTHSTAR_HOST.to_owned(), "northstar".to_owned()),
+            (BROWSER_ADMIN_HOST.to_owned(), "erpx".to_owned()),
+        ];
+        let bundle_router = match transit_browser_bundle_router(
+            std::path::PathBuf::from(&bundle),
+            &forms_hosts,
+        ) {
+            Ok(router) => router,
+            Err(error) => {
+                runtime.close().await;
+                panic!("transit browser bundle router failed: {error}");
+            }
+        };
+        let router = runtime.router().merge(bundle_router).merge(document_router);
+        let tls_acceptor = match browser_tls_acceptor(&cert, &key) {
+            Ok(acceptor) => acceptor,
+            Err(error) => {
+                runtime.close().await;
+                panic!("transit browser TLS acceptor failed: {error}");
+            }
+        };
+        if runtime.listen_address().to_string() != BROWSER_LISTEN {
+            runtime.close().await;
+            panic!("transit browser listen must be loopback 3102 only");
+        }
+        let listener = match tokio::net::TcpListener::bind(runtime.listen_address()).await {
+            Ok(listener) => TlsListener {
+                listener,
+                acceptor: tls_acceptor,
+            },
+            Err(error) => {
+                runtime.close().await;
+                panic!("transit browser loopback bind failed: {error}");
+            }
+        };
+        let server_stop = stop.clone();
+        let mut server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    browser_wait_stop(&server_stop).await;
+                })
+                .await
+        });
+        let body_stop = stop.clone();
+        let body = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+            loop {
+                if tokio::net::TcpStream::connect(BROWSER_LISTEN).await.is_ok() {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "transit browser server readiness timeout"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            std::fs::write(&ready, b"ready").unwrap();
+            browser_wait_stop(&body_stop).await;
+        });
+        let body_result = body.await;
+        let _ = std::fs::write(&stop, b"stop");
+        let server_result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            &mut server,
+        )
+        .await;
+        if server_result.is_err() {
+            server.abort();
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                &mut server,
+            )
+            .await;
+        }
+        runtime.close().await;
+        match body_result {
+            Ok(()) => {}
+            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+            Err(_) => panic!("transit browser fixture was cancelled"),
+        }
+        match server_result {
+            Ok(result) => result.unwrap().unwrap(),
+            Err(_) => panic!("transit browser server shutdown timeout"),
+        }
+    })
+    .await;
+}
+
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+#[tokio::test]
+async fn synthetic_inventory_only_mounts_transit_list_and_detail_without_writes() {
+    with_browser_system(move |system, h003| async move {
+        let dir = std::env::temp_dir().join(format!(
+            "erpx-transit-inventory-only-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dom")).unwrap();
+        std::fs::write(dir.join("dom").join("index.html"), b"transit-index").unwrap();
+        let bundle = dir.to_str().unwrap().to_owned();
+        let runtime = transit_browser_runtime(&system, h003, &bundle).await;
+        let router = runtime.router();
+        let origin = format!("https://{BROWSER_ACME_HOST}");
+        let empty: BTreeMap<String, String> = BTreeMap::new();
+        let list_reply = call(
+            &router,
+            "GET",
+            BROWSER_ACME_HOST,
+            Some(&origin),
+            "/api/v1/holdings/acme/stock-transit",
+            &empty,
+            &[],
+            None,
+        )
+        .await;
+        let detail_reply = call(
+            &router,
+            "GET",
+            BROWSER_ACME_HOST,
+            Some(&origin),
+            "/api/v1/holdings/acme/stock-transit/transit-1",
+            &empty,
+            &[],
+            None,
+        )
+        .await;
+        let post_reply = call(
+            &router,
+            "POST",
+            BROWSER_ACME_HOST,
+            Some(&origin),
+            "/api/v1/holdings/acme/stock-transit/transit-1/dispatch",
+            &empty,
+            &[("x-erpx-context-company", COMPANY.to_owned())],
+            None,
+        )
+        .await;
+        let unrelated_reply = call(
+            &router,
+            "GET",
+            BROWSER_ACME_HOST,
+            Some(&origin),
+            "/holdings/acme/knowledge/learning/settings/learners",
+            &empty,
+            &[],
+            None,
+        )
+        .await;
+        runtime.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            list_reply.status,
+            StatusCode::UNAUTHORIZED,
+            "{}",
+            list_reply.json
+        );
+        assert_eq!(
+            detail_reply.status,
+            StatusCode::UNAUTHORIZED,
+            "{}",
+            detail_reply.json
+        );
+        assert_eq!(
+            post_reply.status,
+            StatusCode::NOT_FOUND,
+            "{}",
+            post_reply.json
+        );
+        assert_eq!(
+            unrelated_reply.status,
+            StatusCode::NOT_FOUND,
+            "{}",
+            unrelated_reply.json
+        );
     })
     .await;
 }

@@ -5045,6 +5045,14 @@ pub(crate) struct LocalWebBundleFormsState {
     pub(crate) hosts: Vec<(String, String)>,
 }
 
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+pub fn transit_browser_bundle_router(
+    root: std::path::PathBuf,
+    forms_hosts: &[(String, String)],
+) -> Result<Router, &'static str> {
+    local_web_bundle_router(root, forms_hosts)
+}
+
 fn local_web_bundle_router(
     root: std::path::PathBuf,
     forms_hosts: &[(String, String)],
@@ -8404,6 +8412,7 @@ mod inventory_plan_executor_tests {
             headers,
             kind: "inventory_rd_count_marked_exists",
             values: &[],
+            actor: None,
         }
     }
 
@@ -16742,6 +16751,8 @@ async fn assemble_checked(
             String,
             erpx_platform_runtime_server::public::postgres::DatabasePool,
         > = std::collections::BTreeMap::new();
+        let mut inventory_company_origins: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
         let mut company_money_pools: std::collections::BTreeMap<
             String,
             erpx_platform_runtime_server::public::postgres::DatabasePool,
@@ -19652,6 +19663,10 @@ async fn assemble_checked(
                         .insert(holding.registration.holding_id.clone(), crm_pool);
                     inventory_company_pools
                         .insert(company.as_str().to_owned(), pools[i + 1].clone());
+                    inventory_company_origins.insert(
+                        company.as_str().to_owned(),
+                        format!("https://{}", holding.host),
+                    );
                     company_money_pools.insert(company.as_str().to_owned(), pools[i + 1].clone());
                     finance_owner_write_pools.insert(
                         company.as_str().to_owned(),
@@ -27861,6 +27876,40 @@ if !finance_payment_export_targets.is_empty() {
                 .map_err(|_| "PRIVATE_API_CRM_NATIVE_CONFIGURATION_INVALID")?,
             );
         }
+        if matches!(config.profile, Profile::Test) {
+            let holding = config.holdings.first().filter(|holding| {
+                config.holdings.len() == 1
+                    && holding.registration.holding_id.as_str() == "h001"
+                    && config.operations_companies.len() == 1
+            });
+            let pool = holding
+                .and_then(|holding| {
+                    config
+                        .operations_companies
+                        .get(&holding.registration.holding_id)
+                        .filter(|companies| companies.len() == 1)
+                        .and_then(|companies| companies.iter().next())
+                        .and_then(|company| inventory_company_pools.get(company.as_str()))
+                })
+                .cloned();
+            let origin = holding.map(|holding| format!("https://{}", holding.host));
+            if let (Some(pool), Some(origin), Ok(raw)) = (
+                pool,
+                origin,
+                std::env::var("ERPX_TEST_PREREGISTERED_INVENTORY_COMPANIES"),
+            ) {
+                for company in preregistered(&raw) {
+                    if CompanyId::new(&company).is_ok() {
+                        if !inventory_company_pools.contains_key(&company) {
+                            inventory_company_origins.insert(company.clone(), origin.clone());
+                        }
+                        inventory_company_pools
+                            .entry(company)
+                            .or_insert_with(|| pool.clone());
+                    }
+                }
+            }
+        }
         let inventory_plan_executor: Arc<
             dyn erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort,
         > = Arc::new(InventoryPlanExecutors::new(
@@ -28762,6 +28811,14 @@ if !finance_payment_export_targets.is_empty() {
         if !inventory_company_pools.is_empty() {
             let inventory_companies: Vec<String> =
                 inventory_company_pools.keys().cloned().collect();
+            let inventory_origins: Vec<(String, String)> = inventory_companies
+                .iter()
+                .filter_map(|company| {
+                    inventory_company_origins
+                        .get(company)
+                        .map(|origin| (company.clone(), origin.clone()))
+                })
+                .collect();
             let inventory_backend = Arc::new(
                 crate::inventory_wave2::InventoryNativeBackend::new(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
@@ -28770,10 +28827,11 @@ if !finance_payment_export_targets.is_empty() {
                 .with_companies(inventory_company_pools.clone()),
             );
             router = router.merge(
-                erpx_inventory_server::public::native_command_http::native_company_command_router_with_plan_executor(
+                erpx_inventory_server::public::native_command_http::native_company_command_router_with_plan_executor_and_origins(
                     inventory_companies,
                     inventory_backend,
                     Some(inventory_plan_executor.clone()),
+                    inventory_origins,
                 )
                 .map_err(|_| "PRIVATE_API_INVENTORY_NATIVE_CONFIGURATION_INVALID")?,
             );

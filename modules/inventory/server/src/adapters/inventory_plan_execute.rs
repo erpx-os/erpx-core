@@ -1,6 +1,7 @@
 use crate::adapters::native_command_http::{
     InventoryPlanExecuteFuture, InventoryPlanExecutePort, InventoryPlanExecuteRequest,
 };
+use crate::domain::native_command::ActorScope;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -295,6 +296,120 @@ fn cell(row: &PgRow, column: &sqlx::postgres::PgColumn) -> Result<Value, Busines
     }
 }
 
+pub const PARENT_KIND: &str =
+    crate::adapters::native_command_sql::GUARD_ATTACHMENT_OWNER_TRANSFERS_TRANSIT_PARENT;
+pub fn parent_actor(
+    kind: &str,
+    values: &[Value],
+    company_id: &str,
+    actor: &Option<ActorScope>,
+) -> Result<(), BusinessError> {
+    if kind != PARENT_KIND {
+        return Ok(());
+    }
+    let actor = actor
+        .as_ref()
+        .ok_or_else(crate::domain::native_command::forbidden)?;
+    actor.validate()?;
+    if !actor.has(crate::application::native_command::READ_PERMISSION)
+        || !actor.has(crate::application::native_command::PREPARE_PERMISSION)
+    {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    if actor.company != company_id {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    for index in [0, 3] {
+        match values.get(index).and_then(Value::as_str) {
+            Some(value) if !value.is_empty() => {}
+            _ => return Err(invalid()),
+        }
+    }
+    if values.get(1).and_then(Value::as_str) != Some(actor.company.as_str()) {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    for index in [2, 4] {
+        if values.get(index).and_then(Value::as_i64).is_none() {
+            return Err(invalid());
+        }
+    }
+    for index in [5, 6] {
+        match (actor.branch.as_deref(), values.get(index)) {
+            (Some(branch), Some(value)) if value.as_str() == Some(branch) => {}
+            (None, Some(value)) if value.is_null() => {}
+            (_, Some(value)) if value.is_null() || value.is_string() => {
+                return Err(crate::domain::native_command::forbidden());
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if values.get(7).and_then(Value::as_str) != Some(actor.assignment.as_str()) {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    if values.get(8).and_then(Value::as_str) != Some(actor.user.as_str()) {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    let version = values
+        .get(9)
+        .and_then(Value::as_i64)
+        .ok_or_else(invalid)?;
+    if version != actor.assignment_version {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    Ok(())
+}
+pub const TRANSIT_KIND: &str =
+    crate::adapters::native_command_sql::GUARD_ATTACHMENT_OWNER_TRANSIT;
+pub fn transit_actor(
+    kind: &str,
+    values: &[Value],
+    company_id: &str,
+    actor: &Option<ActorScope>,
+) -> Result<(), BusinessError> {
+    if kind != TRANSIT_KIND {
+        return Ok(());
+    }
+    let actor = actor
+        .as_ref()
+        .ok_or_else(crate::domain::native_command::forbidden)?;
+    actor.validate()?;
+    if !actor.has(crate::application::native_command::READ_PERMISSION)
+        || !actor.has(crate::application::native_command::PREPARE_PERMISSION)
+    {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    if actor.company != company_id {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    match values.get(0).and_then(Value::as_str) {
+        Some(value) if !value.is_empty() => {}
+        _ => return Err(invalid()),
+    }
+    if values.get(1).and_then(Value::as_str) != Some(actor.company.as_str()) {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    if values.get(2).and_then(Value::as_i64).is_none() {
+        return Err(invalid());
+    }
+    if values.get(3).and_then(Value::as_str) != Some(actor.assignment.as_str()) {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    if values.get(4).and_then(Value::as_str) != Some(actor.user.as_str()) {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    match values.get(5).and_then(Value::as_str) {
+        Some(value) if !value.is_empty() => {}
+        _ => return Err(invalid()),
+    }
+    let version = values
+        .get(6)
+        .and_then(Value::as_i64)
+        .ok_or_else(invalid)?;
+    if version != actor.assignment_version {
+        return Err(crate::domain::native_command::forbidden());
+    }
+    Ok(())
+}
 pub async fn execute_plan_statement(
     connection: &mut PgConnection,
     sql: &str,
@@ -337,6 +452,9 @@ pub async fn execute_plan(
     kind: &str,
     values: &[Value],
 ) -> Result<Value, BusinessError> {
+    if kind == PARENT_KIND || kind == TRANSIT_KIND {
+        return Err(crate::domain::native_command::forbidden());
+    }
     let resolved = resolve_plan(kind, values)?;
     execute_plan_statement(connection, &resolved.sql, &resolved.binds, resolved.guard).await
 }
@@ -358,6 +476,8 @@ impl InventoryPlanExecutePort for PgInventoryPlanExecutor {
     ) -> InventoryPlanExecuteFuture<'a> {
         Box::pin(async move {
             let resolved = resolve_plan(request.kind, request.values)?;
+            parent_actor(request.kind, request.values, request.company_id, &request.actor)?;
+            transit_actor(request.kind, request.values, request.company_id, &request.actor)?;
             let unit = PgUnitOfWork::new(self.pool.clone());
             unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
                 let resolved = resolved.clone();
@@ -461,6 +581,7 @@ mod tests {
             GUARD_TRANSIT_FILE_OWNER,
             GUARD_ATTACHMENT_OWNER_COUNTS,
             GUARD_ATTACHMENT_OWNER_TRANSFERS,
+            GUARD_ATTACHMENT_OWNER_TRANSFERS_TRANSIT_PARENT,
             GUARD_ATTACHMENT_OWNER_TRANSIT,
             GUARD_ATTACHMENT_OWNER_LOTS,
             GUARD_ATTACHMENT_OWNER_LANDED_COSTS,
@@ -559,5 +680,287 @@ mod tests {
         assert!(!returns_rows(guard.condition));
         let write = crate::adapters::native_command_sql::write_statement(crate::adapters::native_command_sql::WR_ATTACHMENT_VERSION_COUNTS).unwrap();
         assert!(!returns_rows(write.sql) && !is_lock_sql(write.sql));
+    }
+
+    #[test]
+    fn parent_actor_requires_actor_read_prepare_and_company() {
+        let values = json!(["transfer-1", "company-1", 3, "transit-1", 1, Value::Null, Value::Null, "assignment-1", "user-1", 1]);
+        let good = crate::domain::native_command::ActorScope::from_session(
+            "user-1".to_owned(),
+            "company-1".to_owned(),
+            None,
+            "assignment-1".to_owned(),
+            1,
+            1,
+            vec!["inventory.read".to_owned(), "inventory.prepare".to_owned()],
+            vec!["inventory".to_owned()],
+        )
+        .unwrap();
+        parent_actor(PARENT_KIND, values.as_array().unwrap(), "company-1", &Some(good.clone())).unwrap();
+        assert_eq!(
+            parent_actor(PARENT_KIND, values.as_array().unwrap(), "company-1", &None).unwrap_err().code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+        parent_actor(
+            crate::adapters::native_command_sql::GUARD_ATTACHMENT_OWNER_TRANSFERS,
+            json!(["transfer-1", "company-1", 3]).as_array().unwrap(),
+            "company-1",
+            &None,
+        )
+        .unwrap();
+        let read_only = crate::domain::native_command::ActorScope::from_session(
+            "user-1".to_owned(),
+            "company-1".to_owned(),
+            None,
+            "assignment-1".to_owned(),
+            1,
+            1,
+            vec!["inventory.read".to_owned()],
+            vec!["inventory".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(
+            parent_actor(PARENT_KIND, values.as_array().unwrap(), "company-1", &Some(read_only))
+                .unwrap_err()
+                .code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+        assert_eq!(
+            parent_actor(PARENT_KIND, values.as_array().unwrap(), "company-2", &Some(good.clone()))
+                .unwrap_err()
+                .code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+        assert_eq!(
+            parent_actor(
+                PARENT_KIND,
+                json!(["transfer-1", "company-2", 3, "transit-1", 1]).as_array().unwrap(),
+                "company-1",
+                &Some(good),
+            )
+            .unwrap_err()
+            .code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+    }
+
+    #[test]
+    fn parent_actor_rejects_bad_binds() {
+        let good = crate::domain::native_command::ActorScope::from_session(
+            "user-1".to_owned(),
+            "company-1".to_owned(),
+            None,
+            "assignment-1".to_owned(),
+            1,
+            1,
+            vec!["inventory.read".to_owned(), "inventory.prepare".to_owned()],
+            vec!["inventory".to_owned()],
+        )
+        .unwrap();
+        for values in [
+            json!(["", "company-1", 3, "transit-1", 1]),
+            json!(["transfer-1", "company-1", "3", "transit-1", 1]),
+            json!(["transfer-1", "company-1", 3, 7, 1]),
+            json!(["transfer-1", "company-1", Value::Null, "transit-1", 1, Value::Null, Value::Null, "assignment-1", "user-1", 1]),
+            json!(["transfer-1", "company-1", 3, "transit-1", Value::Null, Value::Null, Value::Null, "assignment-1", "user-1", 1]),
+            json!(["transfer-1", "company-1", 3, "", 1, Value::Null, Value::Null, "assignment-1", "user-1", 1]),
+            json!(["transfer-1", "company-1", 3]),
+            json!(["transfer-1", "company-1", 3, "transit-1"]),
+        ] {
+            assert_eq!(
+                parent_actor(PARENT_KIND, values.as_array().unwrap(), "company-1", &Some(good.clone()))
+                    .unwrap_err()
+                    .code,
+                "INVENTORY_PLAN_EXECUTE_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn parent_actor_rejects_unpinned_membership_binds() {
+        let good = crate::domain::native_command::ActorScope::from_session(
+            "user-1".to_owned(),
+            "company-1".to_owned(),
+            None,
+            "assignment-1".to_owned(),
+            1,
+            1,
+            vec!["inventory.read".to_owned(), "inventory.prepare".to_owned()],
+            vec!["inventory".to_owned()],
+        )
+        .unwrap();
+        for values in [
+            json!(["transfer-1", "company-1", 3, "transit-1", 1, Value::Null, Value::Null, "assignment-2", "user-1", 1]),
+            json!(["transfer-1", "company-1", 3, "transit-1", 1, "branch-1", "branch-1", "assignment-1", "user-1", 1]),
+            json!(["transfer-1", "company-1", 3, "transit-1", 1, Value::Null, Value::Null, "assignment-1", "user-1", 2]),
+            json!(["transfer-1", "company-1", 3, "transit-1", 1, Value::Null, Value::Null, "assignment-1", "user-2", 1]),
+        ] {
+            assert_eq!(
+                parent_actor(PARENT_KIND, values.as_array().unwrap(), "company-1", &Some(good.clone()))
+                    .unwrap_err()
+                    .code,
+                "INVENTORY_ACTOR_FORBIDDEN"
+            );
+        }
+    }
+
+    #[test]
+    fn transit_actor_requires_actor_read_prepare_and_company() {
+        let values = json!(["transit-1", "company-1", 1, "assignment-1", "user-1", "approver", 1]);
+        let good = crate::domain::native_command::ActorScope::from_session(
+            "user-1".to_owned(),
+            "company-1".to_owned(),
+            None,
+            "assignment-1".to_owned(),
+            1,
+            1,
+            vec!["inventory.read".to_owned(), "inventory.prepare".to_owned()],
+            vec!["inventory".to_owned()],
+        )
+        .unwrap();
+        transit_actor(TRANSIT_KIND, values.as_array().unwrap(), "company-1", &Some(good.clone())).unwrap();
+        assert_eq!(
+            transit_actor(TRANSIT_KIND, values.as_array().unwrap(), "company-1", &None).unwrap_err().code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+        transit_actor(
+            crate::adapters::native_command_sql::GUARD_ATTACHMENT_OWNER_TRANSFERS,
+            json!(["transfer-1", "company-1", 3]).as_array().unwrap(),
+            "company-1",
+            &None,
+        )
+        .unwrap();
+        transit_actor(
+            crate::adapters::native_command_sql::GUARD_TRANSIT_FILE_OWNER,
+            json!(["transit-1", "company-1"]).as_array().unwrap(),
+            "company-1",
+            &None,
+        )
+        .unwrap();
+        transit_actor(PARENT_KIND, values.as_array().unwrap(), "company-1", &None).unwrap();
+        for permissions in [
+            vec!["inventory.read".to_owned()],
+            vec!["inventory.prepare".to_owned()],
+        ] {
+            let partial = crate::domain::native_command::ActorScope::from_session(
+                "user-1".to_owned(),
+                "company-1".to_owned(),
+                None,
+                "assignment-1".to_owned(),
+                1,
+                1,
+                permissions,
+                vec!["inventory".to_owned()],
+            )
+            .unwrap();
+            assert_eq!(
+                transit_actor(TRANSIT_KIND, values.as_array().unwrap(), "company-1", &Some(partial))
+                    .unwrap_err()
+                    .code,
+                "INVENTORY_ACTOR_FORBIDDEN"
+            );
+        }
+        assert_eq!(
+            transit_actor(TRANSIT_KIND, values.as_array().unwrap(), "company-2", &Some(good.clone()))
+                .unwrap_err()
+                .code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+        assert_eq!(
+            transit_actor(
+                TRANSIT_KIND,
+                json!(["transit-1", "company-2", 1, "assignment-1", "user-1", "approver", 1]).as_array().unwrap(),
+                "company-1",
+                &Some(good),
+            )
+            .unwrap_err()
+            .code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+    }
+
+    #[test]
+    fn transit_actor_rejects_swapped_assignment_and_user() {
+        let values = json!(["transit-1", "company-1", 1, "assignment-1", "user-1", "approver", 1]);
+        let good = crate::domain::native_command::ActorScope::from_session(
+            "user-1".to_owned(),
+            "company-1".to_owned(),
+            None,
+            "assignment-1".to_owned(),
+            1,
+            1,
+            vec!["inventory.read".to_owned(), "inventory.prepare".to_owned()],
+            vec!["inventory".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(
+            transit_actor(
+                TRANSIT_KIND,
+                json!(["transit-1", "company-1", 1, "user-1", "assignment-1", "approver", 1]).as_array().unwrap(),
+                "company-1",
+                &Some(good.clone()),
+            )
+            .unwrap_err()
+            .code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+        let swapped = crate::domain::native_command::ActorScope::from_session(
+            "assignment-1".to_owned(),
+            "company-1".to_owned(),
+            None,
+            "user-1".to_owned(),
+            1,
+            1,
+            vec!["inventory.read".to_owned(), "inventory.prepare".to_owned()],
+            vec!["inventory".to_owned()],
+        )
+        .unwrap();
+        assert_eq!(
+            transit_actor(TRANSIT_KIND, values.as_array().unwrap(), "company-1", &Some(swapped))
+                .unwrap_err()
+                .code,
+            "INVENTORY_ACTOR_FORBIDDEN"
+        );
+        for values in [
+            json!(["transit-1", "company-1", 1, "assignment-2", "user-1", "approver", 1]),
+            json!(["transit-1", "company-1", 1, "assignment-1", "user-2", "approver", 1]),
+            json!(["transit-1", "company-1", 1, "assignment-1", "user-1", "approver", 2]),
+        ] {
+            assert_eq!(
+                transit_actor(TRANSIT_KIND, values.as_array().unwrap(), "company-1", &Some(good.clone()))
+                    .unwrap_err()
+                    .code,
+                "INVENTORY_ACTOR_FORBIDDEN"
+            );
+        }
+    }
+
+    #[test]
+    fn transit_actor_rejects_bad_binds() {
+        let good = crate::domain::native_command::ActorScope::from_session(
+            "user-1".to_owned(),
+            "company-1".to_owned(),
+            None,
+            "assignment-1".to_owned(),
+            1,
+            1,
+            vec!["inventory.read".to_owned(), "inventory.prepare".to_owned()],
+            vec!["inventory".to_owned()],
+        )
+        .unwrap();
+        for values in [
+            json!(["", "company-1", 1, "assignment-1", "user-1", "approver", 1]),
+            json!(["transit-1", "company-1", "1", "assignment-1", "user-1", "approver", 1]),
+            json!(["transit-1", "company-1", 1, "assignment-1", "user-1", "", 1]),
+            json!(["transit-1", "company-1", 1, "assignment-1", "user-1", 7, 1]),
+            json!(["transit-1", "company-1", 1, "assignment-1", "user-1", "approver", "1"]),
+        ] {
+            assert_eq!(
+                transit_actor(TRANSIT_KIND, values.as_array().unwrap(), "company-1", &Some(good.clone()))
+                    .unwrap_err()
+                    .code,
+                "INVENTORY_PLAN_EXECUTE_INVALID"
+            );
+        }
     }
 }

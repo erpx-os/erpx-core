@@ -12,6 +12,9 @@ pub type NativeCommandFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 pub const READ_PERMISSION: &str = "inventory.read";
+pub const PREPARE_PERMISSION: &str = "inventory.prepare";
+pub const TRANSFER_REVIEW_PERMISSION: &str = "inventory.transfer.review";
+pub const FINANCE_APPROVE_PERMISSION: &str = "finance.approve";
 pub const WRITE_PERMISSION: &str = "inventory.write";
 
 #[derive(Clone, Debug, Default)]

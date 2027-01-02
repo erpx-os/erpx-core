@@ -2017,6 +2017,8 @@ pub const GUARD_TRANSFER_FILE_OWNER: &str = "inventory_guard_transfer_file_owner
 pub const GUARD_TRANSIT_FILE_OWNER: &str = "inventory_guard_transit_file_owner";
 pub const GUARD_ATTACHMENT_OWNER_COUNTS: &str = "inventory_guard_attachment_owner_counts";
 pub const GUARD_ATTACHMENT_OWNER_TRANSFERS: &str = "inventory_guard_attachment_owner_transfers";
+pub const GUARD_ATTACHMENT_OWNER_TRANSFERS_TRANSIT_PARENT: &str =
+    "inventory_guard_attachment_owner_transfers_transit_parent";
 pub const GUARD_ATTACHMENT_OWNER_TRANSIT: &str = "inventory_guard_attachment_owner_transit";
 pub const GUARD_ATTACHMENT_OWNER_LOTS: &str = "inventory_guard_attachment_owner_lots";
 pub const GUARD_ATTACHMENT_OWNER_LANDED_COSTS: &str =
@@ -2112,9 +2114,14 @@ const GUARDS: &[NativeGuardStatement] = &[
         bind_count: 3,
     },
     NativeGuardStatement {
+        kind: GUARD_ATTACHMENT_OWNER_TRANSFERS_TRANSIT_PARENT,
+        condition: "EXISTS(SELECT 1 FROM inventory_transfers t JOIN inventory_transit d ON d.transfer_id=t.id AND d.company_id=t.company_id WHERE t.id=? AND t.company_id=? AND t.version=? AND d.id=? AND d.version=? AND t.status='posted' AND t.delivery_mode='transit' AND d.status='awaiting_dispatch' AND d.approved_by=t.approved_by AND d.source_warehouse_id=t.source_warehouse_id AND d.target_warehouse_id=t.target_warehouse_id AND d.source_branch_id=t.source_branch_id AND d.target_branch_id=t.target_branch_id AND EXISTS(SELECT 1 FROM (SELECT d.company_id company_id,d.source_branch_id branch_id,NULL::text department_id UNION ALL SELECT d.company_id,d.target_branch_id,NULL::text) scope WHERE scope.company_id=d.company_id AND (?::text IS NULL OR scope.branch_id=?) AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.version=? AND g.company_id=scope.company_id AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(g.role,g.company_id,'inventory.read') AND iam_role_allows(g.role,g.company_id,'inventory.prepare') AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=scope.department_id))))",
+        bind_count: 10,
+    },
+    NativeGuardStatement {
         kind: GUARD_ATTACHMENT_OWNER_TRANSIT,
-        condition: "EXISTS(SELECT 1 FROM inventory_transit WHERE id=? AND company_id=? AND version=?)",
-        bind_count: 3,
+        condition: "EXISTS(SELECT 1 FROM inventory_transit t WHERE t.id=? AND t.company_id=? AND t.version=? AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.version=? AND g.company_id=t.company_id AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_role_allows(g.role,g.company_id,'inventory.read') AND iam_role_allows(g.role,g.company_id,'inventory.prepare') AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id IN (t.source_branch_id,t.target_branch_id) OR g.scope_kind='department' AND g.scope_node_id=NULL::text)))",
+        bind_count: 7,
     },
     NativeGuardStatement {
         kind: GUARD_ATTACHMENT_OWNER_LOTS,
@@ -4912,7 +4919,7 @@ mod tests {
     /// owner guard wraps the same image literal the read kind returns.
     #[test]
     fn count_attachment_guards_are_fixed_select_conditions() {
-        assert_eq!(GUARDS.len(), 25);
+        assert_eq!(GUARDS.len(), 26);
         for guard in GUARDS {
             let upper = guard.condition.to_ascii_uppercase();
             assert!(upper.contains("SELECT"), "{}", guard.kind);
@@ -5463,9 +5470,14 @@ mod tests {
                 "3354eaeb62d79884f6a37b48931b6d6aec076f90d1199bc4487e7825dc168554",
             ),
             (
+                GUARD_ATTACHMENT_OWNER_TRANSFERS_TRANSIT_PARENT,
+                10,
+                "1583b8bc194bfc67f95fdd7b6ec4f8cc02c545f69906ce564314f2937c52019d",
+            ),
+            (
                 GUARD_ATTACHMENT_OWNER_TRANSIT,
-                3,
-                "9db7130735ed9dd6e51fc868a3a5c7159eed0a841b5dc290379edfddc9b08f50",
+                7,
+                "5fc5682dc9260b62272291455aafe5ee9957684fffd402c41b81a8427eccfaa0",
             ),
             (
                 GUARD_ATTACHMENT_OWNER_LOTS,

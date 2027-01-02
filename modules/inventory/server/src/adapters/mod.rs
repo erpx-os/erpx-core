@@ -67,6 +67,7 @@ pub(crate) mod transfer_work;
 pub(crate) mod transfers;
 pub(crate) mod transit;
 pub(crate) mod transit_work;
+pub(crate) mod transit_guard;
 
 pub(crate) mod sales_reservation;
 
