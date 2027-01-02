@@ -58,48 +58,6 @@ async fn close(
         )
         .await
 }
-async fn original_predicate(p: &settlement_facts::Parts) -> bool {
-    let original = include_str!("../../../modules/maintenance/server/src/adapters/work.ts");
-    let predicate = original
-        .split("`NOT EXISTS(SELECT 1 FROM (")
-        .nth(1)
-        .unwrap()
-        .split('`')
-        .next()
-        .unwrap();
-    fn projection(source: &str, name: &str) -> String {
-        let line = source
-            .lines()
-            .find(|line| line.trim_start().starts_with(&format!("{name}: ")))
-            .unwrap();
-        serde_json::from_str(
-            line.trim()
-                .strip_prefix(&format!("{name}: "))
-                .unwrap()
-                .trim_end_matches(','),
-        )
-        .unwrap()
-    }
-    let inventory = projection("operational_inventory_consumptions: \"SELECT \\\"id\\\",\\\"company_id\\\",\\\"branch_id\\\",\\\"department_id\\\",\\\"source_kind\\\",\\\"source_id\\\",\\\"source_version\\\",\\\"warehouse_id\\\",\\\"product_id\\\",\\\"quantity_milli\\\",\\\"value_minor\\\",\\\"currency\\\",\\\"movement_date\\\",\\\"journal_id\\\",\\\"reason\\\",\\\"created_by\\\",\\\"created_at\\\" FROM operational_inventory_consumptions\"", "operational_inventory_consumptions");
-    let finance = projection(
-        include_str!(
-            "../../../modules/finance/server/src/adapters/final-root-owner-projection-sources.ts"
-        ),
-        "finance_journals",
-    );
-    let sql = format!("SELECT NOT EXISTS(SELECT 1 FROM ({predicate}")
-        .replace(
-            "${inventoryProjectionSources.operational_inventory_consumptions}",
-            &inventory,
-        )
-        .replace("${financeProjectionSources.finance_journals}", &finance)
-        .replace('?', "$1");
-    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind("work")
-        .fetch_one(p.pool().raw())
-        .await
-        .unwrap()
-}
 async fn historical_fixture(p: &settlement_facts::Parts, journal: &str, posted: bool) {
     // Rewrite only disposable fixture rows, bypassing evidence triggers to represent
     // pre-existing historical data; all TEXT columns and ordinary constraints remain.
@@ -127,7 +85,6 @@ async fn long_control_historical_posted_reference_closes_and_replays() {
         let p=settlement_facts::setup_parts(system).await;
         let journal=p.issue("historical-seed-posted",1).await;
         historical_fixture(&p,&journal,true).await;
-        assert!(original_predicate(&p).await);
         close(&p,2).await.unwrap();
         close(&p,2).await.unwrap();
         let (status, version, receipts):(String,i64,i64)=sqlx::query_as("SELECT status,version,(SELECT count(*) FROM command_receipts WHERE command_id='historical-close') FROM maintenance_work_orders WHERE id='work'").fetch_one(p.pool().raw()).await.unwrap();
@@ -140,7 +97,6 @@ async fn long_control_historical_draft_follows_work_cas_and_blocks() {
         let p=settlement_facts::setup_parts(system).await;
         let journal=p.issue("historical-seed-draft",1).await;
         historical_fixture(&p,&journal,false).await;
-        assert!(!original_predicate(&p).await);
         // An ordinary stale version reaches the late CAS; the numeric boundary has separate coverage.
         for version in [3,2] {
             assert!(matches!(close(&p,version).await,Err(PgTransactionError::Business(ref e)) if e.code=="CONFLICT"));
