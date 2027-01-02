@@ -18,6 +18,6 @@ mod native_benefit_lock_sql;
 mod native_lane_32;
 mod native_owner_read_sql;
 mod native_settlement_events;
-mod payroll_source { pub mod domain; pub mod application; pub mod postgres; pub mod public; }
+mod payroll_source;
 mod workspace;
 pub mod public;
