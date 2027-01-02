@@ -6119,3 +6119,175 @@ async fn transit_loss_approve_mirrors_secondary_book_journal() {
     })
     .await;
 }
+
+async fn parent_dispatch_snapshot(
+    pool: &DatabasePool,
+) -> (
+    (String, i64),
+    (String, i64),
+    (String, String),
+    (i64, i64),
+    i64,
+    (i64, i64),
+    (i64, i64),
+) {
+    let transit: (String, i64) = sqlx::query_as(
+        "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let transfer: (String, i64) = sqlx::query_as(
+        "SELECT status,version FROM inventory_transfers WHERE id='transfer-proof'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let set_link: (String, String) = sqlx::query_as(
+        "SELECT s.state,l.state FROM attachment_sets s \
+         JOIN attachment_links l ON l.set_id=s.id WHERE s.id='dispatch-set'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    let events: (i64, i64) = sqlx::query_as(
+        "SELECT \
+         (SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-proof'),\
+         (SELECT count(*) FROM attachment_events WHERE set_id='dispatch-set')",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    (
+        transit,
+        transfer,
+        set_link,
+        stock(pool, "warehouse").await,
+        receipts(pool, EVIDENCE_DISPATCH_KEY).await,
+        side_effects(pool, EVIDENCE_DISPATCH_KEY).await,
+        events,
+    )
+}
+
+#[tokio::test]
+async fn transit_evidence_dispatch_denies_concurrently_invalidated_parent_without_effects() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let invalidated = sqlx::query(
+            "UPDATE inventory_transfers SET status='submitted',version=version+1 WHERE id='transfer-proof'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(invalidated.rows_affected(), 1);
+        let before = parent_dispatch_snapshot(pool).await;
+        assert_eq!(before.0, ("awaiting_dispatch".to_owned(), 1));
+        assert_eq!(before.1, ("submitted".to_owned(), 4));
+        assert_eq!(before.2, ("draft".to_owned(), "draft".to_owned()));
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::CONFLICT,
+            "ATTACHMENT_TARGET_CHANGED",
+        );
+        assert_eq!(parent_dispatch_snapshot(pool).await, before);
+        assert_eq!(receipts(pool, EVIDENCE_DISPATCH_KEY).await, 0);
+        assert_eq!(side_effects(pool, EVIDENCE_DISPATCH_KEY).await, (0, 0));
+    })
+    .await;
+}
+
+async fn guard_call_actor(
+    router: &Router,
+    user: &str,
+    assignment: &str,
+    assignment_version: &str,
+    permissions: &str,
+    body: &str,
+    key: &str,
+) -> (StatusCode, serde_json::Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/companies/{COMPANY}/inventory/guard-plan"))
+        .header("host", ACME_HOST)
+        .header("origin", ACME_ORIGIN)
+        .header("x-erpx-context-user", user)
+        .header("x-erpx-context-company", COMPANY)
+        .header("x-erpx-context-assignment", assignment)
+        .header("x-erpx-context-revision", "7")
+        .header("x-erpx-context-assignment-version", assignment_version)
+        .header("x-erpx-context-permissions", permissions)
+        .header("x-erpx-context-modules", "inventory")
+        .header("idempotency-key", key)
+        .header("content-type", "application/json");
+    let response = router
+        .clone()
+        .oneshot(request.body(Body::from(body.to_owned())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn transit_parent_guard_admits_second_actor_and_owner_write_variants() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        seed_guard_plan(pool, review::account::fixture::account::NOW).await;
+        sqlx::query(
+            "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
+             VALUES('assignment-transit-b','fixture-b','custom_inventory_read','[\"inventory\"]','company',0,4102444800000,5,'holding')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let router = guard_router(pool);
+        let owner_body = r#"{"kind":"inventory_guard_attachment_owner_transfers_transit_parent","values":["transfer-1","company",3,"transit-1",1,null,null,"assignment-transit-a","fixture-a",3],"operation":"transit.dispatch"}"#;
+        let owner = guard_call(
+            &router,
+            COMPANY,
+            Some(ACME_ORIGIN),
+            "inventory.read,inventory.prepare",
+            owner_body,
+            "guard-parent-owner-control",
+        )
+        .await;
+        assert_eq!(owner.0, StatusCode::OK, "owner control: {}", owner.1);
+        assert_eq!(owner.1["data"]["rows"][0]["allowed"], true, "owner control: {}", owner.1);
+        let second_body = r#"{"kind":"inventory_guard_attachment_owner_transfers_transit_parent","values":["transfer-1","company",3,"transit-1",1,null,null,"assignment-transit-b","fixture-b",5],"operation":"transit.dispatch"}"#;
+        let second = guard_call_actor(
+            &router,
+            "fixture-b",
+            "assignment-transit-b",
+            "5",
+            "inventory.read,inventory.prepare",
+            second_body,
+            "guard-parent-second-actor",
+        )
+        .await;
+        assert_eq!(second.0, StatusCode::OK, "second actor: {}", second.1);
+        assert_eq!(second.1["data"]["rows"][0]["allowed"], true, "second actor: {}", second.1);
+        let with_write = guard_call(
+            &router,
+            COMPANY,
+            Some(ACME_ORIGIN),
+            "inventory.read,inventory.prepare,inventory.write",
+            owner_body,
+            "guard-parent-owner-write",
+        )
+        .await;
+        assert_eq!(with_write.0, StatusCode::OK, "owner write: {}", with_write.1);
+        assert_eq!(with_write.1["data"]["rows"][0]["allowed"], true, "owner write: {}", with_write.1);
+        assert_eq!(counts(pool, "transfer-1").await, (1, 1, 0, 0, 0));
+    })
+    .await;
+}
