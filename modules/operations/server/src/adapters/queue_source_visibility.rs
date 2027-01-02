@@ -741,13 +741,13 @@ impl PgOperationsSourceVisibility {
             }
             "asset" | "maintenance_plan" | "maintenance_work" => {
                 let plan_kind = match kind {
-                    "asset" => erpx_assets_server::public::native_read::RD_RECORD_ASSET_SOURCE,
+                    "asset" => erpx_assets_server::public::read::RD_RECORD_ASSET_SOURCE,
                     "maintenance_plan" => {
-                        erpx_assets_server::public::native_read::RD_RECORD_PLAN_SOURCE
+                        erpx_assets_server::public::read::RD_RECORD_PLAN_SOURCE
                     }
-                    _ => erpx_assets_server::public::native_read::RD_RECORD_WORK_SOURCE,
+                    _ => erpx_assets_server::public::read::RD_RECORD_WORK_SOURCE,
                 };
-                let plan = erpx_assets_server::public::native_read::plan(plan_kind)
+                let plan = erpx_assets_server::public::read::plan(plan_kind)
                     .ok_or_else(unavailable)?;
                 if plan.binds.len() != 9 {
                     return Err(unavailable().into());

@@ -2,7 +2,7 @@
 //!
 //! Transport facts only: an exact registered Host/Holding target, browser
 use crate::read::bind::{ReadScope, bind};
-use crate::public::native_read::{
+use crate::public::read::{
     invalid, is_owner_guard, is_owner_lock, is_owner_predicate, is_owner_read,
     plan as registry_plan,
 };
@@ -534,7 +534,7 @@ async fn plan_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::public::native_read as kinds;
+    use crate::public::read as kinds;
 
     fn scope() -> NativeReadPlanScope {
         NativeReadPlanScope {

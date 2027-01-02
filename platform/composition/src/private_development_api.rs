@@ -14120,7 +14120,7 @@ async fn assemble_checked(
                     .map_err(|_| "PRIVATE_API_ASSETS_CONFIGURATION_INVALID")?,
                 );
                 asset_read_targets.push(
-                    erpx_assets_server::public::native_asset_read::NativeAssetReadTarget {
+                    erpx_assets_server::public::asset_read::NativeAssetReadTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         actor: Arc::new(crate::asset_http::NativeAssetReadActorSource::new(
@@ -14129,7 +14129,7 @@ async fn assemble_checked(
                             holding.registration.holding_id.clone(),
                             company.clone(),
                         )),
-                        reader: erpx_assets_server::public::native_asset_read::asset_read_for_pool(
+                        reader: erpx_assets_server::public::asset_read::asset_read_for_pool(
                             pools[i + 1].clone(),
                         ),
                     },
@@ -27672,7 +27672,7 @@ if !finance_payment_export_targets.is_empty() {
         }
         if !asset_read_targets.is_empty() {
             router = router.merge(
-                erpx_assets_server::public::native_asset_read::native_asset_read_router(
+                erpx_assets_server::public::asset_read::native_asset_read_router(
                     asset_read_targets,
                 )
                 .map_err(|_| "PRIVATE_API_ASSETS_READ_CONFIGURATION_INVALID")?,
@@ -43925,10 +43925,10 @@ mod restore_barrier_tests {
 #[cfg(all(test, feature = "existing-business"))]
 mod assets_read_execute_mount_tests {
     use crate::assets_read::{AssetsActorResolver, assets_read_execute_all_composed_router};
-    use erpx_assets_server::public::native_read_http::{NativeReadActorFuture, ValidatedActor};
+    use erpx_assets_server::public::read_http::{NativeReadActorFuture, ValidatedActor};
     use erpx_platform_shared_server::public::{BusinessError, FailureKind};
     use std::sync::Arc;
-    use erpx_assets_server::public::native_read::{LK_ASSIGNMENT, plan as registry_plan};
+    use erpx_assets_server::public::read::{LK_ASSIGNMENT, plan as registry_plan};
     use erpx_platform_runtime_server::public::http_support::{
         Body, HeaderMap, Request, StatusCode, body::to_bytes,
     };

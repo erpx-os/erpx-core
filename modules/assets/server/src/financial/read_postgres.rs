@@ -6,7 +6,7 @@ use crate::read::http::{
 use crate::read::execute::{
     PgAssetsPlanExecutor, execute_plan_statement, resolve_plan, unavailable,
 };
-use crate::public::native_read::{invalid, is_owner_guard, is_owner_lock, is_owner_read, plan as registry_plan};
+use crate::public::read::{invalid, is_owner_guard, is_owner_lock, is_owner_read, plan as registry_plan};
 use erpx_platform_runtime_server::public::http_support::Router;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -151,7 +151,7 @@ mod tests {
     use crate::read::http::{
         NativeReadActorFuture, NativeReadActorPort, NativeReadPlanScope, ValidatedActor,
     };
-    use crate::public::native_read as kinds;
+    use crate::public::read as kinds;
     use erpx_platform_runtime_server::public::http_support::{
         HeaderMap, StatusCode, body::Body, header,
     };

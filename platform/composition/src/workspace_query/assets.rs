@@ -5,8 +5,8 @@ use crate::asset_http::{
 use crate::assets_read::AssetsActorResolver;
 use crate::business_http::BusinessScopeSlugs;
 use erpx_assets_server::public::asset_register::{Asset, AssetActor, AssetRegisterFilter};
-use erpx_assets_server::public::native_asset_read::{asset_read_for_pool, AssetRead};
-use erpx_assets_server::public::native_read_http::{NativeReadActorFuture, ValidatedActor};
+use erpx_assets_server::public::asset_read::{asset_read_for_pool, AssetRead};
+use erpx_assets_server::public::read_http::{NativeReadActorFuture, ValidatedActor};
 use erpx_commercial_server::public::purchases::{CommercialCatalogue, PackageEnforcementMode};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -840,7 +840,7 @@ impl AssetsActorResolver for PgAssetsReadActorResolver {
 mod tests {
     use super::*;
     use erpx_assets_server::public::asset_register::AssetWorkspace;
-    use erpx_assets_server::public::native_asset_read::AssetReadFuture;
+    use erpx_assets_server::public::asset_read::AssetReadFuture;
     use erpx_platform_runtime_server::public::postgres::{
         DatabaseConfig, PoolLimits, connect_pool_lazy,
     };

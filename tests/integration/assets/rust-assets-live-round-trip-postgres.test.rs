@@ -2921,8 +2921,8 @@ async fn deny_clear_grant(p: &review::Prepared, run: &str) {
 }
 
 fn deny_native_read_router(p: &review::Prepared) -> axum::Router {
-    erpx_assets_server::public::native_asset_read::native_asset_read_router(vec![
-        erpx_assets_server::public::native_asset_read::NativeAssetReadTarget {
+    erpx_assets_server::public::asset_read::native_asset_read_router(vec![
+        erpx_assets_server::public::asset_read::NativeAssetReadTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             actor: Arc::new(
@@ -2934,7 +2934,7 @@ fn deny_native_read_router(p: &review::Prepared) -> axum::Router {
                 )
                 .with_clock(p.system.scenario.clock.clone()),
             ),
-            reader: erpx_assets_server::public::native_asset_read::asset_read_for_pool(
+            reader: erpx_assets_server::public::asset_read::asset_read_for_pool(
                 p.system.holdings[0].clone(),
             ),
         },

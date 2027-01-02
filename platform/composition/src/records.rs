@@ -1035,7 +1035,7 @@ async fn assets_point_gate(
     module_id: &str,
     id: &str,
 ) -> Result<PointGate, BusinessError> {
-    use erpx_assets_server::public::native_read as assets_read;
+    use erpx_assets_server::public::read as assets_read;
     if module_id != "assets" && module_id != "maintenance" {
         return Ok(PointGate::Admit);
     }

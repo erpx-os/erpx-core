@@ -2,7 +2,7 @@ use crate::read::bind::{BoundPlan, ReadScope, bind};
 use crate::read::http::{
     AssetsPlanExecuteFuture, AssetsPlanExecutePort, AssetsPlanExecuteRequest,
 };
-use crate::public::native_read::{
+use crate::public::read::{
     BindField, invalid, is_owner_guard, is_owner_lock, is_owner_read, plan as registry_plan,
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -344,7 +344,7 @@ impl AssetsPlanExecutePort for PgAssetsPlanExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::public::native_read as kinds;
+    use crate::public::read as kinds;
 
     fn full_scope<'a>() -> ReadScope<'a> {
         ReadScope {

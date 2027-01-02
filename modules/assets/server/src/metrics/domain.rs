@@ -6,7 +6,7 @@
 //! open-or-enforced source kind, and the collapsed executive breakdown
 //! kind. No I/O, session, purchase or SQL execution lives here; the
 //! application layer resolves those facts and the Postgres adapter runs
-//! the registered statements from `public::native_read`.
+//! the registered statements from `public::read`.
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
 /// Metric source rows retired from the TypeScript `assetMetricSource`

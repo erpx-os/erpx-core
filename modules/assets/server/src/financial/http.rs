@@ -14,7 +14,7 @@
 //! setup writes) are registered by `asset_accounting_router` in
 //! `asset_accounting_http`; composition mounts the Finance owner backend
 //! there and normally [`PgFinancialAssetsBackend`] here.
-use crate::read::native::domain;
+use crate::read::asset_register_reads::domain;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
     State, StatusCode, get, header, json, serde_json,

@@ -3,7 +3,7 @@
 //! The adapter only maps caller scope facts onto the exact registered SQL and
 //! its ordered bind positions. It never opens a connection, commits, locks, or
 //! changes a live TypeScript reader; authority stays with the retained caller.
-use crate::public::native_read::{self, BindField, ReadPlan};
+use crate::public::read::{self, BindField, ReadPlan};
 use erpx_platform_shared_server::public::BusinessError;
 
 /// Scope facts the live caller already resolved from its WorkContext.
@@ -81,7 +81,7 @@ fn scope_required(field: BindField) -> BusinessError {
 
 /// Bind `kind` using `scope`, preserving the exact registered SQL and order.
 pub fn bind(kind: &str, scope: &ReadScope<'_>) -> Result<BoundPlan, BusinessError> {
-    let plan: &'static ReadPlan = native_read::plan(kind).ok_or_else(native_read::invalid)?;
+    let plan: &'static ReadPlan = read::plan(kind).ok_or_else(read::invalid)?;
     let mut binds = Vec::with_capacity(plan.binds.len());
     for &field in plan.binds {
         let required = |value: Option<&str>| {
@@ -148,7 +148,7 @@ pub fn bind(kind: &str, scope: &ReadScope<'_>) -> Result<BoundPlan, BusinessErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::public::native_read as kinds;
+    use crate::public::read as kinds;
 
     fn full_scope<'a>() -> ReadScope<'a> {
         ReadScope {

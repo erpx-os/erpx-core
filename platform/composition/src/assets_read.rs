@@ -1,7 +1,7 @@
-use erpx_assets_server::public::native_read::{
+use erpx_assets_server::public::read::{
     BindField, invalid, is_owner_read, plan as registry_plan,
 };
-use erpx_assets_server::public::native_read_http::{
+use erpx_assets_server::public::read_http::{
     NativeReadActorFuture, NativeReadActorPort, NativeReadPlanBackend, NativeReadPlanFuture,
     NativeReadPlanRequest, NativeReadPlanScope, NativeReadPlanTarget, ValidatedActor,
     native_assets_read_router, plan,
@@ -368,7 +368,7 @@ pub fn assets_read_execute_all_composed_router(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_assets_server::public::native_read::{
+    use erpx_assets_server::public::read::{
         LK_ASSIGNMENT, RD_ATTACHMENT_DESCRIPTOR, guard_kinds, kinds, lock_kinds, predicate_kinds,
     };
     use erpx_platform_runtime_server::public::http_support::{

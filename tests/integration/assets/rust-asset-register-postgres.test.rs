@@ -1946,7 +1946,7 @@ fn dollar_sql(sql: &str) -> String {
 
 #[test]
 fn frozen_purchase_oracles_match_registered_native_plans() {
-    use erpx_assets_server::public::native_read::{
+    use erpx_assets_server::public::read::{
         BindField, RD_ATTACHMENT_DESCRIPTOR, RD_OWNER_FILE_SOURCE, RD_OWNER_SOURCE,
         RD_WORK_OWNER_FILE_SOURCE, plan,
     };

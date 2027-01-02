@@ -1,10 +1,10 @@
-//! Public surface for the SQL-executing native Asset register read lane.
+//! Public surface for the SQL-executing Asset register read.
 //!
 //! Composition supplies exact registered Holding targets, the Account actor
 //! authority and one owner PostgreSQL reader per Holding. The router executes
 //! the owner's Asset repository on that Holding pool and returns the complete
 //! `{"data": ...}` payload; it never falls back to a TypeScript reader.
-pub use crate::read::native::{
+pub use crate::read::asset_register_reads::{
     application::{
         AssetRead, AssetReadActorFuture, AssetReadActorRequest, AssetReadActorSource,
         AssetReadFuture,

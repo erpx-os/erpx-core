@@ -11,7 +11,7 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
-use erpx_assets_server::public::native_read as plans;
+use erpx_assets_server::public::read as plans;
 use erpx_assets_server::public::{bind, ReadScope};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 

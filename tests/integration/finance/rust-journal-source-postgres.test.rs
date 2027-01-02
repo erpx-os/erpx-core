@@ -893,8 +893,8 @@ async fn asset_finance_join_source_matches_actual_asset_ts_left_join() {
         // The Asset owner image moved to the native Assets read registry. Pin the
         // registered plan instead of a deleted TypeScript literal, and prove the
         // retired scope/image fragments stayed retired in the current adapter.
-        let plan=erpx_assets_server::public::native_read::PLAN_OWNER_SOURCE_READ;
-        assert_eq!(plan.kind,erpx_assets_server::public::native_read::RD_OWNER_SOURCE);
+        let plan=erpx_assets_server::public::read::PLAN_OWNER_SOURCE_READ;
+        assert_eq!(plan.kind,erpx_assets_server::public::read::RD_OWNER_SOURCE);
         let mut slot=0usize;
         let actual:String=plan.sql.chars().map(|c|{if c=='?' {slot+=1;format!("${slot}")}else{c.to_string()}}).collect();
         assert_eq!(slot,6,"the owner plan must keep its six documented binds");

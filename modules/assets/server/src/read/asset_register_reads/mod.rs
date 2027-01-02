@@ -1,4 +1,4 @@
-//! Owner-local native execution for the Asset register read family.
+//! Owner-local execution for the Asset register read family.
 //!
 //! A registered Holding target binds one actor authority source (composition
 //! proof) and one owner reader. The router accepts only a bounded optional

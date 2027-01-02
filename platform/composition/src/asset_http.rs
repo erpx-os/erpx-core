@@ -16,7 +16,7 @@ use erpx_assets_server::public::asset_register::{
     validate_registration_currency,
 };
 use erpx_assets_server::public::asset_register::{AssetFuture, NewAsset};
-use erpx_assets_server::public::native_asset_read::{
+use erpx_assets_server::public::asset_read::{
     AssetReadActorFuture, AssetReadActorRequest, AssetReadActorSource,
 };
 #[cfg(feature = "existing-business")]

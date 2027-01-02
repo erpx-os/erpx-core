@@ -1,7 +1,7 @@
 //! PostgreSQL execution for the owner-local Assets executive metrics.
 //!
 //! Statements come only from the registered plans in
-//! `public::native_read`; `?` placeholders are renumbered positionally
+//! `public::read`; `?` placeholders are renumbered positionally
 //! here and the two millisecond range binds gain an explicit `::bigint`
 //! cast. The permission probe runs on the bound Holding pool. Purchased
 //! history and enforcement mode are Commercial-owner facts supplied by
@@ -11,7 +11,7 @@ use crate::metrics::application::{
     AssetMetricActor, AssetMetricFacts, AssetMetricFuture, ExecMetricPlan, MetricSource,
 };
 use crate::metrics::domain::EnforcementMode;
-use crate::public::native_read::{BindField, RD_METRIC_PERMISSION};
+use crate::public::read::{BindField, RD_METRIC_PERMISSION};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::Row;
@@ -94,7 +94,7 @@ async fn fetch_bound(
     pool: &DatabasePool,
     bound: &BoundPlan,
 ) -> Result<Vec<sqlx::postgres::PgRow>, BusinessError> {
-    let plan = crate::public::native_read::plan(bound.kind).ok_or_else(unavailable)?;
+    let plan = crate::public::read::plan(bound.kind).ok_or_else(unavailable)?;
     if plan.binds.len() != bound.binds.len() || plan.sql != bound.sql {
         return Err(unavailable());
     }
@@ -224,7 +224,7 @@ impl PgAssetMetricExec {
 mod tests {
     use super::*;
     use crate::metrics::domain::AssetMetricId;
-    use crate::public::native_read::{
+    use crate::public::read::{
         RD_EXEC_METRIC_RETIREMENTS_ENFORCED_BRANCH, RD_METRIC_PERMISSION,
         RD_METRIC_SOURCE_ENFORCED_ASSETS, RD_METRIC_SOURCE_OPEN_ASSETS,
     };
@@ -301,7 +301,7 @@ mod tests {
         let source = MetricSource {
             metric: AssetMetricId::AssetRetirements,
             definition: AssetMetricId::AssetRetirements.definition(),
-            kind: crate::public::native_read::RD_METRIC_SOURCE_ENFORCED_ASSETS,
+            kind: crate::public::read::RD_METRIC_SOURCE_ENFORCED_ASSETS,
             enforced: true,
         };
         let plan = ExecMetricPlan {
@@ -314,13 +314,13 @@ mod tests {
         assert_eq!(bound.binds.len(), 10);
         assert_eq!(bound.binds[8], Some("1704067200000".to_owned()));
         assert_eq!(bound.binds[9], Some("1735689600000".to_owned()));
-        let registered = crate::public::native_read::plan(bound.kind).unwrap();
+        let registered = crate::public::read::plan(bound.kind).unwrap();
         let sql = positional(bound.sql, registered.binds).unwrap();
         assert!(sql.contains("$9::bigint"), "{sql}");
         assert!(sql.contains("$10::bigint"), "{sql}");
         assert!(!sql.contains('?'), "{sql}");
         // The permission probe plan renumbers every bind in order.
-        let probe = crate::public::native_read::plan(RD_METRIC_PERMISSION).unwrap();
+        let probe = crate::public::read::plan(RD_METRIC_PERMISSION).unwrap();
         let sql = positional(probe.sql, probe.binds).unwrap();
         assert!(sql.contains("$6"), "{sql}");
         assert!(!sql.contains('?'), "{sql}");

@@ -233,7 +233,7 @@ impl AssetMetricHandler {
 mod tests {
     use super::*;
     use crate::metrics::domain::AssetMetricId;
-    use crate::public::native_read::{
+    use crate::public::read::{
         RD_EXEC_METRIC_RETIREMENTS_ENFORCED_DEFAULT, RD_EXEC_METRIC_RETIREMENTS_OPEN_BRANCH,
         RD_METRIC_SOURCE_ENFORCED_WORK, RD_METRIC_SOURCE_OPEN_ASSETS,
     };
