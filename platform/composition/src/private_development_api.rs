@@ -28883,6 +28883,7 @@ if !finance_payment_export_targets.is_empty() {
         let mut work_home_unread_targets = Vec::new();
         let mut work_intake_targets = Vec::new();
         let mut work_report_targets = Vec::new();
+        let mut work_reports_targets = Vec::new();
         let mut work_navigation_targets = Vec::new();
         let mut page_layout_targets = Vec::new();
         let mut layout_holdings = Vec::new();
@@ -28913,6 +28914,7 @@ if !finance_payment_export_targets.is_empty() {
             let work_authorizer = authorizer.clone();
             let unread_authorizer = authorizer.clone();
             let report_authorizer = authorizer.clone();
+            let reports_authorizer = authorizer.clone();
             let navigation_authorizer = authorizer.clone();
             let intake_authorizer = authorizer.clone();
             let summary_authorizer = authorizer.clone();
@@ -29113,6 +29115,31 @@ if !finance_payment_export_targets.is_empty() {
                     )),
                 },
             );
+            work_reports_targets.push(
+                erpx_work_projection_server::public::native_r3_work_reports::NativeWorkReportsTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: config
+                        .policy
+                        .holdings
+                        .iter()
+                        .find(|registered| registered.host == holding.host)
+                        .map(|registered| registered.origin.clone())
+                        .unwrap_or_else(|| format!("https://{}", holding.host)),
+                    backend: Arc::new(crate::work_reports::NativeWorkReportsHttpBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(crate::work_reports::NativeWorkReportsService::new(
+                            reports_authorizer,
+                            crate::work_reports::NativeWorkReportsConfiguration::new(
+                                holding.registration.holding_id.clone(),
+                                pools[i + 1].clone(),
+                            ),
+                            Arc::new(SystemAccountClock),
+                        )),
+                    )),
+                },
+            );
             work_navigation_targets.push(
                 erpx_work_projection_server::public::work_navigation_http::WorkNavigationHttpTarget {
                     host: holding.host.clone(),
@@ -29186,6 +29213,14 @@ if !finance_payment_export_targets.is_empty() {
             router = router.merge(
                 erpx_work_projection_server::public::work_report_read_http::work_report_router(
                     work_report_targets,
+                )
+                .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
+            );
+        }
+        if !work_reports_targets.is_empty() {
+            router = router.merge(
+                erpx_work_projection_server::public::native_r3_work_reports::native_r3_work_reports_router(
+                    work_reports_targets,
                 )
                 .map_err(|_| "PRIVATE_API_WORK_PROJECTION_CONFIGURATION_INVALID")?,
             );

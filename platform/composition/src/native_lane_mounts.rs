@@ -4417,6 +4417,8 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_FINANCE_OWNER_WRITE_INVALID")?,
     );
 
+    router = crate::hospitality_tax_documents::mount(router, config, pools)?;
+
     // Ecommerce: listing-evidence command-plan reads. Same registered
     // Holding targets as the Finance command-plan read; planning is pure
     // (no backend, no execution), so no pool is bound.

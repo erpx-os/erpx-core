@@ -993,7 +993,7 @@ mod tests {
     fn events_sql_and_ids_stay_lane35_shaped() {
         assert!(EVENTS_SQL.contains("company_id=$1"));
         assert!(EVENTS_SQL.contains("$2::jsonb"));
-        assert!(!EVENTS_SQL.contains("ORDER BY"));
+        assert!(EVENTS_SQL.contains("ORDER BY created_at,id"));
         assert!(parse_ids("[\"r1\"]").is_ok());
         assert_eq!(
             parse_ids("' OR TRUE --").unwrap_err().code,

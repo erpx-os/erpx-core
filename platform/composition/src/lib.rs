@@ -73,6 +73,8 @@ pub mod http_scope;
 #[cfg(feature = "private-field-api")]
 pub mod native_lane_mounts;
 #[cfg(feature = "private-field-api")]
+pub mod hospitality_tax_documents;
+#[cfg(feature = "private-field-api")]
 pub mod people_mounts;
 #[cfg(feature = "private-field-api")]
 pub mod assets_page;
@@ -116,6 +118,8 @@ pub mod native_work_snapshot;
 pub mod native_work_summary;
 #[cfg(feature = "existing-business")]
 pub mod native_work_report;
+#[cfg(feature = "existing-business")]
+pub mod work_reports;
 #[cfg(feature = "existing-business")]
 mod work_card_preferences;
 mod work_expense_probe;
