@@ -1277,7 +1277,7 @@ fn rebound_path(path: &str, binding: &TemplateBinding) -> String {
 fn rebound_token(token: &str, binding: &TemplateBinding) -> String {
     match token.split_once('=') {
         Some((key, value)) if value.starts_with('/') => {
-            format!("{key}/{}", rebound_path(&value[1..], binding))
+            format!("{key}=/{}", rebound_path(&value[1..], binding))
         }
         _ => token.to_owned(),
     }
