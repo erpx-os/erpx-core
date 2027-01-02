@@ -2,7 +2,7 @@
 //!
 //! No wire ingress plans statements any more: the metric reads are executed
 //! by the owner on the `branding/executive-metric` route and the evidence
-//! search by native lane 39 on its own route, so no SQL or bind array ever
+//! search by workspace choices on its own route, so no SQL or bind array ever
 //! crosses to a TypeScript caller. This planner remains only as the exact
 //! statement oracle those owner-executed routes are pinned against in tests.
 //! The canonical organization node projection is inlined verbatim from the
@@ -139,7 +139,7 @@ OR position(lower(?) in to_char(to_timestamp(p.updated_at/1000.0) AT TIME ZONE '
                 number(&values[3])?;
                 number(&values[4])?;
             }
-            // Mirror lane 39 `evidence_domain::MAX_LIMIT`: the planner is the
+            // Mirror workspace choices' `evidence_domain::MAX_LIMIT`: the planner is the
             // byte-parity oracle for the owner-executed search, so an
             // out-of-range limit is refused here too.
             let limit = number(values.last().ok_or_else(invalid)?)?;
@@ -157,7 +157,7 @@ WHERE {} ORDER BY b.display_name,p.scope_id LIMIT ?",
                 values: values.to_vec(),
             })
         }
-        // The workspace-choice read is owner-executed by native lane 39
+        // The workspace-choice read is owner-executed by workspace choices
         // (`workspace_choice_sql`); its former planner kind was dormant with
         // no live caller and is refused here rather than kept as dead SQL.
         _ => Err(invalid()),
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn dormant_workspace_kind_is_refused() {
-        // Workspace choice runs owner-executed on lane 39; the retired
+        // Workspace choice runs owner-executed on workspace choices; the retired
         // planner kind and any unknown discriminator fail closed.
         assert!(plan_brand_read("brand_rd_workspace_choice", &v(json!(["a", "b", "c"])), Default::default()).is_err());
         assert!(plan_brand_read("brand_rd_unknown", &[], Default::default()).is_err());

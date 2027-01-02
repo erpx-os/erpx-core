@@ -6,8 +6,8 @@
 //! validated bind count, never from request text; the relation, projection and
 //! Company predicate stay owner-controlled.
 
-use crate::adapters::native_lane_39::application::{WorkspaceChoiceFuture, WorkspaceChoiceRead};
-use crate::adapters::native_lane_39::domain::{
+use crate::adapters::workspace_choices::application::{WorkspaceChoiceFuture, WorkspaceChoiceRead};
+use crate::adapters::workspace_choices::domain::{
     validate_company_ids, ScopeKind, WorkspaceChoice,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;

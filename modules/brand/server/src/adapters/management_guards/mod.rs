@@ -1,4 +1,4 @@
-//! Native migration lane 40 for brand.
+//! Management guards for brand.
 //!
 //! The owner-executed Brand management authority guards: Rust owns the exact
 //! statements, the Company scope, the row projection and the response shape.

@@ -6,10 +6,10 @@
 //! statement the registered Brand read plan emits; the Organization node
 //! projection is the already-registered `ORG_NODES` source, not a new authority.
 
-use crate::adapters::native_lane_39::evidence_application::{
+use crate::adapters::workspace_choices::evidence_application::{
     BrandEvidenceFuture, BrandEvidenceRead,
 };
-use crate::adapters::native_lane_39::evidence_domain::{
+use crate::adapters::workspace_choices::evidence_domain::{
     BrandProfileRow, EvidenceSearchRequest, validate,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
@@ -152,7 +152,7 @@ impl BrandEvidenceRead for PgBrandEvidenceRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_lane_39::evidence_domain::EvidenceCursor;
+    use crate::adapters::workspace_choices::evidence_domain::EvidenceCursor;
     use crate::adapters::native_read_sql::{plan_brand_read, EvidenceFlags, RD_EVIDENCE_SEARCH};
     use erpx_platform_runtime_server::public::http_support::serde_json::json;
 

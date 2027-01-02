@@ -1,4 +1,4 @@
-//! Native lane 40 Brand postgres adapter: sqlx execution of the management
+//! Brand management-guard postgres adapter: sqlx execution of the management
 //! authority guards on the registered private Holding pool.
 //!
 //! Each statement is byte-identical to the retired owner literal apart from
@@ -6,10 +6,10 @@
 //! `kind`/`status` predicates stay owner-controlled; only bounded bind values
 //! come from the request. No TypeScript unit, lock, receipt or plan is involved.
 
-use crate::adapters::native_lane_40::application::{
+use crate::adapters::management_guards::application::{
     BranchGuardQuery, CompanyGuardQuery, GuardFuture, ManagementGuardRead,
 };
-use crate::adapters::native_lane_40::domain::{project_branch, validate_target, ActiveBranch};
+use crate::adapters::management_guards::domain::{project_branch, validate_target, ActiveBranch};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::Row;

@@ -3864,16 +3864,16 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_BILLING_LANE38_INVALID")?,
     );
 
-    // Brand lane 39: workspace-choice publication reads.
+    // Brand workspace choices: workspace-choice publication reads.
     router = router.merge(
-        erpx_brand_server::public::native_lane_39::router_for_holdings(
+        erpx_brand_server::public::workspace_choices::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_brand_server::public::native_lane_39::LaneTarget {
+                        erpx_brand_server::public::workspace_choices::LaneTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },
@@ -3885,16 +3885,16 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_BRAND_LANE39_INVALID")?,
     );
 
-    // Brand lane 39: executive evidence search.
+    // Brand workspace choices: executive evidence search.
     router = router.merge(
-        erpx_brand_server::public::native_lane_39::evidence_router_for_holdings(
+        erpx_brand_server::public::workspace_choices::evidence_router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_brand_server::public::native_lane_39::EvidenceTarget {
+                        erpx_brand_server::public::workspace_choices::EvidenceTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },
@@ -3908,14 +3908,14 @@ pub fn mount(
 
     // Brand executive metric: owner-executed RD_METRIC_* reads (lane877 handler).
     router = router.merge(
-        erpx_brand_server::public::native_brand_metric::router_for_holdings(
+        erpx_brand_server::public::brand_metric::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_brand_server::public::native_brand_metric::MetricTarget {
+                        erpx_brand_server::public::brand_metric::MetricTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },
@@ -4890,14 +4890,14 @@ pub fn mount(
 
     // Brand: active Branch/Company management guards.
     router = router.merge(
-        erpx_brand_server::public::native_lane_40::router_for_holdings(
+        erpx_brand_server::public::management_guards::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_brand_server::public::native_lane_40::ManagementGuardTarget {
+                        erpx_brand_server::public::management_guards::ManagementGuardTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },

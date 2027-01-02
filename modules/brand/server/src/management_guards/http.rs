@@ -1,4 +1,4 @@
-//! Native lane 40 Brand owner-local axum ingress.
+//! Brand management-guard owner-local axum ingress.
 //!
 //! Transport facts only: an exact registered Host/Holding target, a bounded
 //! guard id and the Company scope header. The owner reader executes the SQL,

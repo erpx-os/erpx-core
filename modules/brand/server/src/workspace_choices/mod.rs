@@ -1,4 +1,4 @@
-//! Native migration lane 39 for brand.
+//! Workspace choices for brand.
 //!
 //! The owner-executed workspace-choice publication read: Rust owns the SQL,
 //! the Company scope, the projection and the response shape. TypeScript is a

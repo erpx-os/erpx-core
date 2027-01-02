@@ -9,7 +9,7 @@
 //! registered Brand guard plans verbatim (`BRANCH_GUARD_SQL` binds
 //! `[target_id, company_id]`, `COMPANY_GUARD_SQL` binds
 //! `[target_id]`, both in
-//! `erpx_brand_server::public::native_lane_40`) on the caller's
+//! `erpx_brand_server::public::management_guards`) on the caller's
 //! connection, so no Brand statement is duplicated here; this module
 //! never depends on composition types.
 use crate::domain::brand_policy::{

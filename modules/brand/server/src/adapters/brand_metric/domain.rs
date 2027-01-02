@@ -18,7 +18,7 @@ pub const MAX_ROWS: usize = 10_000;
 
 /// The four registered Brand metric kinds. Wire values are the exact
 /// `RD_METRIC_*` discriminators from `native_read_sql`; no other kind is
-/// owner-executed here (the evidence search stays on lane 39).
+/// owner-executed here (the evidence search stays on workspace choices).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MetricKind {
     ProfilesLabel,

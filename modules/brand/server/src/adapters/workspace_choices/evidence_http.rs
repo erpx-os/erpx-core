@@ -3,11 +3,11 @@
 //! the bounded JSON body and the declared predicate families. The owner reader
 //! executes the registered statement and projects BrandProfileRow values.
 
-use crate::adapters::native_lane_39::evidence_application::{
+use crate::adapters::workspace_choices::evidence_application::{
     BrandEvidenceRead, read_brand_evidence,
 };
-use crate::adapters::native_lane_39::evidence_domain::EvidenceSearchRequest;
-use crate::adapters::native_lane_39::evidence_postgres::PgBrandEvidenceRead;
+use crate::adapters::workspace_choices::evidence_domain::EvidenceSearchRequest;
+use crate::adapters::workspace_choices::evidence_postgres::PgBrandEvidenceRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
@@ -59,7 +59,7 @@ impl EvidenceBody {
             to_exclusive: self.to_exclusive,
             query: self.query,
             cursor: self.cursor.map(|cursor| {
-                crate::adapters::native_lane_39::evidence_domain::EvidenceCursor {
+                crate::adapters::workspace_choices::evidence_domain::EvidenceCursor {
                     branch_name: cursor.branch_name,
                     id: cursor.id,
                 }

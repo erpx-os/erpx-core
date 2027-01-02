@@ -47,7 +47,7 @@ use crate::staff_task_files_owner_bind::StaffTaskFilesOwnerBind;
 #[cfg(feature = "existing-business")]
 use crate::support_ticket_files_bind::SupportTicketFilesBind;
 #[cfg(feature = "existing-business")]
-use erpx_brand_server::public::native_lane_40::{BRANCH_GUARD_SQL, COMPANY_GUARD_SQL};
+use erpx_brand_server::public::management_guards::{BRANCH_GUARD_SQL, COMPANY_GUARD_SQL};
 #[cfg(feature = "existing-business")]
 use erpx_commerce_server::public::native_commerce_read_sql::read_statement as commerce_read;
 #[cfg(feature = "existing-business")]

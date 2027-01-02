@@ -4,7 +4,7 @@
 //! owner-controlled predicates; this module validates the declared families,
 //! projects the rows and owns the response shape.
 
-use crate::adapters::native_lane_39::evidence_domain::{
+use crate::adapters::workspace_choices::evidence_domain::{
     BrandProfileRow, EvidenceSearchRequest, project, validate,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::{json, Value};
@@ -61,7 +61,7 @@ pub async fn read_brand_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_lane_39::evidence_domain::EvidenceCursor;
+    use crate::adapters::workspace_choices::evidence_domain::EvidenceCursor;
     use std::sync::{Arc, Mutex};
 
     struct Fake {

@@ -5,7 +5,7 @@
 //! the caller's connection. Nothing here grants authority by itself:
 //! the port implementation must execute the registered Brand guard
 //! plans verbatim (`BRANCH_GUARD_SQL` / `COMPANY_GUARD_SQL` in
-//! `erpx_brand_server::public::native_lane_40`) and the caller must
+//! `erpx_brand_server::public::management_guards`) and the caller must
 //! still validate the registered Files policy entry. `authorize_brand_attachment_target`
 //! returns `Ok(None)` outside the three Brand types so composition
 //! can fall through to the descriptor fallback, exactly as in

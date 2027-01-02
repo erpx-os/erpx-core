@@ -1,4 +1,4 @@
-//! Native lane 40 Brand domain: management authority guard reads.
+//! Brand management-guard domain: management authority guard reads.
 //!
 //! Pure response types, validation and invariants only. No SQL, no transport
 //! and no I/O live here. The two guards mirror the retired TypeScript owner

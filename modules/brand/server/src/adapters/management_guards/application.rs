@@ -1,10 +1,10 @@
-//! Native lane 40 Brand application: owner query ports and SQL-free handlers.
+//! Brand management-guard application: owner query ports and SQL-free handlers.
 //!
 //! Composition injects the pool-backed reader behind `ManagementGuardRead`.
 //! The handlers own validation and the exact retired response shape; no SQL
 //! and no HTTP live here.
 
-use crate::adapters::native_lane_40::domain::{validate_target, ActiveBranch};
+use crate::adapters::management_guards::domain::{validate_target, ActiveBranch};
 use erpx_platform_runtime_server::public::http_support::serde_json::{json, Value};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use std::{future::Future, pin::Pin};
@@ -79,7 +79,7 @@ pub async fn read_company_exists(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_lane_40::domain::ActiveBranch;
+    use crate::adapters::management_guards::domain::ActiveBranch;
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]

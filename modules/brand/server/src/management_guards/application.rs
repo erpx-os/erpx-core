@@ -1,4 +1,4 @@
-//! Native lane 40 Brand application: owner query ports and SQL-free handlers.
+//! Brand management-guard application: owner query ports and SQL-free handlers.
 //!
 //! Composition injects the pool-backed reader behind `ManagementGuardRead`.
 //! The handlers own validation and the exact retired response shape; no SQL

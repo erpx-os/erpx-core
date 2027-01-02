@@ -3,7 +3,7 @@
 //! `BrandMetricRead`; the handler owns validation, projection and the exact
 //! retired response shape. No SQL and no HTTP live here.
 
-use crate::adapters::native_brand_metric::domain::{
+use crate::adapters::brand_metric::domain::{
     project, validate, BrandMetricRequest, MetricRow,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::{json, Value};
@@ -56,7 +56,7 @@ pub async fn read_brand_metric(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_brand_metric::domain::MetricKind;
+    use crate::adapters::brand_metric::domain::MetricKind;
     use std::sync::{Arc, Mutex};
 
     struct Fake {

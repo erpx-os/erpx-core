@@ -112,7 +112,7 @@ fn bounded(body: serde_json::Value) -> Response {
 }
 
 /// Build the owner metric router with one shared pool. Composition mounts it
-/// beside the lane 39/40 Brand routers; no composition module is edited here.
+/// beside the workspace-choice/management-guard Brand routers; no composition module is edited here.
 pub fn router(
     pool: DatabasePool,
     targets: Vec<MetricTarget>,

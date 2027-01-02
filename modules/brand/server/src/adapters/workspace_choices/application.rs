@@ -4,7 +4,7 @@
 //! handler owns validation, projection and the response shape; the reader owns
 //! the query and its Company scope. No SQL and no HTTP live here.
 
-use crate::adapters::native_lane_39::domain::{
+use crate::adapters::workspace_choices::domain::{
     project, validate_company_ids, WorkspaceChoice,
 };
 use erpx_platform_runtime_server::public::http_support::serde_json::{json, Value};
@@ -61,7 +61,7 @@ pub async fn read_workspace_choices(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_lane_39::domain::ScopeKind;
+    use crate::adapters::workspace_choices::domain::ScopeKind;
     use std::sync::{Arc, Mutex};
 
     struct Fake {

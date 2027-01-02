@@ -1,4 +1,4 @@
-//! Native lane 40 Brand postgres adapter: sqlx execution of the management
+//! Brand management-guard postgres adapter: sqlx execution of the management
 //! authority guards on the registered private Holding pool.
 //!
 //! Each statement is byte-identical to the retired owner literal apart from

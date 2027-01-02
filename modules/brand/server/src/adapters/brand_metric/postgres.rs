@@ -6,8 +6,8 @@
 //! statement `native_read_sql::plan_brand_read` emits for the same kind; the
 //! Organization node projection is the already-registered `ORG_NODES` source.
 
-use crate::adapters::native_brand_metric::application::{BrandMetricFuture, BrandMetricRead};
-use crate::adapters::native_brand_metric::domain::{
+use crate::adapters::brand_metric::application::{BrandMetricFuture, BrandMetricRead};
+use crate::adapters::brand_metric::domain::{
     validate, BrandMetricRequest, MetricKind, MetricRow,
 };
 use erpx_platform_runtime_server::public::postgres::DatabasePool;

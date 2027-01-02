@@ -1,4 +1,4 @@
-//! Native lane 40 Brand owner-local axum ingress.
+//! Brand management-guard owner-local axum ingress.
 //!
 //! Transport facts only: an exact registered Host/Holding target, a bounded
 //! guard id and the Company scope header. The owner reader executes the SQL,
@@ -6,11 +6,11 @@
 //! pool. No SQL, bind array or caller relation name is accepted from the wire;
 //! every failure maps to a named error and the TypeScript client fails closed.
 
-use crate::adapters::native_lane_40::application::{
+use crate::adapters::management_guards::application::{
     read_active_branch, read_company_exists, BranchGuardQuery, CompanyGuardQuery,
     ManagementGuardRead,
 };
-use crate::adapters::native_lane_40::postgres::PgManagementGuardRead;
+use crate::adapters::management_guards::postgres::PgManagementGuardRead;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
