@@ -10,7 +10,7 @@
 //! closed when they are absent, and composition mounts the concrete adapters.
 //! External provider delivery and browser acceptance remain deferred.
 mod benefit_source_read_scope;
-mod benefit_work { pub mod domain; pub mod application; pub mod postgres; pub mod public; }
+mod benefit_work;
 mod benefits_plan_execute;
 mod command { pub mod domain; pub mod application; pub mod postgres; pub mod http; pub mod public; pub mod http_public; }
 mod executive_evidence;
