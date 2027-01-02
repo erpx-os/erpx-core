@@ -542,6 +542,7 @@ const SERVER_EXIT_CODES = [
   'PRIVATE_API_PMS_OWNER_WRITE_INVALID',
   'PRIVATE_API_PMS_PAYMENT_STATUS_CONFIGURATION_INVALID',
   'PRIVATE_API_PMS_PUBLIC_BOOKING_CONFIGURATION_INVALID',
+  'PRIVATE_API_PMS_REFUND_CONTEXT_CONFIGURATION_INVALID',
   'PRIVATE_API_PORTAL_ENROLLMENT_CONFIGURATION_INVALID',
   'PRIVATE_API_PORTAL_ENROLL_CONFIGURATION_INVALID',
   'PRIVATE_API_PORTAL_SIGNUP_CONFIGURATION_INVALID',
@@ -864,8 +865,12 @@ async function start(): Promise<Started> {
   chmodSync(path, 0o600);
   const binary = process.env.ERPX_NATIVE_ACCOUNT_BIN ?? resolve(process.cwd(), 'target/debug/erpx-server');
   let stderr = '';
+  const childEnv = { ...process.env };
+  for (const name of ['ERPX_NATIVE_TALENT_CONFIG', 'ERPX_NATIVE_PMS_REFUND_CONTEXT_CONFIG', 'ERPX_NATIVE_MARKETING_PUBLIC_CONFIG']) {
+    if (childEnv[name] === '') delete childEnv[name];
+  }
   const child = spawn(binary, ['private-api', '--test-config', path], {
-    env: { ...process.env, ERPX_PROCESS_ROLE: 'app', ERPX_BROWSER_SIMULATION_RUN_ID: process.env.ERPX_BROWSER_SIMULATION_RUN_ID || 'native-test', ERPX_TEST_PREREGISTERED_COMPANIES: preregisteredCompanies.join(',') },
+    env: { ...childEnv, ERPX_PROCESS_ROLE: 'app', ERPX_BROWSER_SIMULATION_RUN_ID: process.env.ERPX_BROWSER_SIMULATION_RUN_ID || 'native-test', ERPX_TEST_PREREGISTERED_COMPANIES: preregisteredCompanies.join(',') },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   child.stderr?.on('data', chunk => {
