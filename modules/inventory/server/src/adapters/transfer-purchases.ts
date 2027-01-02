@@ -33,7 +33,7 @@ async function current(database:SqlDatabase,actor:Actor,key:string,permissions:r
  if(actor.departmentId)throw new ApiError(403,"TRANSFER_ACCESS_CHANGED","Choose a current inventory assignment.");
  for(const permission of new Set(["inventory.read",...permissions])){
   if(!hasPermission(actor,permission))throw new ApiError(403,"TRANSFER_ACCESS_CHANGED","Choose a current authorized warehouse assignment.");
-  const assignment=await nativeInventoryReadFirst<{allowed:boolean}>('inventory_rd_transfer_scope_allowed',[actor.assignmentId,actor.userId,actor.role,permission,actor.companyId,actor.branchId],database);
+  const assignment=await nativeInventoryReadFirst<{allowed:boolean}>('inventory_rd_transfer_scope_allowed',[actor.assignmentId,actor.userId,actor.role,permission,actor.companyId,actor.branchId],database,actor);
   if(!assignment?.allowed)throw new ApiError(403,"TRANSFER_ACCESS_CHANGED","The original warehouse assignment is no longer current.");
  }
  await executeWithNativeEffects(database, [...workContextGuards(database,actor,key),...iamMutationGuards(database,actor,key),clearWorkflowCommandAssertions(database, key)], {db:database,companyId:actor.companyId,key,now:Date.now()});

@@ -22,6 +22,52 @@ const unavailable = (): never => {
 };
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+const transitGuardKinds = new Set(['inventory_guard_attachment_owner_transit', 'inventory_guard_transit_file_owner', 'inventory_guard_transit_authority']);
+const transitParentGuardKind = 'inventory_guard_attachment_owner_transfers_transit_parent';
+
+export type InventoryActor = Readonly<{
+  userId: string;
+  assignmentId: string;
+  companyId: string;
+  branchId?: string | null;
+  authority?: Readonly<{ revision: number; assignmentVersion: number }>;
+  iam?: Readonly<{ permissions: readonly string[] }>;
+  permissions?: readonly string[];
+  modules?: readonly string[];
+}>;
+
+const actorId = (value: unknown): value is string =>
+  typeof value === 'string' && value !== 'system' && /^[A-Za-z0-9\-_.:+]{1,200}$/.test(value);
+const headerList = (value: readonly string[] | undefined, required: string): string[] | undefined => {
+  if (!value || value.length < 1 || !value.includes(required)) return undefined;
+  if (value.some((item) => !actorId(item))) return undefined;
+  return value.join(',').length <= 8192 ? [...value] : undefined;
+};
+function trustedActor(actor: InventoryActor | undefined, companyId: string, required: readonly string[]): Readonly<{ userId: string; assignmentId: string; branchId?: string; revision: number; assignmentVersion: number; permissions: readonly string[]; modules: readonly string[] }> | undefined {
+  if (!actor || actor.companyId !== companyId || !actorId(actor.userId) || !actorId(actor.assignmentId)) return undefined;
+  const authority = actor.authority;
+  if (!authority || !Number.isSafeInteger(authority.revision) || authority.revision < 1 || !Number.isSafeInteger(authority.assignmentVersion) || authority.assignmentVersion < 1) return undefined;
+  let branchId: string | undefined;
+  if (actor.branchId !== null && actor.branchId !== undefined) {
+    if (!actorId(actor.branchId)) return undefined;
+    branchId = actor.branchId;
+  }
+  const source = actor.iam?.permissions ?? actor.permissions;
+  if (!source || required.some((permission) => !source.includes(permission))) return undefined;
+  const permissions = headerList(source, required[0]!);
+  const modules = headerList(actor.modules, 'inventory');
+  if (!permissions || !modules) return undefined;
+  return { userId: actor.userId, assignmentId: actor.assignmentId, branchId, revision: authority.revision, assignmentVersion: authority.assignmentVersion, permissions, modules };
+}
+function selectHolding(config: Settings, actor: InventoryActor): Holding {
+  if (!actorId(actor?.companyId)) return unavailable();
+  const matches = config.holdings.filter((item) => item.companyId === actor.companyId);
+  if (matches.length === 0) throw new ApiError(503, 'INVENTORY_ACTOR_COMPANY_UNRESOLVED', 'The native Inventory read service is unavailable.');
+  if (matches.length !== 1) return unavailable();
+  const holding = matches[0]!;
+  if (!actorId(holding.holdingId)) return unavailable();
+  return holding;
+}
 
 function configuration(): Settings {
   const raw = process.env.ERPX_NATIVE_INVENTORY_CONFIG;
@@ -60,25 +106,49 @@ async function nativeInventoryStatements(
   values: readonly unknown[],
   db: SqlDatabase,
   context?: Readonly<{ operation?: string; key?: string }>,
+  actor?: InventoryActor,
+  linkedTransitId?: string,
+  linkedTransitVersion?: number,
 ): Promise<SqlStatement[]> {
   const config = configuration();
-  const holding = config.holdings[0]!;
-  const key = context?.key ?? 'inv-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(values)).digest('hex').slice(0, 32);
-  const url = new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/inventory/${route}`, config.privateBaseUrl);
+  const holding = actor === undefined ? config.holdings[0]! : selectHolding(config, actor);
+  const transitGuard = route === 'guard-plan' && transitGuardKinds.has(kind);
+  const parentGuard = route === 'guard-plan' && kind === transitParentGuardKind && linkedTransitId !== undefined && actorId(linkedTransitId) && linkedTransitVersion !== undefined && Number.isSafeInteger(linkedTransitVersion) && linkedTransitVersion >= 1;
+  const boundValues = parentGuard ? [...values, linkedTransitId, linkedTransitVersion, actor?.branchId ?? null, actor?.branchId ?? null, actor?.assignmentId, actor?.userId, actor?.authority?.assignmentVersion] : values;
+  if (route === 'guard-plan' && kind === transitParentGuardKind && !parentGuard) return unavailable();
+  const required = transitGuard || parentGuard ? ['inventory.read', 'inventory.prepare'] : [route === 'guard-plan' || kind.startsWith('inventory_write_') ? 'inventory.write' : 'inventory.read'];
+  const trusted = actor === undefined ? undefined : trustedActor(actor, holding.companyId, required);
+  if (actor !== undefined && !trusted) return unavailable();
+  if (transitGuard && !trusted) return unavailable();
+  if (parentGuard && !trusted) return unavailable();
+  const key = context?.key ?? 'inv-read-' + createHash('sha256').update(kind).update('\u0000').update(JSON.stringify(boundValues)).digest('hex').slice(0, 32);
+  const url = actor === undefined
+    ? new URL(`/api/v1/holdings/${encodeURIComponent(holding.holdingSlug)}/inventory/${route}`, config.privateBaseUrl)
+    : new URL(`/api/v1/companies/${encodeURIComponent(holding.companyId)}/inventory/${route}`, config.privateBaseUrl);
+  const headers: Record<string, string> = {
+    host: new URL(holding.origin).host,
+    origin: holding.origin,
+    'content-type': 'application/json',
+    accept: 'application/json',
+    'cache-control': 'no-cache',
+    'idempotency-key': key,
+    'x-erpx-context-company': holding.companyId,
+  };
+  if (trusted) {
+    headers['x-erpx-context-user'] = trusted.userId;
+    headers['x-erpx-context-assignment'] = trusted.assignmentId;
+    headers['x-erpx-context-revision'] = String(trusted.revision);
+    headers['x-erpx-context-assignment-version'] = String(trusted.assignmentVersion);
+    if (trusted.branchId) headers['x-erpx-context-branch'] = trusted.branchId;
+    headers['x-erpx-context-permissions'] = trusted.permissions.join(',');
+    headers['x-erpx-context-modules'] = trusted.modules.join(',');
+  }
   let response: Response;
   try {
     response = await fetch(url, {
       method: 'POST',
-      headers: {
-        host: new URL(holding.origin).host,
-        origin: holding.origin,
-        'content-type': 'application/json',
-        accept: 'application/json',
-        'cache-control': 'no-cache',
-        'idempotency-key': key,
-        'x-erpx-context-company': holding.companyId,
-      },
-      body: JSON.stringify({ kind, values, now: Date.now(), ...(context?.operation ? { operation: context.operation } : {}) }),
+      headers,
+      body: JSON.stringify({ kind, values: boundValues, now: Date.now(), ...(context?.operation ? { operation: context.operation } : {}) }),
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(config.timeoutMs),
@@ -108,8 +178,9 @@ export async function nativeInventoryReadAll<T>(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
+  actor?: InventoryActor,
 ): Promise<SqlResult<T>> {
-  const results = await db.batch<T>(await nativeInventoryStatements('command-plan', kind, values, db));
+  const results = await db.batch<T>(await nativeInventoryStatements('command-plan', kind, values, db, undefined, actor));
   return results[0] ?? { results: [], success: true, meta: { changes: 0, duration: 0 } };
 }
 
@@ -119,9 +190,10 @@ export async function nativeInventoryLock(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
+  actor?: InventoryActor,
 ): Promise<SqlStatement[]> {
   if (!/^inventory_lock_[a-z0-9_]{1,100}$/.test(kind)) return unavailable();
-  return nativeInventoryStatements('lock-plan', kind, values, db);
+  return nativeInventoryStatements('lock-plan', kind, values, db, undefined, actor);
 }
 
 /** Plan and run a fixed caller-unit command assertion on the caller's unit. */
@@ -131,8 +203,12 @@ async function nativeInventoryGuardEffect<T>(
   step: string,
   values: readonly unknown[],
   db: SqlDatabase,
+  actor?: InventoryActor,
+  linkedTransitId?: string,
+  linkedTransitVersion?: number,
 ): Promise<SqlResult<T>> {
-  const results = await db.batch<T>(await nativeInventoryStatements('guard-plan', kind, values, db, { operation: step, key }));
+  const parentLinked = kind === transitParentGuardKind && linkedTransitId !== undefined && actorId(linkedTransitId) && linkedTransitVersion !== undefined && Number.isSafeInteger(linkedTransitVersion) && linkedTransitVersion >= 1 ? linkedTransitId : undefined;
+  const results = await db.batch<T>(await nativeInventoryStatements('guard-plan', kind, values, db, { operation: step, key }, transitGuardKinds.has(kind) || parentLinked !== undefined ? actor : undefined, parentLinked, parentLinked !== undefined ? linkedTransitVersion : undefined));
   return results[0] ?? { results: [], success: true, meta: { changes: 0, duration: 0 } };
 }
 
@@ -144,13 +220,16 @@ export function nativeInventoryGuard(
   key: string,
   step: string,
   values: readonly unknown[],
+  actor?: InventoryActor,
+  linkedTransitId?: string,
+  linkedTransitVersion?: number,
 ): SqlStatement & { __nativeWrite: true; withContext(next: { companyId?: string; now?: number; db?: SqlDatabase }): SqlStatement } {
   const bound = [...values];
   const context: { companyId?: string; now?: number; db?: SqlDatabase } = {};
   const run = async (): Promise<SqlResult<Record<string, unknown>>> => {
     const database = context.db;
     if (!database || !/^inventory_guard_[a-z0-9_]{1,100}$/.test(kind) || !/^[A-Za-z0-9:_.-]{8,180}$/.test(key) || !/^[A-Za-z0-9:_.-]{1,180}$/.test(step)) return unavailable();
-    return nativeInventoryGuardEffect<Record<string, unknown>>(kind, key, step, bound, database);
+    return nativeInventoryGuardEffect<Record<string, unknown>>(kind, key, step, bound, database, actor, linkedTransitId, linkedTransitVersion);
   };
   const statement: SqlStatement & { __nativeWrite: true; withContext(next: { companyId?: string; now?: number; db?: SqlDatabase }): SqlStatement } = {
     __nativeWrite: true,
@@ -172,8 +251,9 @@ export async function nativeInventoryReadFirst<T>(
   kind: string,
   values: readonly unknown[],
   db: SqlDatabase,
+  actor?: InventoryActor,
 ): Promise<T | null> {
-  const result = await nativeInventoryReadAll<T>(kind, values, db);
+  const result = await nativeInventoryReadAll<T>(kind, values, db, actor);
   return result.results[0] ?? null;
 }
 
