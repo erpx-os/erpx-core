@@ -6,6 +6,7 @@ pub mod legacy_lease;
 pub mod legacy_packages;
 pub mod owner_read;
 pub mod owner_write;
+pub mod package_obligations;
 pub mod packages;
 pub(crate) mod purchase_wire_revision;
 pub mod subscriptions;

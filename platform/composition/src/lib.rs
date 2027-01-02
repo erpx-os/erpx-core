@@ -264,6 +264,8 @@ pub mod commercial_owner_read;
 #[cfg(feature = "existing-business")]
 pub mod commercial_owner_write;
 #[cfg(feature = "existing-business")]
+pub mod commercial_package_settlement;
+#[cfg(feature = "existing-business")]
 pub mod crm;
 #[cfg(feature = "existing-business")]
 pub mod crm_activity_workspace;

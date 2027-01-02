@@ -119,3 +119,11 @@ workspace = true
 [[test]]
 name = "usage_routes"
 path = "../../../tests/unit/commercial/rust-usage-routes.test.rs"
+
+[[test]]
+name = "package_obligations"
+path = "../../../tests/unit/commercial/rust-package-obligations.test.rs"
+
+[[test]]
+name = "package_obligations_postgres"
+path = "../../../tests/integration/commercial/rust-package-obligations-postgres.test.rs"

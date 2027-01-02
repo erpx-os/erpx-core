@@ -4,6 +4,7 @@ pub mod company_packages_http;
 pub(crate) mod company_plugins;
 pub(crate) mod github_plugin_catalogue;
 pub mod package_catalogue;
+pub mod package_obligations;
 pub mod package_grants_http;
 pub mod package_review;
 pub mod postgres_grant_commands;

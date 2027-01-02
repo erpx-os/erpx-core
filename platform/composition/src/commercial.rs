@@ -550,6 +550,25 @@ impl PgPackageGrantPolicy for PlatformPackageGrantPolicy<'_> {
                 connection,
             )
             .await?;
+        } else if erpx_commercial_server::public::package_obligations::has_owner_package_obligation_sources(
+            &input.grant.package_id,
+            input.grant.package_version,
+        ) {
+            let actor = crate::commercial_package_settlement::settlement_actor(
+                self.authority,
+                self.holding.clone(),
+                self.company.clone(),
+            )?;
+            crate::commercial_package_settlement::lock_commercial_settlement_sources(
+                connection,
+                &[erpx_commercial_server::public::package_obligations::SettlementInput {
+                    company_id: input.grant.company_id.clone(),
+                    package_id: input.grant.package_id.clone(),
+                    package_version: input.grant.package_version,
+                }],
+                Some(&actor),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -606,14 +625,20 @@ impl PgPackageGrantPolicy for PlatformPackageGrantPolicy<'_> {
             )
             .await;
         }
-        // Owner settlement evidence is not ported in this packet for other
-        // packages. Fail closed instead of inventing a zero backlog.
-        Err(BusinessError::new(
-            FailureKind::Conflict,
-            "PACKAGE_OBLIGATION_SOURCES_REQUIRED",
-            "The package owners must provide current settlement evidence before this change.",
+        let actor = crate::commercial_package_settlement::settlement_actor(
+            self.authority,
+            self.holding.clone(),
+            self.company.clone(),
+        )?;
+        crate::commercial_package_settlement::commercial_obligations(
+            connection,
+            company,
+            package,
+            1,
+            self.clock.now().get(),
+            Some(&actor),
         )
-        .into())
+        .await
     }
 }
 

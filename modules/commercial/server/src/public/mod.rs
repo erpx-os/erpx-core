@@ -1,6 +1,7 @@
 pub mod capability_decision;
 pub mod people_purchase_controls;
 pub mod company_plugins;
+pub mod package_obligations;
 pub mod package_review;
 pub mod purchases;
 pub mod subscriptions;
