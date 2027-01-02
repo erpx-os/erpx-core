@@ -877,3 +877,676 @@ pub mod support_ticket_command;
 pub mod support_ticket_http;
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
 pub mod support_ticket_read;
+
+pub mod agent {
+    pub use super::agent_ai_gateway as ai_gateway;
+    #[cfg(feature = "existing-business")]
+    pub use super::agent_ai_providers as ai_providers;
+    #[cfg(feature = "existing-business")]
+    pub use super::agent_ai_transport as ai_transport;
+    #[cfg(feature = "existing-business")]
+    pub use super::agent_governance as governance;
+    #[cfg(feature = "existing-business")]
+    pub use super::agent_menu_generation as menu_generation;
+    pub use super::agent_supplementary_menu as supplementary_menu;
+    pub use super::agent_wave2 as wave2;
+}
+
+pub mod assets {
+    pub use super::asset_http as http;
+    #[cfg(feature = "existing-business")]
+    pub use super::asset_purchase_image as purchase_image;
+    #[cfg(feature = "existing-business")]
+    pub use super::asset_retirement_work as retirement_work;
+    #[cfg(feature = "private-field-api")]
+    pub use super::assets_page as page;
+    #[cfg(feature = "existing-business")]
+    pub use super::assets_read as read;
+}
+
+pub mod brand {
+    #[cfg(feature = "existing-business")]
+    pub use super::brand_identity as identity;
+    #[cfg(feature = "existing-business")]
+    pub use super::brand_identity_http as identity_http;
+}
+
+pub mod collaboration_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::collaboration_wf1a7 as wf1a7;
+}
+
+pub mod commerce_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::commerce_invoicing as invoicing;
+    #[cfg(feature = "existing-business")]
+    pub use super::commerce_masters as masters;
+    #[cfg(feature = "existing-business")]
+    pub use super::commerce_owner_write as owner_write;
+    #[cfg(feature = "existing-business")]
+    pub use super::commerce_posting_setup as posting_setup;
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::commerce_reads as reads;
+    #[cfg(feature = "existing-business")]
+    pub use super::commerce_request_linkage as request_linkage;
+    #[cfg(feature = "existing-business")]
+    pub use super::commerce_sales_service_products as sales_service_products;
+    pub use super::commerce_wave2 as wave2;
+}
+
+pub mod commercial_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::commercial_owner_read as owner_read;
+    #[cfg(feature = "existing-business")]
+    pub use super::commercial_owner_write as owner_write;
+    #[cfg(feature = "existing-business")]
+    pub use super::commercial_package_settlement as package_settlement;
+    pub use super::commercial_wave2 as wave2;
+}
+
+pub mod crm_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_activity_workspace as activity_workspace;
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_attachment_policy as attachment_policy;
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_calendar_lead_facts as calendar_lead_facts;
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_collaboration_lead as collaboration_lead;
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_intake as intake;
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_reassign_wire as reassign_wire;
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_recipient_eligibility as recipient_eligibility;
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_sales_projection as sales_projection;
+    pub use super::crm_wave2_native as wave2_native;
+    #[cfg(feature = "existing-business")]
+    pub use super::crm_work as work;
+}
+
+pub mod customer {
+    #[cfg(feature = "existing-business")]
+    pub use super::customer_360 as customer_360;
+    #[cfg(feature = "existing-business")]
+    pub use super::customer_360_notes as customer_360_notes;
+    #[cfg(feature = "existing-business")]
+    pub use super::customer_authority as authority;
+    #[cfg(feature = "existing-business")]
+    pub use super::customer_authority_wave3 as authority_wave3;
+    #[cfg(feature = "existing-business")]
+    pub use super::customer_portal as portal;
+    #[cfg(feature = "existing-business")]
+    pub use super::customer_portal_invitation_worker as portal_invitation_worker;
+    #[cfg(feature = "existing-business")]
+    pub use super::customer_portal_locks as portal_locks;
+    #[cfg(feature = "existing-business")]
+    pub use super::customer_portal_mode as portal_mode;
+    #[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+    pub use super::customer_portal_page as portal_page;
+}
+
+pub mod directory {
+    #[cfg(feature = "directory-ldaps")]
+    pub use super::directory_connection_administration as connection_administration;
+    #[cfg(feature = "position-gpo-connector")]
+    pub use super::directory_operation_worker as operation_worker;
+    #[cfg(feature = "directory-ldaps")]
+    pub use super::directory_source_administration as source_administration;
+    #[cfg(all(feature = "directory-ldaps", feature = "business-http"))]
+    pub use super::directory_source_http as source_http;
+    #[cfg(feature = "directory-ldaps")]
+    pub use super::directory_source_wire as source_wire;
+}
+
+pub mod ecommerce_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::ecommerce_listing as listing;
+    #[cfg(feature = "existing-business")]
+    pub use super::ecommerce_route as route;
+    #[cfg(feature = "existing-business")]
+    pub use super::ecommerce_wave2 as wave2;
+}
+
+pub mod executive {
+    #[cfg(feature = "existing-business")]
+    pub use super::executive_connections as connections;
+    pub use super::executive_evidence_wave2 as evidence_wave2;
+    #[cfg(feature = "existing-business")]
+    pub use super::executive_generation as generation;
+    #[cfg(feature = "existing-business")]
+    pub use super::executive_generation_worker as generation_worker;
+    #[cfg(feature = "existing-business")]
+    pub use super::executive_reads as reads;
+    #[cfg(feature = "existing-business")]
+    pub use super::executive_report_commands as report_commands;
+    #[cfg(feature = "existing-business")]
+    pub use super::executive_reports as reports;
+    #[cfg(feature = "existing-business")]
+    pub use super::executive_seams as seams;
+}
+
+pub mod field {
+    #[cfg(feature = "field-service")]
+    pub use super::field_attachment as attachment;
+    #[cfg(feature = "field-service")]
+    pub use super::field_attachment_bind as attachment_bind;
+    #[cfg(feature = "existing-business")]
+    pub use super::field_attachment_global_marker as attachment_global_marker;
+    #[cfg(feature = "field-service")]
+    pub use super::field_attachment_intake as attachment_intake;
+    #[cfg(feature = "field-service")]
+    pub use super::field_attachment_intake_command as attachment_intake_command;
+    #[cfg(feature = "field-service")]
+    pub use super::field_attachment_intake_contracts as attachment_intake_contracts;
+    #[cfg(feature = "field-service-http")]
+    pub use super::field_attachment_intake_http as attachment_intake_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::field_attachment_link_routing as attachment_link_routing;
+    #[cfg(feature = "field-service")]
+    pub use super::field_collaboration_command as collaboration_command;
+    #[cfg(feature = "field-service")]
+    pub use super::field_collaboration_read as collaboration_read;
+    #[cfg(feature = "field-service")]
+    pub use super::field_dependency_worker as dependency_worker;
+    #[cfg(feature = "field-service")]
+    pub use super::field_executive_evidence as executive_evidence;
+    #[cfg(feature = "field-service")]
+    pub use super::field_executive_read as executive_read;
+    #[cfg(feature = "files-scan-worker")]
+    pub use super::field_files_cleanup_worker as files_cleanup_worker;
+    #[cfg(feature = "files-scan-worker")]
+    pub use super::field_files_runtime_configuration as files_runtime_configuration;
+    #[cfg(feature = "field-service")]
+    pub use super::field_finance_history as finance_history;
+    #[cfg(feature = "field-service")]
+    pub use super::field_inbox_command as inbox_command;
+    #[cfg(feature = "field-service")]
+    pub use super::field_inbox_read as inbox_read;
+    #[cfg(feature = "field-service")]
+    pub use super::field_operations_command as operations_command;
+    #[cfg(feature = "field-push-worker")]
+    pub use super::field_push_worker as push_worker;
+    #[cfg(feature = "field-service")]
+    pub use super::field_reservation_alerts as reservation_alerts;
+    #[cfg(feature = "field-service")]
+    pub use super::field_service_detail as service_detail;
+    #[cfg(feature = "field-service-http")]
+    pub use super::field_service_http as service_http;
+    #[cfg(feature = "field-service-http")]
+    pub use super::field_service_package_http as service_package_http;
+    #[cfg(feature = "field-service")]
+    pub use super::field_service_package_settlement as service_package_settlement;
+    #[cfg(feature = "field-service")]
+    pub use super::field_service_parts as service_parts;
+    #[cfg(feature = "field-service")]
+    pub use super::field_service_reservation_read as service_reservation_read;
+    #[cfg(feature = "field-service-http")]
+    pub use super::field_service_reservation_read_http as service_reservation_read_http;
+    #[cfg(feature = "field-service")]
+    pub use super::field_service_source_record as service_source_record;
+    #[cfg(feature = "field-service")]
+    pub use super::field_service_workspace as service_workspace;
+    #[cfg(feature = "field-service")]
+    pub use super::field_support_read as support_read;
+    #[cfg(feature = "field-service-http")]
+    pub use super::field_upload_http as upload_http;
+}
+
+pub mod files_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::files_link_set as link_set;
+    #[cfg(feature = "files-scan-worker")]
+    pub use super::files_scan_native as scan_native;
+    #[cfg(feature = "files-scan-worker")]
+    pub use super::files_scan_worker as scan_worker;
+    #[cfg(feature = "field-service")]
+    pub use super::files_system_scan as system_scan;
+    pub use super::files_wave1b as wave1b;
+}
+
+pub mod graph {
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_approval as approval;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_event as event;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_inbox_http as inbox_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_loop as graph_loop;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_monitor as monitor;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_outbox as outbox;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_publication as publication;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_publication_http as publication_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_reconcile as reconcile;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_recovery as recovery;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_resume as resume;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_subflow as subflow;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_wake as wake;
+    #[cfg(feature = "existing-business")]
+    pub use super::graph_webhook as webhook;
+}
+
+pub mod incident {
+    #[cfg(feature = "existing-business")]
+    pub use super::incident_attachment_sources as attachment_sources;
+}
+
+pub mod inventory {
+    #[cfg(any(feature = "existing-business", feature = "finance-field-read"))]
+    pub use super::inventory_availability_http as availability_http;
+    pub use super::inventory_availability_read as availability_read;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_count_commands as count_commands;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_count_http as count_http;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_count_reads as count_reads;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_initial_physical_commands as initial_physical_commands;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_initial_physical_reads as initial_physical_reads;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_landed_cost_commands as landed_cost_commands;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_owner_commands_http as owner_commands_http;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_reorder_commands as reorder_commands;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_reorder_reads as reorder_reads;
+    pub use super::inventory_reservation_alerts as reservation_alerts;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_stock_http as stock_http;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_stock_read as stock_read;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_transfer_commands as transfer_commands;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_transit_commands as transit_commands;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::inventory_transit_http as transit_http;
+    pub use super::inventory_wave2 as wave2;
+}
+
+pub mod legal_group {
+    #[cfg(feature = "legal-document-worker")]
+    pub use super::legal_destruction_worker as destruction_worker;
+    #[cfg(feature = "legal-document-worker")]
+    pub use super::legal_document_bridge as document_bridge;
+    #[cfg(feature = "legal-document-worker")]
+    pub use super::legal_document_worker as document_worker;
+    #[cfg(any(feature = "legal-queue", feature = "legal-pdf-worker", feature = "legal-document-worker"))]
+    pub use super::legal_owner_policy as owner_policy;
+    #[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+    pub use super::legal_page as page;
+    #[cfg(feature = "legal-pdf-worker")]
+    pub use super::legal_pdf_bridge as pdf_bridge;
+    #[cfg(feature = "legal-pdf-worker")]
+    pub use super::legal_pdf_worker as pdf_worker;
+    #[cfg(feature = "existing-business")]
+    pub use super::legal_portal_authority as portal_authority;
+    #[cfg(feature = "existing-business")]
+    pub use super::legal_portal_preferences as portal_preferences;
+    #[cfg(feature = "legal-queue")]
+    pub use super::legal_processing_status as processing_status;
+    #[cfg(feature = "legal-queue")]
+    pub use super::legal_queue_administration as queue_administration;
+    #[cfg(feature = "existing-business")]
+    pub use super::legal_queue_source as queue_source;
+    #[cfg(feature = "existing-business")]
+    pub use super::legal_read as read;
+    #[cfg(feature = "legal-document-worker")]
+    pub use super::legal_runtime_worker as runtime_worker;
+    #[cfg(any(feature = "legal-pdf-worker", feature = "legal-document-worker"))]
+    pub use super::legal_system_worker as system_worker;
+    #[cfg(feature = "legal-document-worker")]
+    pub use super::legal_worker_bootstrap as worker_bootstrap;
+}
+
+pub mod maintenance_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::maintenance_asset_purchase_image as asset_purchase_image;
+    #[cfg(feature = "existing-business")]
+    pub use super::maintenance_create as create;
+    #[cfg(feature = "existing-business")]
+    pub use super::maintenance_parts as parts;
+    #[cfg(feature = "existing-business")]
+    pub use super::maintenance_settlement as settlement;
+    #[cfg(feature = "existing-business")]
+    pub use super::maintenance_transitions as transitions;
+}
+
+pub mod manufacturing_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::manufacturing_initial_stock as initial_stock;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::manufacturing_order_commands as order_commands;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::manufacturing_order_http as order_http;
+    #[cfg(any(feature = "private-field-api", all(test, feature = "existing-business")))]
+    pub use super::manufacturing_posting_prereq as posting_prereq;
+    #[cfg(any(feature = "private-field-api", all(test, feature = "existing-business")))]
+    pub use super::manufacturing_posting_setup as posting_setup;
+    #[cfg(feature = "existing-business")]
+    pub use super::manufacturing_read as read;
+    #[cfg(feature = "existing-business")]
+    pub use super::manufacturing_wave3 as wave3;
+}
+
+pub mod marketing_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::marketing_read as read;
+    #[cfg(feature = "existing-business")]
+    pub use super::marketing_wave2 as wave2;
+    #[cfg(feature = "existing-business")]
+    pub use super::marketing_wave2_native as wave2_native;
+}
+
+pub mod messaging {
+    #[cfg(feature = "existing-business")]
+    pub use super::messaging_attachment_history as attachment_history;
+    #[cfg(feature = "existing-business")]
+    pub use super::messaging_attachment_leases as attachment_leases;
+}
+
+pub mod native {
+    #[cfg(feature = "field-service")]
+    pub use super::native_account_preferences as account_preferences;
+    #[cfg(feature = "private-field-api")]
+    pub use super::native_lane_mounts as lane_mounts;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::native_session_context as session_context;
+    #[cfg(feature = "existing-business")]
+    pub use super::native_work_report as work_report;
+    #[cfg(feature = "field-service")]
+    pub use super::native_work_roles as work_roles;
+    #[cfg(feature = "field-service-http")]
+    pub use super::native_work_roles_http as work_roles_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::native_work_snapshot as work_snapshot;
+    #[cfg(feature = "existing-business")]
+    pub use super::native_work_summary as work_summary;
+}
+
+pub mod organization {
+    #[cfg(feature = "existing-business")]
+    pub use super::organization_access as access;
+    pub use super::organization_nodes as nodes;
+    #[cfg(any(feature = "existing-business", feature = "business-http"))]
+    pub use super::organization_nodes_http as nodes_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::organization_owner_write as owner_write;
+    #[cfg(feature = "existing-business")]
+    pub use super::organization_position as position;
+    #[cfg(feature = "existing-business")]
+    pub use super::organization_setup as setup;
+}
+
+pub mod pair {
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pair_command_transport as command_transport;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pair_field_masking as field_masking;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pair_handshake as handshake;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pair_inbox_bridge as inbox_bridge;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pair_pms_owner as pms_owner;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pair_pos_inbox as pos_inbox;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pair_pos_submit as pos_submit;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pair_pos_verify as pos_verify;
+}
+
+pub mod people {
+    #[cfg(feature = "existing-business")]
+    pub use super::people_access_data as access_data;
+    pub use super::people_commands as commands;
+    pub use super::people_evaluation as evaluation;
+    pub use super::people_explorer_bindings as explorer_bindings;
+    #[cfg(feature = "existing-business")]
+    pub use super::people_lifecycle_worker as lifecycle_worker;
+    #[cfg(feature = "private-field-api")]
+    pub use super::people_mounts as mounts;
+    #[cfg(feature = "existing-business")]
+    pub use super::people_payroll as payroll;
+    pub use super::people_payroll_axum_wave4 as payroll_axum_wave4;
+    pub use super::people_ports as ports;
+    #[cfg(feature = "existing-business")]
+    pub use super::people_workforce as workforce;
+    pub use super::people_workforce_ports as workforce_ports;
+}
+
+pub mod platform {
+    #[cfg(feature = "existing-business")]
+    pub use super::platform_administration as administration;
+    pub use super::platform_administration_wave2 as administration_wave2;
+    #[cfg(feature = "existing-business")]
+    pub use super::platform_assignments_active_http as assignments_active_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::platform_iam as iam;
+    #[cfg(feature = "private-field-api")]
+    pub use super::platform_layouts_r3 as layouts_r3;
+}
+
+pub mod pms_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::pms_import_http as import_http;
+    pub use super::pms_night_audit_guard as night_audit_guard;
+    #[cfg(feature = "existing-business")]
+    pub use super::pms_owner_write as owner_write;
+    pub use super::pms_workspace_facts as workspace_facts;
+}
+
+pub mod pos_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::pos_day_close_http as day_close_http;
+    pub use super::pos_effects as effects;
+    #[cfg(any(feature = "business-http", feature = "finance-field-write"))]
+    pub use super::pos_images as images;
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::pos_initial_stock as initial_stock;
+    #[cfg(feature = "existing-business")]
+    pub use super::pos_owner_writes as owner_writes;
+    #[cfg(feature = "existing-business")]
+    pub use super::pos_stripe as stripe;
+    #[cfg(feature = "existing-business")]
+    pub use super::pos_stripe_oauth as stripe_oauth;
+    pub use super::pos_stripe_worker as stripe_worker;
+}
+
+pub mod procurement_group {
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::procurement_request_progress as request_progress;
+    pub use super::procurement_wave2 as wave2;
+}
+
+pub mod projects_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::project_catchall_tasks as catchall_tasks;
+    #[cfg(feature = "existing-business")]
+    pub use super::project_members as members;
+    #[cfg(feature = "existing-business")]
+    pub use super::project_read as read;
+    #[cfg(feature = "existing-business")]
+    pub use super::project_task_creation as task_creation;
+    #[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+    pub use super::projects_page as page;
+}
+
+pub mod quality_group {
+    #[cfg(feature = "private-field-api")]
+    pub use super::quality_alert_worker as alert_worker;
+    #[cfg(feature = "existing-business")]
+    pub use super::quality_commands as commands;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::quality_count_notices as count_notices;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::quality_count_origin as count_origin;
+    #[cfg(feature = "existing-business")]
+    pub use super::quality_work_context_read as work_context_read;
+}
+
+pub mod records_group {
+    #[cfg(any(feature = "existing-business", feature = "records-command"))]
+    pub use super::records_command as command;
+    #[cfg(any(feature = "existing-business", feature = "records-command"))]
+    pub use super::records_override as records_override;
+    #[cfg(any(feature = "existing-business", feature = "records-command"))]
+    pub use super::records_request_ai as request_ai;
+    pub use super::records_request_ai_provider as request_ai_provider;
+    #[cfg(any(feature = "existing-business", feature = "records-command"))]
+    pub use super::records_requests_http as requests_http;
+    pub use super::records_wave2 as wave2;
+}
+
+pub mod sales_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::sales_cancellation as cancellation;
+    #[cfg(feature = "existing-business")]
+    pub use super::sales_followups as followups;
+    #[cfg(feature = "existing-business")]
+    pub use super::sales_notification_commands as notification_commands;
+    #[cfg(feature = "existing-business")]
+    pub use super::sales_notification_reconciliation as notification_reconciliation;
+    #[cfg(feature = "existing-business")]
+    pub use super::sales_notification_worker as notification_worker;
+    #[cfg(feature = "private-field-api")]
+    pub use super::sales_order_page as order_page;
+}
+
+pub mod service {
+    #[cfg(feature = "field-service")]
+    pub use super::service_company_ownership as company_ownership;
+    #[cfg(feature = "field-service")]
+    pub use super::service_count_worker as count_worker;
+    #[cfg(feature = "field-service")]
+    pub use super::service_customer_preparation as customer_preparation;
+    #[cfg(feature = "field-service")]
+    pub use super::service_initial_physical_stock as initial_physical_stock;
+    #[cfg(feature = "field-service")]
+    pub use super::service_initial_physical_stock_contracts as initial_physical_stock_contracts;
+    #[cfg(feature = "field-service-http")]
+    pub use super::service_initial_physical_stock_transport as initial_physical_stock_transport;
+    #[cfg(feature = "field-service")]
+    pub use super::service_initial_physical_stock_update as initial_physical_stock_update;
+    #[cfg(feature = "field-service")]
+    pub use super::service_parts_posting_setup as parts_posting_setup;
+    #[cfg(feature = "field-service")]
+    pub use super::service_parts_prerequisite_setup as parts_prerequisite_setup;
+    #[cfg(feature = "field-service")]
+    pub use super::service_stock_setup as stock_setup;
+}
+
+pub mod staff_task {
+    pub use super::staff_task_alert_worker as alert_worker;
+    #[cfg(feature = "existing-business")]
+    pub use super::staff_task_files_owner_bind as files_owner_bind;
+    #[cfg(feature = "existing-business")]
+    pub use super::staff_task_files_social_history as files_social_history;
+    #[cfg(feature = "existing-business")]
+    pub use super::staff_task_record_origin as record_origin;
+    #[cfg(feature = "existing-business")]
+    pub use super::staff_task_record_project_policy as record_project_policy;
+    #[cfg(feature = "existing-business")]
+    pub use super::staff_task_record_work_policy as record_work_policy;
+    #[cfg(feature = "existing-business")]
+    pub use super::staff_task_social_handover as social_handover;
+    #[cfg(feature = "existing-business")]
+    pub use super::staff_task_social_owner_history as social_owner_history;
+    #[cfg(feature = "existing-business")]
+    pub use super::staff_task_social_post_authority as social_post_authority;
+}
+
+pub mod supplier_bill {
+    #[cfg(feature = "existing-business")]
+    pub use super::supplier_bill_attachment_history as attachment_history;
+    #[cfg(feature = "existing-business")]
+    pub use super::supplier_bill_attachment_leases as attachment_leases;
+    #[cfg(feature = "existing-business")]
+    pub use super::supplier_bill_attachment_sources as attachment_sources;
+    #[cfg(feature = "existing-business")]
+    pub use super::supplier_bill_workspace_bind as workspace_bind;
+}
+
+pub mod support {
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_evidence_command as evidence_command;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_evidence_http as evidence_http;
+    #[cfg(feature = "files-scan-worker")]
+    pub use super::support_files as files;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_incident_command as incident_command;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_incident_http as incident_http;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_read_http as read_http;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_session_command as session_command;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_session_http as session_http;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_sla_command as sla_command;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_sla_http as sla_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::support_ticket_attachment_policy as ticket_attachment_policy;
+    #[cfg(feature = "existing-business")]
+    pub use super::support_ticket_attachment_sources as ticket_attachment_sources;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_ticket_command as ticket_command;
+    #[cfg(feature = "existing-business")]
+    pub use super::support_ticket_files_bind as ticket_files_bind;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_ticket_http as ticket_http;
+    #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
+    pub use super::support_ticket_read as ticket_read;
+    #[cfg(feature = "existing-business")]
+    pub use super::support_ticket_staff_task_origin as ticket_staff_task_origin;
+    #[cfg(feature = "existing-business")]
+    pub use super::support_workspace as workspace;
+}
+
+pub mod talent_group {
+    #[cfg(feature = "existing-business")]
+    pub use super::talent_attachment_content as attachment_content;
+    #[cfg(feature = "existing-business")]
+    pub use super::talent_attachment_leases as attachment_leases;
+    #[cfg(feature = "existing-business")]
+    pub use super::talent_detail_browser as detail_browser;
+    #[cfg(feature = "existing-business")]
+    pub use super::talent_lifecycle as lifecycle;
+}
+
+pub mod workspace {
+    #[cfg(feature = "existing-business")]
+    pub use super::workspace_event_bridge as event_bridge;
+    #[cfg(feature = "existing-business")]
+    pub use super::workspace_publication as publication;
+    #[cfg(feature = "existing-business")]
+    pub use super::workspace_publication_http as publication_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::workspace_query as query;
+    #[cfg(feature = "existing-business")]
+    pub use super::workspace_query_http as query_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::workspace_submission as submission;
+    #[cfg(feature = "existing-business")]
+    pub use super::workspace_submission_http as submission_http;
+    #[cfg(feature = "existing-business")]
+    pub use super::workspace_trigger as trigger;
+}
