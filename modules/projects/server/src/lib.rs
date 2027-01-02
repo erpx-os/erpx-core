@@ -11,7 +11,19 @@
 //! backends of this crate plus a composition-supplied tasks port.
 //! Operations-owned staff task commands remain in
 //! their owning retained paths until their native slices are implemented.
-mod adapters;
-mod application;
-mod domain;
+pub mod read;
+pub mod wbs;
+pub mod graph;
+pub mod commands;
+pub mod save;
+pub mod structure;
+pub mod handoffs;
+pub mod actuals;
+pub mod attachment;
+pub mod members;
+pub mod task_creation;
+pub mod catchall;
+pub mod worker_startup;
+pub mod staff;
+pub mod native_lane_27;
 pub mod public;
