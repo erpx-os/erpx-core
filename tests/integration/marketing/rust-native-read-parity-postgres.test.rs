@@ -43,6 +43,8 @@ const TS_CRM_SOURCES: &str =
     include_str!("../../../modules/marketing/server/src/adapters/crm-purchase-sources.ts");
 const TS_PACKAGE: &str =
     include_str!("../../../modules/marketing/server/src/adapters/package-obligations.ts");
+const TS_SELECT_HEAD_JSON: &str =
+    include_str!("../../../modules/marketing/server/src/adapters/marketing-select-head.json");
 
 // Live statement literals emitted by the retained TypeScript helpers.
 const LIVE_ASSET_POINT: &str = "SELECT * FROM marketing_assets WHERE id=? AND company_id=?";
@@ -134,18 +136,25 @@ fn live_statements_match_typescript_authority() {
     assert!(TS_MARKETING.contains("nativeMarketingReadFirst<Row>('marketing-asset-point',{assetId:id,companyId:a.companyId},write)"));
     assert!(!TS_MARKETING.contains("nativeMarketingReadConfigured"));
     assert!(!TS_MARKETING.contains("marketingCompanyListSql('marketing_assets','')"));
-    // r56 deleted the campaign-existence TS wrapper; the campaign consumer
-    // plans the byte-exact statement on the registered native owner read
-    // port, and the submission adapter now delegates wholesale to the
-    // native public-submission route (no TS campaign read remains).
-    assert!(TS_CAMPAIGN.contains("nativeMarketingPlan('campaign-exists')"));
-    assert!(TS_PURCHASE.contains("const head = `${id}.id,${id}.company_id,${spec.scope},${spec.witness} witness`"));
-    assert!(TS_PURCHASE.contains("marketingSelectHeadSql(head, ` FROM ${spec.source}`)"));
-    assert!(TS_PURCHASE.contains("NULL::text branch_id,NULL::text department_id"));
-    assert!(TS_PURCHASE.contains("to_jsonb(campaign)"));
-    assert!(TS_PURCHASE.contains("marketing_campaigns campaign"));
-    assert!(TS_PURCHASE.contains("to_jsonb(cost)"));
-    assert!(TS_PURCHASE.contains(
+    // r56 deleted the campaign-existence TS wrapper; 44f5bdfa0a dropped
+    // the TS campaign-exists assertion (the native link-cost path asserts
+    // it on the same connection) and 85cd02942b retired the legacy
+    // campaign write path. The campaign consumer now reads through the
+    // native statement route; no TS campaign-exists plan remains.
+    assert!(TS_CAMPAIGN.contains("nativeMarketingStatement('marketing_campaigns_read',{actor:a})"));
+    assert!(!TS_CAMPAIGN.contains("nativeMarketingPlan('campaign-exists')"));
+    // cebd221069 moved the purchase-row fragments into the select-head
+    // JSON contract; the TS module fills the contract frames per variant.
+    // The filled frames still expand to the frozen witness statements.
+    assert!(TS_PURCHASE.contains("fill(contract.purchaseRowsHead, { id, scope: spec.scope, witness: spec.witness })"));
+    assert!(TS_PURCHASE.contains("marketingSelectHeadSql(head, tail)"));
+    assert!(!TS_PURCHASE.contains("const head = `${id}.id,${id}.company_id,${spec.scope},${spec.witness} witness`"));
+    assert!(TS_SELECT_HEAD_JSON.contains("{id}.id,{id}.company_id,{scope},{witness} witness"));
+    assert!(TS_SELECT_HEAD_JSON.contains("NULL::text branch_id,NULL::text department_id"));
+    assert!(TS_SELECT_HEAD_JSON.contains("to_jsonb(campaign)"));
+    assert!(TS_SELECT_HEAD_JSON.contains("marketing_campaigns campaign"));
+    assert!(TS_SELECT_HEAD_JSON.contains("to_jsonb(cost)"));
+    assert!(TS_SELECT_HEAD_JSON.contains(
         "marketing_campaign_costs cost JOIN marketing_campaigns campaign ON campaign.id=cost.campaign_id AND campaign.company_id=cost.company_id"
     ));
     // r68 retires the FOR SHARE head: the form caller plans the closed lock
@@ -159,7 +168,8 @@ fn live_statements_match_typescript_authority() {
     assert!(!TS_PUBLIC_FORM.contains("MARKETING_RD_FORM_PUBLIC"));
     // r67 delegates the candidate projection to the shared owner head; the
     // campaign id,company_id head is absent from the TS source (native-owned).
-    assert!(TS_CRM_SOURCES.contains("candidate.* FROM marketing_lead_candidates candidate"));
+    assert!(TS_CRM_SOURCES.contains("marketingSelectHeadSql(contract.crmCandidateSourceHead,'')"));
+    assert!(TS_SELECT_HEAD_JSON.contains("candidate.* FROM marketing_lead_candidates candidate"));
     assert!(!TS_CRM_SOURCES.contains("marketingSelectHeadSql('id,company_id',' FROM marketing_campaigns')"));
     assert!(!TS_CRM_SOURCES.contains("FROM marketing_campaigns"));
     assert!(!TS_CRM_SOURCES.contains("publicSubmissionReceiptWitness="));

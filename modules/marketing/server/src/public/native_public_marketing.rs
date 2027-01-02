@@ -6,6 +6,6 @@
 //! backend and POST to the submission backend; composition binds one
 //! target per Holding and mounts [`router`].
 
-pub use crate::adapters::native_public_marketing::{
+pub use crate::public_forms::adapters::native_public_marketing::{
     PublicPoolEntry, Target, router, router_unmounted, router_with_pools,
 };

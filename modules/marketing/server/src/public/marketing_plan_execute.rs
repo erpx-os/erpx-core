@@ -1,1 +1,1 @@
-pub use crate::adapters::marketing_plan_execute::PgMarketingPlanExecutor;
+pub use crate::workspace::adapters::marketing_plan_execute::PgMarketingPlanExecutor;

@@ -18,7 +18,7 @@ pub mod native_guard;
 pub mod native_read;
 pub mod native_read_http;
 pub mod record_purchases;
-pub use crate::adapters::native_read::{BoundPlan, ReadScope, bind};
+pub use crate::native::adapters::native_read::{BoundPlan, ReadScope, bind};
 
 pub mod asset_normalization;
 pub mod native_lane_40;
