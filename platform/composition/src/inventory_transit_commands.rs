@@ -207,13 +207,14 @@ impl<C: Clock + Send + Sync + 'static> InventoryTransitCommand<C> {
         let record_id = id.clone();
         let operation = write.operation().to_owned();
         let permission = write.permission().to_owned();
+        let dispatch = matches!(write, TransitWrite::Dispatch(_));
         let request = WorkflowRequest {
             key: key.as_str().to_owned(),
             operation: operation.clone(),
             record_id,
             input: wire,
         };
-        self.authorizer
+        let result = self.authorizer
             .execute_with_sources(
                 host,
                 proof,
@@ -280,7 +281,20 @@ impl<C: Clock + Send + Sync + 'static> InventoryTransitCommand<C> {
                     })
                 },
             )
-            .await
+            .await;
+        if dispatch {
+            if let Err(PgTransactionError::Business(error)) = &result {
+                if error.code == "WORK_ROLE_UNAVAILABLE" {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "TRANSFER_ACCESS_CHANGED",
+                        "The original warehouse assignment is no longer current.",
+                    )
+                    .into());
+                }
+            }
+        }
+        result
     }
 }
 

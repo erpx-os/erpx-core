@@ -593,6 +593,34 @@ async fn transit_evidence_dispatch_binds_inventory_transfer_parent() {
 }
 
 #[tokio::test]
+async fn transit_evidence_dispatch_rejects_revoked_assignment_access_changed() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        let revoked = sqlx::query(
+            "UPDATE assignments SET revoked_at=1,version=version+1 WHERE id='finance-fixture-a'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(revoked.rows_affected(), 1);
+        assert_dispatch_error(
+            dispatch_with_evidence(&router, &p).await,
+            StatusCode::FORBIDDEN,
+            "TRANSFER_ACCESS_CHANGED",
+        );
+        assert_dispatch_state(pool, "warehouse-two", Some("draft")).await;
+        assert_eq!(receipts(pool, EVIDENCE_DISPATCH_KEY).await, 0);
+        assert_eq!(side_effects(pool, EVIDENCE_DISPATCH_KEY).await, (0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn transit_evidence_dispatch_rejects_other_branch_and_company_scope_selection() {
     review::account::with_system(|system| async move {
         let p = review::setup_without_finance_references(system).await;
