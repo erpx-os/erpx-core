@@ -1,4 +1,4 @@
-//! Query port and handler for the native Planning lane-36 scoped reads.
+//! Query port and handler for the Planning scenario workspace list reads.
 //!
 //! No SQL lives here. The owner reader behind [`LaneRead`] executes the query,
 //! projects the closed rows and enforces Company/branch scope; this handler

@@ -2281,7 +2281,7 @@ mod tests {
 } as const;"##;
     /// Retired kinds are owner-native: their retired TS SQL is gone, so the
     /// byte oracle is the exact statement in the native Postgres adapter.
-    const NATIVE_POSTGRES: &str = include_str!("../native-lane-36/native_lane_36/postgres.rs");
+    const NATIVE_POSTGRES: &str = include_str!("../scenario_workspace_lists/postgres.rs");
 
     /// Translate the registry's `?` markers to the native driver's positional
     /// form, leaving the `?` inside the retained jsonpath literal untouched.

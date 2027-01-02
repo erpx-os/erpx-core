@@ -1,4 +1,4 @@
-//! Native migration lane 36 for planning.
+//! Scenario workspace lists for planning.
 //!
 //! Owner-local successor of the three scoped workspace list reads in
 //! `adapters/scenarios.ts` (W304; former production-command-sources-read.ts). The axum router owns the SQL,

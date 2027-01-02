@@ -1,4 +1,4 @@
-//! Pure domain for the native Planning lane-36 scoped workspace reads.
+//! Pure domain for the Planning scenario workspace list reads.
 //!
 //! All reads touch only Planning-owned relations (`planning_recommendations`
 //! and `planning_scenarios`). This module owns the closed read-kind set,

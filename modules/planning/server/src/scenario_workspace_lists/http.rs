@@ -1,4 +1,4 @@
-//! Owner-local axum router for the Planning lane-36 scoped workspace reads.
+//! Owner-local axum router for the Planning scenario workspace list reads.
 //!
 //! Transport facts only: an exact registered Host/Holding target, one bounded
 //! Company header and an optional bounded branch query. The owner reader owns
@@ -466,10 +466,10 @@ mod tests {
         fn read<'a>(
             &'a self,
             scope: &'a LaneScope,
-        ) -> application::LaneReadFuture<'a, super::super::domain::LaneData> {
+        ) -> application::LaneReadFuture<'a, crate::scenario_workspace_lists::domain::LaneData> {
             let scope = scope.clone();
             Box::pin(async move {
-                Ok(super::super::domain::LaneData::List(vec![json!({
+                Ok(crate::scenario_workspace_lists::domain::LaneData::List(vec![json!({
                     "kind": scope.kind,
                     "companyId": scope.company_id,
                     "branchId": scope.branch,
@@ -781,7 +781,7 @@ mod tests {
             .await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         // Unknown kinds fail closed; the resources/calendar scoped lists are
-        // closed lane-36 kinds served by this route.
+        // closed scenario workspace list kinds served by this route.
         for kind in ["resources", "calendar"] {
             let response = state.read(&headers("company-1"), "acme", kind, None).await;
             assert_eq!(response.status(), StatusCode::OK, "{kind}");
@@ -908,10 +908,10 @@ mod tests {
         fn read<'a>(
             &'a self,
             _scope: &'a LaneScope,
-        ) -> application::LaneReadFuture<'a, super::super::domain::LaneData> {
+        ) -> application::LaneReadFuture<'a, crate::scenario_workspace_lists::domain::LaneData> {
             let marker = self.0;
             Box::pin(async move {
-                Ok(super::super::domain::LaneData::List(vec![json!({
+                Ok(crate::scenario_workspace_lists::domain::LaneData::List(vec![json!({
                     "reader": marker,
                 })]))
             })

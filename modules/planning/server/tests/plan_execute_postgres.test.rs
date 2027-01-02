@@ -2,9 +2,9 @@
 #[path = "../../../../tests/support/rust-postgres.rs"]
 mod fixture;
 
-use erpx_planning_server::public::native_lane_36::application::{LanePlanRequest, handle_plan};
-use erpx_planning_server::public::native_lane_36::postgres::PgLaneRead;
-use erpx_planning_server::public::native_lane_36::LaneRead;
+use erpx_planning_server::public::scenario_workspace_lists::application::{LanePlanRequest, handle_plan};
+use erpx_planning_server::public::scenario_workspace_lists::postgres::PgLaneRead;
+use erpx_planning_server::public::scenario_workspace_lists::LaneRead;
 use erpx_planning_server::public::read_source as plans;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;

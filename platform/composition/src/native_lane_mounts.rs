@@ -3432,16 +3432,16 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_RECORDS_LANE35_INVALID")?,
     );
 
-    // Planning lane 36: scoped workspace sources.
+    // Planning scenario workspace lists: scoped workspace sources.
     router = router.merge(
-        erpx_planning_server::public::native_lane_36::router_for_holdings(
+        erpx_planning_server::public::scenario_workspace_lists::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_planning_server::public::native_lane_36::LaneTarget {
+                        erpx_planning_server::public::scenario_workspace_lists::LaneTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },

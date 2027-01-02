@@ -29,6 +29,5 @@ mod evidence;
 mod package_obligations;
 #[path = "read-source/mod.rs"]
 mod read_source;
-#[path = "native-lane-36/mod.rs"]
-mod native_lane_36;
+mod scenario_workspace_lists;
 pub mod public;

@@ -1,4 +1,4 @@
-//! sqlx execution for the native Planning lane-36 scoped workspace reads.
+//! sqlx execution for the Planning scenario workspace list reads.
 //!
 //! Every statement below is owner-authored and fixed by the closed read kind;
 //! every value is bound. Only Planning-owned relations are read and the

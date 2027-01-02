@@ -19,5 +19,5 @@ pub use crate::read_source::read_source::{BoundPlan, ReadScope, bind};
 pub use crate::public::read_source::BindField;
 #[path = "../scenarios/public_scenario.rs"]
 pub mod scenario;
-#[path = "../native-lane-36/public_native_lane_36.rs"]
-pub mod native_lane_36;
+#[path = "../scenario_workspace_lists/public_scenario_workspace_lists.rs"]
+pub mod scenario_workspace_lists;
