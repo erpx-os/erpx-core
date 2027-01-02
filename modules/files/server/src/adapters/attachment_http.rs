@@ -19,9 +19,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode, body::to_bytes, header, routing::get, routing::post, routing::put, serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
-use erpx_projects_server::public::project_attachment_read_http::{
-    ProjectAttachmentContentHttpResponse, project_attachment_file_response,
-};
+use erpx_projects_server::public::project_attachment_read_http::ProjectAttachmentContentHttpResponse;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -29,6 +27,7 @@ use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
 
 mod content;
+mod shared_content;
 
 pub use content::content_http_reply;
 use content::{content_response, ordinary_content_response, verified_generic_content_response};
@@ -1201,28 +1200,28 @@ fn routes(
             get(content_owner),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-project-content",
-            get(shared_project_content),
+            get(shared_content::shared_project_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-supplier-bill-content",
-            get(shared_supplier_bill_content),
+            get(shared_content::shared_supplier_bill_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-messaging-content",
-            get(shared_messaging_content),
+            get(shared_content::shared_messaging_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-talent-content",
-            get(shared_talent_content),
+            get(shared_content::shared_talent_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-incident-content",
-            get(shared_incident_content),
+            get(shared_content::shared_incident_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-ticket-content",
-            get(shared_ticket_content),
+            get(shared_content::shared_ticket_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-brand-content",
-            get(shared_brand_content),
+            get(shared_content::shared_brand_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-generic-content",
-            get(shared_generic_content),
+            get(shared_content::shared_generic_content),
         );
     }
     if create_set {
@@ -2299,216 +2298,6 @@ async fn content_by_link(
     // on the private by-attachment wire below.
     match result.and_then(|reply| verified_generic_content_response(reply, variant)) {
         Ok(response) => response,
-        Err(error) => error_response(error),
-    }
-}
-
-async fn shared_project_content(
-    State(state): State<Arc<AttachmentReadHttpState>>,
-    Path((slug, link_id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    let result = async move {
-        let headers = request.headers().clone();
-        if headers.contains_key("x-erpx-api-transport") {
-            return Err(BusinessError::new(
-                FailureKind::NotFound,
-                "NOT_FOUND",
-                "Not found.",
-            ));
-        }
-        let target = target(&state, &headers, &slug)?;
-        let variant = match request.uri().query() {
-            None | Some("") | Some("variant=original") => "original",
-            Some("variant=preview") => "preview",
-            _ => return Err(malformed()),
-        };
-        if link_id.is_empty() || link_id.contains('\0') {
-            return Err(BusinessError::new(
-                FailureKind::NotFound,
-                "ATTACHMENT_LINK_NOT_FOUND",
-                "File link not found.",
-            ));
-        }
-        ensure_empty_body(request).await?;
-        target
-            .backend
-            .shared_project_content(AttachmentContentHttpByLinkRequest {
-                host: &target.host,
-                holding_slug: &target.holding_slug,
-                headers: &headers,
-                link_id: &link_id,
-                variant,
-                page: None,
-            })
-            .await
-    }
-    .await;
-    match result {
-        Ok(Some(content)) => project_attachment_file_response(content),
-        Ok(None) => (
-            StatusCode::NO_CONTENT,
-            [(header::CACHE_CONTROL, "private, no-store")],
-        )
-            .into_response(),
-        Err(error) => error_response(error),
-    }
-}
-
-async fn shared_supplier_bill_content(
-    State(state): State<Arc<AttachmentReadHttpState>>,
-    Path((slug, link_id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    shared_private_content(
-        state,
-        slug,
-        link_id,
-        request,
-        PrivateContentOwner::SupplierBill,
-    )
-    .await
-}
-
-async fn shared_messaging_content(
-    State(state): State<Arc<AttachmentReadHttpState>>,
-    Path((slug, link_id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    shared_private_content(
-        state,
-        slug,
-        link_id,
-        request,
-        PrivateContentOwner::Messaging,
-    )
-    .await
-}
-
-async fn shared_talent_content(
-    State(state): State<Arc<AttachmentReadHttpState>>,
-    Path((slug, link_id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Talent).await
-}
-
-async fn shared_incident_content(
-    State(state): State<Arc<AttachmentReadHttpState>>,
-    Path((slug, link_id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Incident).await
-}
-
-async fn shared_ticket_content(
-    State(state): State<Arc<AttachmentReadHttpState>>,
-    Path((slug, link_id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Ticket).await
-}
-
-async fn shared_brand_content(
-    State(state): State<Arc<AttachmentReadHttpState>>,
-    Path((slug, link_id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Brand).await
-}
-
-async fn shared_generic_content(
-    State(state): State<Arc<AttachmentReadHttpState>>,
-    Path((slug, link_id)): Path<(String, String)>,
-    request: Request,
-) -> Response {
-    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Generic).await
-}
-
-enum PrivateContentOwner {
-    SupplierBill,
-    Messaging,
-    Talent,
-    Incident,
-    Ticket,
-    Brand,
-    Generic,
-}
-
-async fn shared_private_content(
-    state: Arc<AttachmentReadHttpState>,
-    slug: String,
-    link_id: String,
-    request: Request,
-    owner: PrivateContentOwner,
-) -> Response {
-    if request.headers().contains_key("x-erpx-api-transport") {
-        return error_response(missing());
-    }
-    if request.method().as_str() != "GET" {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    let result = async move {
-        let headers = request.headers().clone();
-        let target = target(&state, &headers, &slug)?;
-        let variant = match request.uri().query() {
-            None | Some("") | Some("variant=original") => "original",
-            Some("variant=preview") => "preview",
-            _ => return Err(malformed()),
-        };
-        if link_id.is_empty() || link_id.contains('\0') {
-            return Err(BusinessError::new(
-                FailureKind::NotFound,
-                "ATTACHMENT_NOT_FOUND",
-                "File evidence not found.",
-            ));
-        }
-        ensure_empty_body(request).await?;
-        let request = AttachmentContentHttpByLinkRequest {
-            host: &target.host,
-            holding_slug: &target.holding_slug,
-            headers: &headers,
-            link_id: &link_id,
-            variant,
-            page: None,
-        };
-        let generic = matches!(owner, PrivateContentOwner::Generic);
-        let reply = match owner {
-            PrivateContentOwner::SupplierBill => {
-                target.backend.shared_supplier_bill_content(request).await
-            }
-            PrivateContentOwner::Messaging => {
-                target.backend.shared_messaging_content(request).await
-            }
-            PrivateContentOwner::Talent => target.backend.shared_talent_content(request).await,
-            PrivateContentOwner::Incident => target.backend.shared_incident_content(request).await,
-            PrivateContentOwner::Ticket => target.backend.shared_ticket_content(request).await,
-            PrivateContentOwner::Brand => target.backend.shared_brand_content(request).await,
-            PrivateContentOwner::Generic => target.backend.shared_generic_content(request).await,
-        };
-        reply?
-            .map(|reply| {
-                if generic {
-                    verified_generic_content_response(reply, variant)
-                } else {
-                    verified_link_content_response(reply, variant)
-                }
-            })
-            .transpose()
-    }
-    .await;
-    match result {
-        Ok(Some(response)) => response,
-        Ok(None) => (
-            StatusCode::NO_CONTENT,
-            [(header::CACHE_CONTROL, "private, no-store")],
-        )
-            .into_response(),
-        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => (
-            StatusCode::LOCKED,
-            Json(serde_json::json!({"error":{"code":error.code,"message":error.message}})),
-        )
-            .into_response(),
         Err(error) => error_response(error),
     }
 }
@@ -4080,6 +3869,89 @@ mod tests {
         assert_eq!(status, 204);
         assert!(body.is_empty());
         assert!(headers.contains("cache-control: private, no-store"));
+    }
+
+    #[tokio::test]
+    async fn shared_content_routes_fail_closed_with_default_backend() {
+        let router =
+            pms_record_bind_router(vec![target("acme.example.test", Arc::new(DefaultBackend))])
+                .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move { serve(listener, router).await.unwrap() });
+        let request = |method, path: String, extra: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\n{extra}Connection: close\r\n\r\n"
+            )
+        };
+        for route in [
+            "shared-project-content",
+            "shared-messaging-content",
+            "shared-talent-content",
+            "shared-incident-content",
+            "shared-ticket-content",
+            "shared-brand-content",
+        ] {
+            let path = format!("/api/v1/holdings/acme/attachment-links/link-1/{route}");
+            let (status, _, body) =
+                http(addr, request("GET", format!("{path}?variant=original"), "")).await;
+            assert_eq!(status, 503, "{route}");
+            assert_eq!(
+                body,
+                br#"{"error":{"code":"ATTACHMENT_CONTENT_UNAVAILABLE","message":"The native file reader is unavailable."}}"#.as_slice(),
+                "{route}"
+            );
+            let (status, _, body) =
+                http(addr, request("GET", format!("{path}?variant=thumb"), "")).await;
+            assert_eq!(status, 422, "{route}");
+            assert_eq!(
+                body,
+                br#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#.as_slice(),
+                "{route}"
+            );
+            let (status, _, body) = http(
+                addr,
+                format!(
+                    "GET {path}?variant=original HTTP/1.1\r\nHost: acme.example.test\r\nCookie: erpx=session\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx"
+                ),
+            )
+            .await;
+            assert_eq!(status, 422, "{route}");
+            assert_eq!(
+                body,
+                br#"{"error":{"code":"ATTACHMENT_REQUEST_INVALID","message":"Review the file request."}}"#.as_slice(),
+                "{route}"
+            );
+            let (status, _, body) = http(
+                addr,
+                request("GET", path.clone(), "X-ERPX-API-Transport: public\r\n"),
+            )
+            .await;
+            assert_eq!(status, 404, "{route}");
+            assert_eq!(
+                body,
+                br#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#.as_slice(),
+                "{route}"
+            );
+        }
+        for route in [
+            "shared-messaging-content",
+            "shared-talent-content",
+            "shared-incident-content",
+            "shared-ticket-content",
+            "shared-brand-content",
+        ] {
+            let (status, _, _) = http(
+                addr,
+                request(
+                    "HEAD",
+                    format!("/api/v1/holdings/acme/attachment-links/link-1/{route}"),
+                    "",
+                ),
+            )
+            .await;
+            assert_eq!(status, 405, "{route}");
+        }
     }
 
     fn put_upload(path: &str, host: &str, origin: Option<&str>, body: &[u8]) -> String {

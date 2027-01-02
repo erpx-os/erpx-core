@@ -14,9 +14,6 @@
 //! unchanged (the scheduled text carries no `?`). Any drift is rejected;
 //! no default template is ever substituted. Templates live outside the
 //! fixed `READS` registry in `native_read_sql.rs` (count unchanged).
-//!
-//! Declared from the lane-27 http module via `#[path]` so this file stays
-//! the single planner definition without touching the adapters index.
 
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;

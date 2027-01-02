@@ -3091,22 +3091,29 @@ pub fn mount(
     );
     let projects_purchase_mode = crate::projects::project_actuals_purchase_mode()
         .map_err(|_| "PRIVATE_API_PROJECTS_LANE27_INVALID")?;
+    let projects_targets: Vec<erpx_projects_server::public::native_lane_27::LaneTarget> = config
+        .holdings
+        .iter()
+        .map(
+            |holding| erpx_projects_server::public::native_lane_27::LaneTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+                holding_id: holding.registration.holding_id.clone(),
+            },
+        )
+        .collect();
+    router = router.merge(
+        erpx_projects_server::public::project_read_plan_http::router_for_holdings(
+            projects_targets.clone(),
+        )
+        .map_err(|_| "PRIVATE_API_PROJECTS_LANE27_INVALID")?,
+    );
     router = router.merge(
         erpx_projects_server::public::native_lane_27::router_for_holdings(
-            config
-                .holdings
-                .iter()
+            projects_targets
+                .into_iter()
                 .enumerate()
-                .map(|(i, holding)| {
-                    (
-                        erpx_projects_server::public::native_lane_27::LaneTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            holding_id: holding.registration.holding_id.clone(),
-                        },
-                        pools[i + 1].clone(),
-                    )
-                })
+                .map(|(i, target)| (target, pools[i + 1].clone()))
                 .collect(),
             projects_catalogue,
             projects_purchase_mode,

@@ -5,7 +5,7 @@
 //! adapter is a thin transport; there is no TypeScript SQL or money fallback.
 
 mod application;
-mod domain;
+pub(crate) mod domain;
 mod http;
 mod postgres;
 
