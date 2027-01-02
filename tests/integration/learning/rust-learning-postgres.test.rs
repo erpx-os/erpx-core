@@ -20,7 +20,7 @@ use erpx_learning_server::public::learning::{
     change_assignment, change_course, create_assignment, create_course, learning_detail,
     learning_workspace, revoke_certificate, utc_date,
 };
-use erpx_learning_server::public::native_lane_31::{
+use erpx_learning_server::public::executive_evidence::{
     CompletionBreakdown, LearningMetricAuthority, LearningMetricProjection, LearningMetricScope,
     LearningMetricSourceSelection, OverdueBreakdown, read_learning_metric_projection,
     read_learning_metric_sources,

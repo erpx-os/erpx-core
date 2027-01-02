@@ -3,7 +3,7 @@ use erpx_learning_server::public::learning_http::{
     LearningHttpBackend, LearningHttpCommand, LearningHttpFuture, LearningHttpRequest,
     LearningHttpResponse, LearningHttpTarget, learning_http_router,
 };
-use erpx_learning_server::public::native_lane_31::LearningMetricProjection;
+use erpx_learning_server::public::executive_evidence::LearningMetricProjection;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, serde_json, serve,
 };

@@ -29,7 +29,7 @@ use erpx_learning_server::public::learning_http::{
     LearningHttpBackend, LearningHttpCommand, LearningHttpFuture, LearningHttpMetricSource,
     LearningHttpRequest, LearningHttpResponse, LearningHttpTarget, learning_http_router,
 };
-use erpx_learning_server::public::native_lane_31::{
+use erpx_learning_server::public::executive_evidence::{
     LearningMetricAuthority, LearningMetricProjection, LearningMetricScope,
     read_learning_metric_projection, read_learning_metric_sources,
 };

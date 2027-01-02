@@ -3163,16 +3163,16 @@ pub fn mount(
         .map_err(|_| "PRIVATE_API_SALES_PRICE_LIST_READ_INVALID")?,
     );
 
-    // Learning lane 31: evidence detail.
+    // Learning executive evidence: evidence detail.
     router = router.merge(
-        erpx_learning_server::public::native_lane_31::router_for_holdings(
+        erpx_learning_server::public::executive_evidence::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_learning_server::public::native_lane_31::LaneTarget {
+                        erpx_learning_server::public::executive_evidence::LaneTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },
