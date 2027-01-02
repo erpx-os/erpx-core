@@ -748,13 +748,6 @@ fn workforce(actor: &Actor) -> StaffNotificationScope {
     )
 }
 
-fn benefits_text(value: &Value) -> Value {
-    match value {
-        Value::Number(number) => json!(number.to_string()),
-        other => other.clone(),
-    }
-}
-
 fn benefits(actor: &Actor) -> StaffNotificationScope {
     if actor.facts.modes.people != Some(StaffNotificationPackageMode::Enforced) {
         return scope("benefits:off".to_owned(), Vec::new());
@@ -765,7 +758,7 @@ fn benefits(actor: &Actor) -> StaffNotificationScope {
         text(&actor.facts.branch_id),
         text(&actor.facts.department_id),
     ];
-    binds.extend(actor.current().iter().map(benefits_text));
+    binds.extend(actor.current());
     binds.extend([
         json!(actor.facts.role),
         json!(actor.facts.company_id),

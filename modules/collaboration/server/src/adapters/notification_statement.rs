@@ -1314,7 +1314,7 @@ fn count_purchase_predicate(id: &str, company: &str) -> Result<String, BusinessE
     );
     ordinary.push_str(
         &format!(
-            "{}{id}{}{company}{}{}{}{}{})",
+            "{}{id}{}{company}{}{}{}{}{}",
             SEG_COUNT_ORDINARY_1,
             SEG_COUNT_ORDINARY_2,
             SEG_COUNT_ORDINARY_3,
@@ -1501,7 +1501,7 @@ fn crm_scope(token: &str, inbox: bool) -> Result<String, BusinessError> {
     let read_sql = if read { "TRUE" } else { "FALSE" };
     let pms_sql = if pms { "TRUE" } else { "FALSE" };
     Ok(format!(
-        "(NOT ({kind} IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM ({CRM_NATIVE_IDS}) native_crm WHERE native_crm.id={id})) OR EXISTS(WITH crm_clock{CRM_CLOCK_CTE} SELECT 1 FROM ({CRM_RECORD_ROWS}) crm_source CROSS JOIN crm_clock WHERE crm_source.id={id} AND crm_source.company_id={company} AND {read_sql} AND {CRM_HISTORY_SALES}{CRM_CASE_TAIL}{pms_sql} AND (?::text IS NULL OR crm_source.branch_id=?) AND {CRM_HISTORY_PMS} AND {CRM_ASSIGN_SOURCE})))"
+        "(NOT ({kind} IN ('crm_lead','crm_activity','crm_account','crm_contact','crm_opportunity','crm_guest_link') OR EXISTS(SELECT 1 FROM ({CRM_NATIVE_IDS}) native_crm WHERE native_crm.id={id})) OR EXISTS(WITH crm_clock{CRM_CLOCK_CTE} SELECT 1 FROM ({CRM_RECORD_ROWS}) crm_source CROSS JOIN crm_clock WHERE crm_source.id={id} AND crm_source.company_id={company} AND {read_sql} AND {CRM_HISTORY_SALES}{CRM_CASE_TAIL}{pms_sql} AND (?::text IS NULL OR crm_source.branch_id=?) AND {CRM_HISTORY_PMS} AND {CRM_ASSIGN_SOURCE}))))"
     ))
 }
 
@@ -2296,7 +2296,7 @@ fn fin_journal_filter(alias: &str, clock: &str) -> Result<String, BusinessError>
     );
     let valid = fin_initial_valid(alias, clock)?;
     Ok(format!(
-        "(NOT ({marked}) OR (TRUE AND (CASE WHEN {} THEN {} WHEN {} THEN {} WHEN {} THEN {} ELSE {valid} END)))",
+        "(NOT ({marked}) OR (TRUE AND (CASE WHEN {} THEN {} WHEN {} THEN {} WHEN {} THEN {} ELSE {valid} END))))",
         fin_marked_predicate(alias, "service"),
         fin_read_predicate(alias, clock, "service")?,
         fin_marked_predicate(alias, "pos"),
@@ -2477,7 +2477,7 @@ fn fin_document(surface: &str, kind: &str) -> Result<String, BusinessError> {
         ));
     }
     Ok(format!(
-        "{head}({} OR {}))",
+        "{head}({} OR {})))",
         fin_purchase(base),
         branches.join(" OR ")
     ))

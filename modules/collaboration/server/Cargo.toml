@@ -244,3 +244,7 @@ path = "tests/push_session_postgres.test.rs"
 [[test]]
 name = "social_source_postgres"
 path = "../../../tests/integration/collaboration/rust-social-source-postgres.test.rs"
+
+[[test]]
+name = "staff_notifications_postgres"
+path = "tests/staff_notifications_postgres.test.rs"
