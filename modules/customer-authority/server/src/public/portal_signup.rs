@@ -5,20 +5,20 @@
 //! delivery sender; this owner orders them exactly as the retained TS enroll
 //! route did (reserve, attempt cap, invited-email credential, delivery
 //! outcome, release-on-failure branches).
-pub use crate::adapters::portal_signup::{
+pub use crate::portal_signup::postgres::{
     IdentityPortalSignupCredentials, PgPortalSignupBackend, PgPortalSignupReservations,
     PortalSignupBackend, PortalVerificationEmail, VERIFICATION_SUBJECT,
 };
-pub use crate::adapters::portal_signup_http::{
+pub use crate::portal_signup::http::{
     PortalSignupHttpBackend, PortalSignupHttpCommand, PortalSignupHttpFuture,
     PortalSignupHttpRequest, PortalSignupHttpTarget, portal_signup_http_router,
 };
-pub use crate::application::portal_signup::{
+pub use crate::portal_signup::app::{
     PortalCredentialOutcome, PortalSignupCredentialInput, PortalSignupCredentialPort,
     PortalSignupFailure, PortalSignupFuture, PortalSignupOutcome, PortalSignupReservationPort,
     PortalVerificationDeliveryPort, PortalVerificationOutcome, signup,
 };
-pub use crate::domain::portal_enrollment::{
+pub use crate::portal_enrollment::model::{
     RATE_LIMIT_CODE, RATE_LIMIT_MESSAGE, SIGNUP_RETURN_PATH, SignupUser,
     VERIFICATION_CREATED_MESSAGE, VERIFICATION_DELIVERY_FAILED_CODE,
     VERIFICATION_UNCONFIRMED_MESSAGE,

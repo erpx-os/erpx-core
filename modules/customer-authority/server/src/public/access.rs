@@ -1,10 +1,10 @@
 //! Portable Customer Authority customer-access contract.
-pub use crate::adapters::access::PgCustomerAccess;
-pub use crate::application::access::{
+pub use crate::access::postgres::PgCustomerAccess;
+pub use crate::access::app::{
     AccessFuture, CustomerAccessCommandRepository, CustomerAccessReadRepository, access_detail,
     access_workspace, change_access, request_access, work_item,
 };
-pub use crate::domain::access::{
+pub use crate::access::model::{
     ACCESS_WINDOW_MILLIS, AccessAction, AccessActor, AccessBindingRow, AccessChange,
     AccessEventRow, AccessOrder, AccessReadRow, AccessReceipt, AccessRequest, AccessSourceRow,
     ChangePlan, MAX_EMAIL, MAX_EVENT_ROWS, MAX_READ_ROWS, MAX_REASON, MAX_SOURCE_ROWS,

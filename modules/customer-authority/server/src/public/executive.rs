@@ -3,12 +3,12 @@
 //! The PostgreSQL adapter executes the owner-read SQL on the caller's unit;
 //! there is no HTTP route in this family and no TypeScript statement mirror
 //! remains for these operations after composition binds this port.
-pub use crate::adapters::executive_postgres::PgExecutive;
-pub use crate::application::executive::{
+pub use crate::executive::postgres::PgExecutive;
+pub use crate::executive::app::{
     ExecutiveFuture, ExecutiveSource, executive_duplicate_read, executive_duplicate_search,
     executive_identity_read, executive_identity_search, executive_metric_rows,
 };
-pub use crate::domain::executive::{
+pub use crate::executive::model::{
     DAY_MS, DUPLICATE_READ_KIND, DuplicateReviewEvidenceRow, DuplicateSearchQuery,
     ExecutiveMetricQuery, ExecutiveWindow, IDENTITY_READ_KIND, IdentityChangeEvidenceRow,
     IdentitySearchQuery, MAX_EVIDENCE_LIMIT, METRIC_DUPLICATE_REVIEWS_PENDING,

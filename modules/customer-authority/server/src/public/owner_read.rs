@@ -1,7 +1,7 @@
 //! Public owner-read registry facade. The command-plan route on the mounted
 //! customer-access router resolves these kinds; the TS bridge sends only the
 //! kind and its positional values.
-pub use crate::adapters::owner_read_sql::{
+pub use crate::shared::owner_read_sql::{
     GD_PORTAL_BINDING_VERSION, GD_PORTAL_FILE_RELEASE, GD_PORTAL_FILE_SOURCE_EXTERNAL,
     GD_PORTAL_FILE_SOURCE_STAFF, GD_PORTAL_FILE_STAFF_AUTHORITY, NativeGuardStatement,
     NativeReadStatement, RD_ACCESS_BINDING, RD_ACCESS_EVENTS, RD_ACCESS_IDENTITIES,
