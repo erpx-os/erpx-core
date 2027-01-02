@@ -13,7 +13,7 @@ use crate::organization_owner_write::adapter::{
 use crate::workspace_choices::domain::{
     AssignmentRow, BrandFact, HoldingIdentity, NodeRow, filter_assignments, workspace_choice,
 };
-use erpx_brand_server::public::native_lane_39::{
+use erpx_brand_server::public::workspace_choices::{
     PgWorkspaceChoiceRead, WorkspaceChoice as BrandChoice, WorkspaceChoiceRead, valid_id,
 };
 use erpx_platform_runtime_server::public::postgres::{
