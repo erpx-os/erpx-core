@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
-mod adapters;
-mod application;
-mod domain;
-pub mod public;
+mod billing;
+
+pub mod public {
+    pub use crate::billing::public as billing;
+}
