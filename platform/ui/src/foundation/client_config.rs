@@ -1,3 +1,6 @@
+#[cfg(target_arch = "wasm32")]
+use dioxus::prelude::document;
+
 use super::inbox::Filter;
 use super::query::{decode_part, needs_replace};
 
