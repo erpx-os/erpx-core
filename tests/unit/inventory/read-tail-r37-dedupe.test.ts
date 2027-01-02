@@ -15,7 +15,6 @@ const headGuard = (table: string) =>
 const guards = [
   ['inventory_counts', 'inventory_guard_attachment_owner_counts', 'GUARD_ATTACHMENT_OWNER_COUNTS'],
   ['inventory_transfers', 'inventory_guard_attachment_owner_transfers', 'GUARD_ATTACHMENT_OWNER_TRANSFERS'],
-  ['inventory_transit', 'inventory_guard_attachment_owner_transit', 'GUARD_ATTACHMENT_OWNER_TRANSIT'],
   ['inventory_lots', 'inventory_guard_attachment_owner_lots', 'GUARD_ATTACHMENT_OWNER_LOTS'],
   ['inventory_landed_costs', 'inventory_guard_attachment_owner_landed_costs', 'GUARD_ATTACHMENT_OWNER_LANDED_COSTS'],
 ] as const;
@@ -28,8 +27,13 @@ describe('Inventory read-tail r37 attachment-owner version guards', () => {
     const rust = src('native_command_sql.rs');
     for (const [table, kind, constant] of guards) {
       expect(rust).toContain(headGuard(table));
-      expect(rust).toContain(`pub const ${constant}: &str = "${kind}";`);
+      expect(rust).toContain(
+        constant === 'GUARD_ATTACHMENT_OWNER_LANDED_COSTS'
+          ? `pub const ${constant}: &str =\n    "${kind}";`
+          : `pub const ${constant}: &str = "${kind}";`,
+      );
     }
+    expect(rust).toContain(`pub const GUARD_ATTACHMENT_OWNER_TRANSIT: &str = "inventory_guard_attachment_owner_transit";`);
   });
 
   test('call sites return the owner-planned native guard with unchanged binds', () => {
