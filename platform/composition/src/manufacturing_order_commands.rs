@@ -960,6 +960,8 @@ fn evidence_binding(
         command_id: key.to_owned(),
         binding_type: "manufacturing_pass-qc".into(),
         binding_id: format!("mfg-event-{key}"),
+        linked_transit_id: None,
+        linked_transit_version: None,
     })
 }
 

@@ -712,12 +712,18 @@ async fn prepare_evidence(
             )
         }
     };
+    let linked: Option<(String, i64)> =
+        if parent.is_some() && matches!(write, TransitWrite::Dispatch(_)) {
+            Some((source.transit.id.clone(), source.transit.version))
+        } else {
+            None
+        };
     let policy_target = match first_type.as_deref() {
         Some("stock_transfer") => "stock_transfer",
         Some("inventory_transfer") => "inventory_transfer",
         _ => "inventory_transit",
     };
-    let mut files = PgBusinessEvidenceFiles::new(
+    let files = PgBusinessEvidenceFiles::new(
         c,
         company.clone(),
         current.user_id().as_str().to_owned(),
@@ -741,6 +747,14 @@ async fn prepare_evidence(
         )],
         now,
     );
+    let mut files = if linked.is_some() {
+        files.with_transit_parent_actor(
+            current.selection().assignment().id.as_str().to_owned(),
+            current.selection().assignment().version,
+        )
+    } else {
+        files
+    };
     let prepared = prepare_business_evidence(
         &mut files,
         BusinessEvidenceRequest {
@@ -752,6 +766,8 @@ async fn prepare_evidence(
             command_id: key.to_owned(),
             binding_type: binding_type.to_owned(),
             binding_id,
+            linked_transit_id: linked.as_ref().map(|pair| pair.0.clone()),
+            linked_transit_version: linked.as_ref().map(|pair| pair.1),
         },
     )
     .await?

@@ -1498,6 +1498,8 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for TransitionEffects<'_, C> {
                     command_id: self.request.key.clone(),
                     binding_type: "stock_count_submission".into(),
                     binding_id: format!("count-submit-{}", self.request.key),
+                    linked_transit_id: None,
+                    linked_transit_version: None,
                 },
             )
             .await?;

@@ -80,6 +80,8 @@ impl EmployeeRequestAttachmentRequest {
             command_id: self.command_id.clone(),
             binding_type: self.action.binding_type().to_owned(),
             binding_id: self.binding_id(),
+            linked_transit_id: None,
+            linked_transit_version: None,
         }
     }
 }

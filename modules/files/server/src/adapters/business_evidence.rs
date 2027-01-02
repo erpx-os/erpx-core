@@ -23,6 +23,15 @@ fn changed() -> Error {
     .into()
 }
 
+fn target_changed() -> Error {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "ATTACHMENT_TARGET_CHANGED",
+        "Reload the current approved transfer before using its transport evidence.",
+    )
+    .into()
+}
+
 fn invalid(code: &'static str, message: &'static str) -> Error {
     BusinessError::new(FailureKind::InvalidInput, code, message).into()
 }
@@ -97,6 +106,7 @@ pub struct PgBusinessEvidenceFiles<'c> {
     department_id: Option<String>,
     policies: Vec<EvidencePolicyFact>,
     now: TimestampMillis,
+    transit_parent_actor: Option<(String, i64)>,
 }
 
 impl<'c> PgBusinessEvidenceFiles<'c> {
@@ -117,7 +127,17 @@ impl<'c> PgBusinessEvidenceFiles<'c> {
             department_id,
             policies,
             now,
+            transit_parent_actor: None,
         }
+    }
+
+    pub fn with_transit_parent_actor(
+        mut self,
+        assignment_id: String,
+        assignment_version: i64,
+    ) -> Self {
+        self.transit_parent_actor = Some((assignment_id, assignment_version));
+        self
     }
 
     async fn unit(&mut self) -> Result<(), Error> {
@@ -309,6 +329,7 @@ impl BusinessEvidenceFilesPort for PgBusinessEvidenceFiles<'_> {
         }
         let mut link_ids = Vec::new();
         let mut manifest = Vec::new();
+        let mut parent_checked = false;
         for row in &rows {
             let id: String = row.try_get("id")?;
             let target_type: String = row.try_get("target_type")?;
@@ -350,6 +371,65 @@ impl BusinessEvidenceFilesPort for PgBusinessEvidenceFiles<'_> {
                     "ATTACHMENT_SET_STALE",
                     "Create a file set for the current record version.",
                 ));
+            }
+            if !parent_checked {
+                parent_checked = true;
+                let linked = match (&input.linked_transit_id, input.linked_transit_version) {
+                    (Some(linked_id), Some(linked_version))
+                        if !linked_id.is_empty() && linked_version >= 1 =>
+                    {
+                        Some((linked_id.clone(), linked_version))
+                    }
+                    _ => None,
+                };
+                if linked.is_some()
+                    && matches!(
+                        input.selection.target_type.as_str(),
+                        "stock_transfer" | "inventory_transfer"
+                    )
+                    && input.binding_type == "inventory_transit_dispatch"
+                {
+                    let (linked_id, linked_version) = linked.unwrap();
+                    let Some((assignment_id, assignment_version)) = &self.transit_parent_actor
+                    else {
+                        return Err(target_changed());
+                    };
+                    let exists: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM inventory_transfers t \
+                         JOIN inventory_transit d ON d.transfer_id=t.id AND d.company_id=t.company_id \
+                         WHERE t.id=$1 AND t.company_id=$2 AND t.version=$3 AND d.id=$4 AND d.version=$5 \
+                         AND t.status='posted' AND t.delivery_mode='transit' AND d.status='awaiting_dispatch' \
+                         AND d.approved_by=t.approved_by AND d.source_warehouse_id=t.source_warehouse_id \
+                         AND d.target_warehouse_id=t.target_warehouse_id AND d.source_branch_id=t.source_branch_id \
+                         AND d.target_branch_id=t.target_branch_id \
+                         AND EXISTS(SELECT 1 FROM (SELECT d.company_id company_id,d.source_branch_id branch_id,NULL::text department_id \
+                         UNION ALL SELECT d.company_id,d.target_branch_id,NULL::text) scope \
+                         WHERE scope.company_id=d.company_id AND ($6::text IS NULL OR scope.branch_id=$7) \
+                         AND EXISTS(SELECT 1 FROM assignments g WHERE g.id=$8 AND g.user_id=$9 AND g.version=$10 \
+                         AND g.company_id=scope.company_id \
+                         AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
+                         AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) \
+                         AND iam_role_allows(g.role,g.company_id,'inventory.read') \
+                         AND iam_role_allows(g.role,g.company_id,'inventory.prepare') \
+                         AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=scope.branch_id \
+                         OR g.scope_kind='department' AND g.scope_node_id=scope.department_id))))",
+                    )
+                    .bind(&input.target_id)
+                    .bind(self.company.as_str())
+                    .bind(input.expected_target_version)
+                    .bind(&linked_id)
+                    .bind(linked_version)
+                    .bind(self.branch_id.as_deref())
+                    .bind(self.branch_id.as_deref())
+                    .bind(assignment_id)
+                    .bind(&self.actor_id)
+                    .bind(*assignment_version)
+                    .fetch_one(&mut *self.connection)
+                    .await?;
+                    if !exists {
+                        return Err(target_changed());
+                    }
+                }
             }
             let links = sqlx::query(
                 "SELECT l.id,l.state,l.attachment_id,a.source_state,a.checksum_sha256,\

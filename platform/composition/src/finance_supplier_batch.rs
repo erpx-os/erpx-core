@@ -574,6 +574,8 @@ impl PgSupplierInstructionEvidence for FinanceSupplierInstructionEvidence {
                     command_id: request.command_id,
                     binding_type: request.binding_type,
                     binding_id: request.binding_id,
+                    linked_transit_id: None,
+                    linked_transit_version: None,
                 },
             )
             .await?

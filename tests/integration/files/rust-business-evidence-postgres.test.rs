@@ -165,6 +165,8 @@ fn request(target: &str, version: i64, sets: &[&str]) -> BusinessEvidenceRequest
         command_id: "commerce-delivery-0001".into(),
         binding_type: "commerce_fulfillment".into(),
         binding_id: "delivery-1".into(),
+        linked_transit_id: None,
+        linked_transit_version: None,
     }
 }
 

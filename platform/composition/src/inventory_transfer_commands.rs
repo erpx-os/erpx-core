@@ -463,6 +463,8 @@ async fn prepare_evidence(
             command_id: key.to_owned(),
             binding_type: "direct_transfer_receipt".to_owned(),
             binding_id: format!("{}:{}", plan.id, plan.version),
+            linked_transit_id: None,
+            linked_transit_version: None,
         },
     )
     .await?
