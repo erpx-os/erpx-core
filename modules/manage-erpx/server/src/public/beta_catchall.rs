@@ -2,7 +2,7 @@
 //! `POST beta/feedback`, `POST beta/branches`, `POST beta/invitations`,
 //! `POST beta/revoke`, `POST beta/billing`, plus the `/beta` GET/POST
 //! dispatch fallthrough 404s) for composition binding.
-pub use crate::adapters::beta_catchall::{
+pub use crate::beta_catchall::{
     BetaBillingLinkPort, BetaBillingPort, BetaBillingPortFuture, BetaCatchallBackend,
     BetaCatchallFuture, BetaCatchallTarget, BetaFilesPort, BetaFilesPortFuture,
     BetaInvitationIamPort, BetaInvitationMailPort, BetaInvitationMaterial, BetaInvitationRequest,

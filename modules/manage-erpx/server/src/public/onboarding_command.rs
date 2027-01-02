@@ -4,14 +4,14 @@
 //! TypeScript `onboard()` business path once the composition mount and workplace
 //! route selection are integrated. The existing native onboarding GET read is
 //! unchanged and not duplicated here.
-pub use crate::adapters::onboarding_command::{
+pub use crate::onboarding::command_postgres::{
     PgOnboardingBootstrap, PgOnboardingCommand, PgOnboardingControl,
 };
-pub use crate::application::onboarding_command::{
+pub use crate::onboarding::command_application::{
     activate_onboarding, onboard_company, provision_onboarding, reserve_onboarding,
     OnboardingBootstrapPort, OnboardingControlPort, OnboardingReservation,
 };
-pub use crate::domain::onboarding_command::{
+pub use crate::onboarding::command_domain::{
     OnboardingActivationPlan, OnboardingBootstrapOutcome, OnboardingBootstrapPlan,
     OnboardingClaimOutcome, OnboardingCommandActor, OnboardingCommandInput,
     OnboardingCommandLimits, OnboardingCommandReceipt, OnboardingCommandResource,
