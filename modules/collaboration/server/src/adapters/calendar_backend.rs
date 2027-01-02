@@ -4213,6 +4213,7 @@ async fn run_roster_boundary(
 ) -> Result<CalendarCommandReceipt, TxError> {
     let company = CompanyId::new(actor.company_id.clone())
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    erpx_commercial_server::public::purchases::lock_purchase_read_sources(connection).await?;
     erpx_commercial_server::public::purchase_command_boundary::lock_company_purchase_read_sources(
         connection, &company,
     )
@@ -4301,6 +4302,7 @@ async fn run_people_preparation_boundary(
 ) -> Result<CalendarCommandReceipt, TxError> {
     let company = CompanyId::new(actor.company_id.clone())
         .map_err(|_| PgTransactionError::Business(unavailable()))?;
+    erpx_commercial_server::public::purchases::lock_purchase_read_sources(connection).await?;
     erpx_commercial_server::public::purchase_command_boundary::lock_company_purchase_read_sources(
         connection, &company,
     )

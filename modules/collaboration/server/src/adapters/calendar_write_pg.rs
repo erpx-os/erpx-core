@@ -355,6 +355,7 @@ pub(crate) async fn lock_calendar_manual_sources(
     connection: &mut PgConnection,
     company: &CompanyId,
 ) -> Result<(), WriteError> {
+    erpx_commercial_server::public::purchases::lock_purchase_read_sources(connection).await?;
     erpx_commercial_server::public::purchase_command_boundary::lock_company_purchase_read_sources(
         connection, company,
     )

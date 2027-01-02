@@ -14,9 +14,10 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_collaboration_server::public::calendar_http::{
-    CalendarActor, CalendarActorPort, CalendarBackend, CalendarHttpFuture, CalendarTaskPortFuture,
-    CalendarTaskPorts, ClearanceInvoiceAccess, ClearanceJournalAccess, ClearancePayrollAccess,
-    CollaborationTaskPorts,
+    CalendarActor, CalendarActorPort, CalendarBackend, CalendarHttpBackend, CalendarHttpFuture,
+    CalendarHttpReadReply, CalendarHttpReadRequest, CalendarQueryInput, CalendarReadKind,
+    CalendarTaskPortFuture, CalendarTaskPorts, ClearanceInvoiceAccess, ClearanceJournalAccess,
+    ClearancePayrollAccess, CollaborationTaskPorts,
 };
 use erpx_collaboration_server::public::calendar_post_http::{
     CalendarPostBackend, CalendarPostReply, CalendarPostRequest, parse_calendar_command,
@@ -252,6 +253,39 @@ async fn flip_grant_inactive(pool: &DatabasePool, package_id: &str) {
     .bind(package_id)
     .bind(grant_image(package_id, "active", 1).to_string())
     .bind(grant_image(package_id, "inactive", 2).to_string())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_package_history_rights(company_id,package_id,package_version,source_event_id,source_image,source_grant_version,retained_at) \
+         VALUES('co-1',$1,1,$2,'after',1,0) ON CONFLICT DO NOTHING",
+    )
+    .bind(package_id)
+    .bind(format!("evt-{package_id}-active-v1"))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+async fn flip_grant_draining(pool: &DatabasePool, package_id: &str) {
+    let mut connection = pool.raw().acquire().await.unwrap();
+    let mut tx = sqlx::Connection::begin(&mut *connection).await.unwrap();
+    sqlx::query(
+        "UPDATE company_package_grants SET state='draining',version=2,updated_at=2000 WHERE company_id='co-1' AND package_id=$1",
+    )
+    .bind(package_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+         VALUES($1,'co-1',$2,'test','hash',$3::jsonb,$4::jsonb,2000)",
+    )
+    .bind(format!("evt-{package_id}-draining-v2"))
+    .bind(package_id)
+    .bind(grant_image(package_id, "active", 1).to_string())
+    .bind(grant_image(package_id, "draining", 2).to_string())
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -1012,6 +1046,78 @@ async fn x3_task_reschedule_plain_without_holding() {
         let state = task_state(&pool, "task-1").await;
         assert_eq!(state.1, 4);
         assert_eq!(state.2.as_deref(), Some("2026-03-01"));
+    })
+    .await;
+}
+
+async fn seed_transit_layer(pool: &DatabasePool) {
+    exec(pool, "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status,hierarchy_revision) VALUES('br-1','branch','br-1','Warehouse 1','co-1','co-1',NULL,'active',1),('br-2','branch','br-2','Warehouse 2','co-1','co-1',NULL,'active',1)").await;
+    exec(pool, "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('ch-1','co-1','Chart','THB','owner-1',0,0)").await;
+    exec(pool, "INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,created_at,updated_at) VALUES('acc-1','ch-1','co-1','100','Cash','asset',0,0)").await;
+    exec(pool, "INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status,version) VALUES('wh-1','co-1','br-1','W1','Warehouse','active',1),('wh-2','co-1','br-2','W2','Remote','active',1)").await;
+    exec(pool, "INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES('co-1','ch-1','THB','acc-1','acc-1','acc-1','acc-1','acc-1','acc-1','acc-1','acc-1','acc-1')").await;
+    exec(pool, "INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version) VALUES('prod-1','co-1','SKU-1','Widget','each',100,0,'active',1)").await;
+    exec(pool, "INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,total_value_minor,created_by,prepared_by,created_at,updated_at,delivery_mode) VALUES('tfr-1','co-1','wh-1','wh-2','br-1','br-2',1,1,'T-1','2026-09-02','Restock',0,'owner-1','owner-1',1,1,'transit')").await;
+    exec(pool, "INSERT INTO inventory_transit(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,transfer_id,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,created_at,updated_at) VALUES('tr-g15b','co-1','wh-1','wh-2','br-1','br-2','tfr-1','2026-09-04','THB','ch-1','acc-1','owner-1','owner-1',1,1)").await;
+    exec(pool, "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) SELECT v.company_id,v.role_id,r.published_revision+1,v.permissions_json||'[\"inventory.read\"]'::jsonb,v.grantable_json,v.scopes_json,'fixture',0 FROM iam_role_revisions v JOIN iam_roles r ON r.company_id=v.company_id AND r.id=v.role_id AND r.published_revision=v.revision WHERE r.company_id='*' AND r.id='hr_admin'").await;
+    exec(pool, "UPDATE iam_roles SET published_revision=(SELECT MAX(revision) FROM iam_role_revisions WHERE company_id='*' AND role_id='hr_admin') WHERE company_id='*' AND id='hr_admin'").await;
+}
+
+async fn calendar_transit_items(pool: &DatabasePool) -> Vec<Value> {
+    let transit_actor = actor("owner-1", "asg-actor", &["inventory.read", "people.manage"]);
+    let backend = CalendarBackend::new(
+        pool.clone(),
+        Arc::new(FixedActors {
+            actor: transit_actor,
+        }),
+        Arc::new(FixedClock(NOW)),
+    )
+    .with_purchase_holding(HoldingId::new("holding-1").unwrap())
+    .with_enforcement_mode(PackageEnforcementMode::Enforced);
+    let headers = HeaderMap::new();
+    let reply = backend
+        .read(CalendarHttpReadRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers: &headers,
+            kind: CalendarReadKind::Data(Box::new(CalendarQueryInput {
+                date: Some("2026-09-04".to_owned()),
+                view: "day".to_owned(),
+                hierarchy: String::new(),
+                mode: Some("team".to_owned()),
+                preset: None,
+                person: None,
+                node: None,
+                search: String::new(),
+                layers: vec!["stock_transit".to_owned()],
+                timezone: "Asia/Bangkok".to_owned(),
+                cursor: 0,
+                limit: 50,
+            })),
+        })
+        .await
+        .unwrap();
+    let CalendarHttpReadReply::Data(value) = reply else {
+        panic!("expected a calendar data reply");
+    };
+    value["items"].as_array().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn g15b_calendar_transit_layer_grant_matrix() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_transit_layer(&pool).await;
+        assert!(calendar_transit_items(&pool).await.is_empty());
+        insert_grant(&pool, "supply", "active").await;
+        flip_grant_draining(&pool, "supply").await;
+        let items = calendar_transit_items(&pool).await;
+        assert!(
+            items
+                .iter()
+                .any(|item| item["sourceId"] == json!("tr-g15b")
+                    && item["source"] == json!("stock_transit"))
+        );
     })
     .await;
 }
