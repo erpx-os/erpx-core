@@ -6010,3 +6010,112 @@ async fn transit_loss_finance_supply_outstanding_zero_through_partial_receipt_an
     })
     .await;
 }
+
+async fn seed_secondary_book_g17a(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('chart-secondary-g17a','company','Transit secondary chart','THB','fixture-a',0,0) ON CONFLICT (id) DO NOTHING;\
+         INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) SELECT id||'-secondary',company_id,'chart-secondary-g17a',code,name,category,created_at,updated_at FROM finance_accounts WHERE chart_id='chart-1' ON CONFLICT (id) DO NOTHING;",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO finance_book_rules(id,company_id,primary_chart_id,secondary_chart_id,effective_date,prepared_by,reason,opening_json,opening_hash,opening_period_id,created_at)VALUES('rule-g17a','company','chart-1','chart-secondary-g17a','2026-11-01','maker','Reviewed rule','[]','synthetic-opening-hash','period-transfer',0)")
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO finance_book_account_mappings(rule_id,primary_account_id,secondary_account_id)VALUES('rule-g17a','account-1','account-1-secondary'),('rule-g17a','expense','expense-secondary')")
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE finance_book_rules SET status='approved',reviewed_by='reviewer',reviewed_at=1 WHERE id='rule-g17a'")
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    let mappings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM finance_book_account_mappings WHERE rule_id='rule-g17a'",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(mappings, 2);
+}
+
+#[tokio::test]
+async fn transit_loss_approve_mirrors_secondary_book_journal() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = loss_fixture_router(&p).await;
+        seed_secondary_book_g17a(pool).await;
+        let third_token = seed_third_finance_actor(&p).await;
+        let (status, dispatched) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{dispatched}");
+        let (status, received) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+            "g17a-receive-one",
+            r#"{"expectedVersion":2,"date":"2026-11-14","evidence":"Actual independent receiving observes one original carton","attachmentSetIds":[],"lines":[{"lineId":"transit-line-proof","quantity":"1"}]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "partial receive: {received}");
+        seed_loss_evidence_set(pool, "g17a-set-1", "g17a-upload-1", "g17a-file-1", "g17a-link-1", 3).await;
+        let (status, loss) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/loss",
+            "g17a-loss-request",
+            r#"{"expectedVersion":3,"date":"2026-11-14","lineId":"transit-line-proof","quantity":"1","evidence":"Actual carrier evidence confirms one original missing carton","attachmentSetIds":["g17a-set-1"]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "loss request: {loss}");
+        let proposal_id = loss["data"]["proposalId"].as_str().unwrap().to_owned();
+        let (status, approved) = post_token(
+            &router,
+            &third_token,
+            "finance-fixture-c",
+            None,
+            "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+            "g17a-loss-approve",
+            &serde_json::json!({
+                "expectedVersion": 4,
+                "date": "2026-11-14",
+                "proposalId": proposal_id,
+                "decision": "approve",
+                "periodId": "period-transfer",
+                "expenseAccountId": "expense",
+                "evidence": "Actual independent Finance approves original captured lost value"
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "independent approve: {approved}");
+        let journal_id = approved["data"]["journalId"].as_str().unwrap().to_owned();
+        let secondary: Option<String> = sqlx::query_scalar(
+            "SELECT secondary_journal_id FROM finance_book_postings WHERE primary_journal_id=$1",
+        )
+        .bind(&journal_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let secondary_id = secondary.expect("secondary journal mirror posted");
+        assert_eq!(
+            loss_journal_lines(pool, &secondary_id).await,
+            vec![
+                ("expense-secondary".to_owned(), 1_000, 0),
+                ("account-1-secondary".to_owned(), 0, 1_000)
+            ]
+        );
+        assert_eq!(
+            residual_transit_state(pool).await,
+            ("completed".to_owned(), 5)
+        );
+        assert_eq!(stock(pool, "warehouse-two").await, (1_000, 1_000));
+        assert_eq!(stock(pool, "warehouse").await, (5_000, 5_000));
+    })
+    .await;
+}

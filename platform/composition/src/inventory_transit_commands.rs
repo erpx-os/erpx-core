@@ -1129,9 +1129,10 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
         _: &CommandActor,
         _: &WorkflowRequest,
     ) -> Result<(), Error> {
-        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-            .execute(&mut *c)
-            .await?;
+        erpx_finance_server::public::finance_deferred_effects::flush_finance_deferred_effects(
+            &mut *c,
+        )
+        .await?;
         if let Some(evidence) = &self.evidence {
             let version = evidence.source.version.checked_add(1).ok_or_else(changed)?;
             if approved_transit_transfer_version(c, &evidence.source, version).await?
