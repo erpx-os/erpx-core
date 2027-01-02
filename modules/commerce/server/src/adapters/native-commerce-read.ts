@@ -463,6 +463,17 @@ export function nativeCommerceGuard(
     bind() {
       return descriptor;
     },
+    async planStatement() {
+      const statement = await nativeCommerceReadPlan(kind, values);
+      const guard = assertionPlan(context?.db ?? db, context?.key ?? key, step, { sql: statement.sql, values: statement.values });
+      if (!context) return guard.planStatement();
+      return guard.withContext({
+        ...context,
+        db: context.db ?? db,
+        key: context.key ?? key,
+        now: context.now ?? Date.now(),
+      }).planStatement();
+    },
     run() {
       return execute();
     },
