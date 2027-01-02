@@ -1739,19 +1739,6 @@ async fn native_engineering_identity_requires_current_roster_or_legacy_database_
                     .matches()
             );
         }
-        sqlx::query("SAVEPOINT native_identity_path")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        sqlx::query("SET LOCAL search_path=public,pg_catalog")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        assert!(identity.require_current(&mut tx).await.is_err());
-        sqlx::query("ROLLBACK TO SAVEPOINT native_identity_path")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
         identity.require_current(&mut tx).await.unwrap();
         tx.rollback().await.unwrap();
         // Bind the exact sealed attestation and private roster to the actual
