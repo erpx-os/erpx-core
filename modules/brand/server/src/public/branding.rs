@@ -1,13 +1,13 @@
 //! Native Branding owner facade. Consumers import only these named exports;
 //! no SQL relation or internal adapter path escapes the crate.
-pub use crate::adapters::brand_attachment_read_witness::{
+pub use crate::branding::attachment_witness::{
     BrandAttachmentReadWitness, lock_brand_attachment_witness_sources, read_brand_attachment_witness,
 };
-pub use crate::adapters::branding::{
+pub use crate::branding::postgres::{
     BrandAttachmentAccess, BrandAttachmentScope, BrandAttachmentTarget, BrandingError, PgBranding,
     read_brand_attachment_scope,
 };
-pub use crate::adapters::branding_use_cases::{
+pub use crate::branding::use_cases::{
     BrandRecordKind, BrandingMutation, BrandingMutationAction, BrandingMutationCommon,
     BrandingPorts, BrandingPresentationPorts, MediaMutation, ProfileMutation, StorefrontMutation,
     attach_brand_media, list_brand_profiles,
@@ -15,8 +15,8 @@ pub use crate::adapters::branding_use_cases::{
     resolve_document_brand, resolve_record_branch, resolve_workspace_brand, update_brand_profile,
     update_storefront,
 };
-pub use crate::adapters::identity_use_cases::BrandActor;
-pub use crate::domain::branding::{
+pub use crate::identity::use_cases::BrandActor;
+pub use crate::branding::domain::{
     BrandMediaInput, BrandMediaUrls, BrandPresentationContext, BrandProfileEvidence, BrandScopeKind,
     BrandVariant, BrandingAttachment, BrandingBranch, BrandingProfile, BrandingProfiles,
     BrandingPublication, BrandingStorefront, BrandingWorkspace, DocumentBrand, DocumentMode,
