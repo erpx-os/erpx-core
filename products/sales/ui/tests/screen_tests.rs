@@ -1631,9 +1631,11 @@ fn without_tests(src: &str) -> String {
 fn screens_source_has_no_mock_rows() {
     let src = without_tests(include_str!("../src/screens.rs"));
     let port = without_tests(include_str!("../src/port.rs"));
+    let docs = without_tests(include_str!("../src/port/documents.rs"));
     for banned in ["Mock::", "sample()", "QT-1", "SO-1", "Acme"] {
         assert!(!src.contains(banned), "screens.rs contains {banned}");
         assert!(!port.contains(banned), "port.rs contains {banned}");
+        assert!(!docs.contains(banned), "port/documents.rs contains {banned}");
     }
 }
 
