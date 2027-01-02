@@ -357,7 +357,7 @@ async fn run_owner_write(
     let mut repository = PgOwnerWrite::new(&mut *connection, company);
     #[cfg(feature = "existing-business")]
     {
-        repository = repository.with_money(Arc::new(crate::ecommerce_wave2::FinanceMoneySnapshot));
+        repository = repository.with_money(Arc::new(crate::ecommerce_checkout_commands::FinanceMoneySnapshot));
     }
     execute_owner_write(actor, &raw, Some(key), &mut repository, now).await?;
     Ok(())
@@ -472,7 +472,7 @@ impl<C: Clock + Send + Sync + 'static> EcommerceRouteCommandService<C> {
                             }
                         }
                         let mut repository = PgOwnerWrite::new(connection, company.as_str())
-                            .with_money(Arc::new(crate::ecommerce_wave2::FinanceMoneySnapshot));
+                            .with_money(Arc::new(crate::ecommerce_checkout_commands::FinanceMoneySnapshot));
                         let data = match command {
                             CartMutation::Create(input) => EcommerceCartPostgresBackend::create_cart(
                                 &mut repository, &actor, &input, now,

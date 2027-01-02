@@ -4205,12 +4205,12 @@ impl Wf1a7Executor {
     }
 }
 
-impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
+impl crate::collaboration_owner_writes::OwnerWriteExecutor for Wf1a7Executor {
     fn execute<'a>(
         &'a self,
-        input: crate::collaboration_wf1a7::OwnerWriteInput<'a>,
+        input: crate::collaboration_owner_writes::OwnerWriteInput<'a>,
     ) -> erpx_collaboration_server::public::wf1a7_http::OwnerWriteFuture<'a> {
-        let crate::collaboration_wf1a7::OwnerWriteInput {
+        let crate::collaboration_owner_writes::OwnerWriteInput {
             company_id,
             holding_slug,
             kind,
@@ -4249,9 +4249,9 @@ impl crate::collaboration_wf1a7::OwnerWriteExecutor for Wf1a7Executor {
                     let predicate = predicate.clone();
                     let target = target.clone();
                     Box::pin(async move {
-                        crate::collaboration_wf1a7::execute_on_unit(
+                        crate::collaboration_owner_writes::execute_on_unit(
                             connection,
-                            crate::collaboration_wf1a7::OwnerWriteInput {
+                            crate::collaboration_owner_writes::OwnerWriteInput {
                                 company_id: &company_id,
                                 holding_slug: &holding_slug,
                                 kind: &kind,
@@ -13370,7 +13370,7 @@ async fn assemble_checked(
                 }
             }
             Arc::new(
-                crate::files_wave1b::FilesCommandPools::new(by_company)
+                crate::files_owner_commands::FilesCommandPools::new(by_company)
                     .with_default(pools.get(1).cloned().unwrap_or_else(|| pools[0].clone())),
             )
         };
@@ -13400,7 +13400,7 @@ async fn assemble_checked(
                 continue;
             }
             files_command_targets.push(
-                Arc::new(crate::files_wave1b::FilesCommandBackendImpl::new(
+                Arc::new(crate::files_owner_commands::FilesCommandBackendImpl::new(
                     files_executor.clone(),
                 ))
                 .target(
@@ -13495,7 +13495,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::records_wave2::RecordsNativeBackend::new(
+                        backend: Arc::new(crate::records_owner_commands::RecordsNativeBackend::new(
                             pools[i + 1].clone(),
                             Arc::new(SharedClock(clock.clone())),
                         )),
@@ -13506,7 +13506,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::procurement_wave2::ProcurementNativeBackend::new(
+                        backend: Arc::new(crate::procurement_owner_commands::ProcurementNativeBackend::new(
                             pools[i + 1].clone(),
                             Arc::new(SharedClock(clock.clone())),
                         )),
@@ -13518,7 +13518,7 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(
-                            crate::executive_evidence_wave2::ExecutiveEvidenceBackend::new(
+                            crate::executive_evidence_commands::ExecutiveEvidenceBackend::new(
                                 pools[i + 1].clone(),
                                 holding.registration.holding_id.clone(),
                                 Arc::new(SharedClock(clock.clone())),
@@ -13817,7 +13817,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::ecommerce_wave2::CheckoutWave2Backend::new(
+                        backend: Arc::new(crate::ecommerce_checkout_commands::CheckoutWave2Backend::new(
                             pools[i + 1].clone(),
                             Arc::new(SharedClock(clock.clone())),
                         )),
@@ -13829,7 +13829,7 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(
-                            crate::marketing_wave2_native::MarketingNativeBackend::new(
+                            crate::marketing_owner_commands::MarketingNativeBackend::new(
                                 pools[i + 1].clone(),
                                 pools[0].clone(),
                                 Arc::new(SharedClock(clock.clone())),
@@ -13842,7 +13842,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::platform_administration_wave2::EngineeringEnrollmentBackend::new(pools.iter().skip(1).cloned().collect(), Arc::new(SharedClock(clock.clone())))),
+                        backend: Arc::new(crate::platform_engineering_verification::EngineeringEnrollmentBackend::new(pools.iter().skip(1).cloned().collect(), Arc::new(SharedClock(clock.clone())))),
                     },
                 );
                 engineering_verification_targets.push(
@@ -13850,7 +13850,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::platform_administration_wave2::EngineeringVerificationReadBackend::new(pools.iter().skip(1).cloned().collect())),
+                        backend: Arc::new(crate::platform_engineering_verification::EngineeringVerificationReadBackend::new(pools.iter().skip(1).cloned().collect())),
                     },
                 );
                 email_delivery_targets.push(
@@ -13858,7 +13858,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::manage_erpx_wave2::EmailDeliveryBackend::new(
+                        backend: Arc::new(crate::manage_erpx_email_delivery::EmailDeliveryBackend::new(
                             pools[0].clone(),
                         )),
                     },
@@ -13868,7 +13868,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::commercial_wave2::GrantSaveBackend::new(
+                        backend: Arc::new(crate::commercial_grant_save::GrantSaveBackend::new(
                             pools[i + 1].clone(),
                             Arc::new(SharedClock(clock.clone())),
                         )),
@@ -14043,7 +14043,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::commerce_wave2::WarehouseSaveBackend::new(
+                        backend: Arc::new(crate::commerce_warehouse_save::WarehouseSaveBackend::new(
                             pools[i + 1].clone(),
                             Arc::new(SharedClock(clock.clone())),
                         )),
@@ -14093,7 +14093,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::inventory_wave2::InventoryNativeBackend::new(
+                        backend: Arc::new(crate::inventory_owner_commands::InventoryNativeBackend::new(
                             pools[i + 1].clone(),
                             Arc::new(SharedClock(clock.clone())),
                         )),
@@ -14111,7 +14111,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::crm_wave2_native::CrmNativeBackend::new(
+                        backend: Arc::new(crate::crm_owner_commands::CrmNativeBackend::new(
                             crm_pool.clone(),
                             pools[0].clone(),
                             Arc::new(SharedClock(clock.clone())),
@@ -14145,7 +14145,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::runtime_wave2_native::RuntimeNativeBackend::new(
+                        backend: Arc::new(crate::runtime_owner_commands::RuntimeNativeBackend::new(
                             pools[i + 1].clone(),
                             pools[0].clone(),
                             Arc::new(SharedClock(clock.clone())),
@@ -23015,7 +23015,7 @@ if !finance_payment_export_targets.is_empty() {
         }
         if !crm_native_targets.is_empty() {
             router = router.merge(
-                crate::crm_wave2_native::crm_native_execute_router(
+                crate::crm_owner_commands::crm_native_execute_router(
                     crm_native_targets,
                     crm_native_holdings,
                     crm_native_companies,
@@ -23134,14 +23134,14 @@ if !finance_payment_export_targets.is_empty() {
         if !records_company_pools.is_empty() {
             let records_companies: Vec<String> = records_company_pools.keys().cloned().collect();
             let records_backend = Arc::new(
-                crate::records_wave2::RecordsNativeBackend::new(
+                crate::records_owner_commands::RecordsNativeBackend::new(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
                     Arc::new(SharedClock(clock.clone())),
                 )
                 .with_companies(records_company_pools.clone()),
             );
             router = router.merge(
-                crate::records_wave2::records_wave2_company_router(
+                crate::records_owner_commands::records_wave2_company_router(
                     records_companies,
                     records_backend,
                 )
@@ -23160,14 +23160,14 @@ if !finance_payment_export_targets.is_empty() {
             let procurement_companies: Vec<String> =
                 procurement_company_pools.keys().cloned().collect();
             let procurement_backend = Arc::new(
-                crate::procurement_wave2::ProcurementNativeBackend::new(
+                crate::procurement_owner_commands::ProcurementNativeBackend::new(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
                     Arc::new(SharedClock(clock.clone())),
                 )
                 .with_companies(procurement_company_pools.clone()),
             );
             router = router.merge(
-                crate::procurement_wave2::procurement_wave2_company_router(
+                crate::procurement_owner_commands::procurement_wave2_company_router(
                     procurement_companies,
                     procurement_backend,
                 )
@@ -23175,7 +23175,7 @@ if !finance_payment_export_targets.is_empty() {
             );
         }
         if !agent_pools.is_empty() {
-            let quota_backend = Arc::new(crate::agent_wave2::AgentQuotaBackend::new(
+            let quota_backend = Arc::new(crate::agent_quota_commands::AgentQuotaBackend::new(
                 agent_pools.clone(),
             ));
             let menu_targets: Vec<(String, String, String)> = agent_quota_targets.clone();
@@ -23196,12 +23196,12 @@ if !finance_payment_export_targets.is_empty() {
                 erpx_agent_server::public::quota_http::agent_quota_http_router(targets)
                     .map_err(|_| "PRIVATE_API_AGENT_QUOTA_CONFIGURATION_INVALID")?,
             );
-            let owner_backend = Arc::new(crate::agent_wave2::AgentOwnerWriteBackend::new(
+            let owner_backend = Arc::new(crate::agent_quota_commands::AgentOwnerWriteBackend::new(
                 agent_pools.clone(),
                 pools[0].clone(),
             ));
             router = router.merge(
-                crate::agent_wave2::agent_owner_write_router(owner_backend, agent_owner_targets)
+                crate::agent_quota_commands::agent_owner_write_router(owner_backend, agent_owner_targets)
                     .map_err(|_| "PRIVATE_API_AGENT_OWNER_WRITE_CONFIGURATION_INVALID")?,
             );
             #[cfg(feature = "existing-business")]
@@ -23484,7 +23484,7 @@ if !finance_payment_export_targets.is_empty() {
         }
         if !agent_pools.is_empty() {
             let cursor_backend = Arc::new(
-                crate::work_projection_wave2::HomeReadCursorBackend::new(agent_pools.clone()),
+                crate::work_home_read_cursor::HomeReadCursorBackend::new(agent_pools.clone()),
             );
             let targets = work_cursor_targets
                 .into_iter()
@@ -23523,14 +23523,14 @@ if !finance_payment_export_targets.is_empty() {
                 })
                 .collect();
             let work_owner_backend = Arc::new(
-                crate::work_projection_wave2::WorkProjectionOwnerWriteBackend::with_reads(
+                crate::work_home_read_cursor::WorkProjectionOwnerWriteBackend::with_reads(
                     holding_projections.clone(),
                     work_pools,
                     pools[0].clone(),
                 ),
             );
             router = router.merge(
-                crate::work_projection_wave2::work_projection_owner_write_router(
+                crate::work_home_read_cursor::work_projection_owner_write_router(
                     work_owner_backend,
                     work_targets,
                 )
@@ -23613,7 +23613,7 @@ if !finance_payment_export_targets.is_empty() {
             let marketing_companies: Vec<String> =
                 marketing_company_pools.keys().cloned().collect();
             let marketing_backend = Arc::new(
-                crate::marketing_wave2_native::MarketingNativeBackend::new(
+                crate::marketing_owner_commands::MarketingNativeBackend::new(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
                     pools[0].clone(),
                     Arc::new(SharedClock(clock.clone())),
@@ -23621,7 +23621,7 @@ if !finance_payment_export_targets.is_empty() {
                 .with_companies(marketing_company_pools.clone()),
             );
             router = router.merge(
-                crate::marketing_wave2_native::marketing_native_company_router(
+                crate::marketing_owner_commands::marketing_native_company_router(
                     marketing_companies,
                     marketing_backend,
                 )
@@ -23654,25 +23654,25 @@ if !finance_payment_export_targets.is_empty() {
         }
         if !agent_pools.is_empty() {
             let admin_owner_backend = Arc::new(
-                crate::platform_administration_wave2::PlatformAdministrationOwnerWriteBackend::new(
+                crate::platform_engineering_verification::PlatformAdministrationOwnerWriteBackend::new(
                     agent_pools.clone(),
                     pools[0].clone(),
                 ),
             );
             router = router.merge(
-                crate::platform_administration_wave2::platform_administration_owner_write_router(
+                crate::platform_engineering_verification::platform_administration_owner_write_router(
                     admin_owner_backend,
                     admin_owner_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PLATFORM_ADMIN_CONFIGURATION_INVALID")?,
             );
             let manage_owner_backend =
-                Arc::new(crate::manage_erpx_wave2::ManageErpxOwnerWriteBackend::new(
+                Arc::new(crate::manage_erpx_email_delivery::ManageErpxOwnerWriteBackend::new(
                     agent_pools.clone(),
                     pools[0].clone(),
                 ));
             router = router.merge(
-                crate::manage_erpx_wave2::manage_erpx_owner_write_router(
+                crate::manage_erpx_email_delivery::manage_erpx_owner_write_router(
                     manage_owner_backend,
                     manage_owner_targets,
                 )
@@ -23928,7 +23928,7 @@ if !finance_payment_export_targets.is_empty() {
                 inventory_company_pools.keys().cloned().collect();
             let inventory_origins = inventory_origins::inventory_origins(&inventory_companies, &inventory_company_origins);
             let inventory_backend = Arc::new(
-                crate::inventory_wave2::InventoryNativeBackend::new(
+                crate::inventory_owner_commands::InventoryNativeBackend::new(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
                     Arc::new(SharedClock(clock.clone())),
                 )
@@ -23947,7 +23947,7 @@ if !finance_payment_export_targets.is_empty() {
         if !crm_company_pools.is_empty() {
             let crm_companies: Vec<String> = crm_company_pools.keys().cloned().collect();
             let crm_backend = Arc::new(
-                crate::crm_wave2_native::CrmNativeBackend::new(
+                crate::crm_owner_commands::CrmNativeBackend::new(
                     crm_fallback_pool(&crm_holding_pools, pools[0].clone()),
                     pools[0].clone(),
                     Arc::new(SharedClock(clock.clone())),
@@ -23955,14 +23955,14 @@ if !finance_payment_export_targets.is_empty() {
                 .with_companies(crm_company_pools.clone()),
             );
             router = router.merge(
-                crate::crm_wave2_native::crm_native_company_router(crm_companies, crm_backend)
+                crate::crm_owner_commands::crm_native_company_router(crm_companies, crm_backend)
                     .map_err(|_| "PRIVATE_API_CRM_NATIVE_CONFIGURATION_INVALID")?,
             );
         }
         if !runtime_company_pools.is_empty() {
             let runtime_companies: Vec<String> = runtime_company_pools.keys().cloned().collect();
             let runtime_backend = Arc::new(
-                crate::runtime_wave2_native::RuntimeNativeBackend::new(
+                crate::runtime_owner_commands::RuntimeNativeBackend::new(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
                     pools[0].clone(),
                     Arc::new(SharedClock(clock.clone())),
@@ -23971,7 +23971,7 @@ if !finance_payment_export_targets.is_empty() {
                 .with_companies(runtime_company_pools.clone()),
             );
             router = router.merge(
-                crate::runtime_wave2_native::runtime_native_company_router(
+                crate::runtime_owner_commands::runtime_native_company_router(
                     runtime_companies,
                     runtime_backend,
                 )
@@ -24006,7 +24006,7 @@ if !finance_payment_export_targets.is_empty() {
                 }
                 let executor = Arc::new(executor);
                 router = router.merge(
-                    crate::collaboration_wf1a7::wf1a7_router(executor, wf1a7_targets).map_err(
+                    crate::collaboration_owner_writes::wf1a7_router(executor, wf1a7_targets).map_err(
                         |_| "PRIVATE_API_COLLABORATION_OWNER_WRITE_CONFIGURATION_INVALID",
                     )?,
                 );
@@ -24023,7 +24023,7 @@ if !finance_payment_export_targets.is_empty() {
                 }
                 let executor = Arc::new(executor_inner);
                 router = router.merge(
-                    crate::collaboration_wf1a7::wf1a7_company_router_with_default(
+                    crate::collaboration_owner_writes::wf1a7_company_router_with_default(
                         executor,
                         wf1a7_companies,
                         matches!(config.profile, Profile::Test),
@@ -24033,7 +24033,7 @@ if !finance_payment_export_targets.is_empty() {
                     )?,
                 );
             }
-            router = router.merge(crate::collaboration_wf1a7::wf1a7_holding_system_router(
+            router = router.merge(crate::collaboration_owner_writes::wf1a7_holding_system_router(
                 config
                     .holdings
                     .iter()
@@ -24723,7 +24723,7 @@ if !finance_payment_export_targets.is_empty() {
                 let Some(root) = messaging_files_roots.get(&holding.registration.holding_id) else {
                     continue;
                 };
-                let commands = crate::cust360_bind::portal_commands(
+                let commands = crate::customer_portal_attachments::portal_commands(
                     pools[i + 1].raw().clone(),
                     root,
                     holding.registration.holding_id.as_str(),
@@ -24731,7 +24731,7 @@ if !finance_payment_export_targets.is_empty() {
                 )
                 .map_err(|_| "PRIVATE_API_CUST360_CONFIGURATION_INVALID")?;
                 let repository = Arc::new(erpx_customer_360_server::public::customer_portal_attachments_http::PgPortalAttachmentRepository::new(pools[i + 1].raw().clone()));
-                let files = Arc::new(erpx_customer_360_server::public::customer_portal_attachments_http::ObjectReaderPortalAttachmentFiles::new(crate::cust360_bind::LocalPortalObjectReader::new(root.clone())));
+                let files = Arc::new(erpx_customer_360_server::public::customer_portal_attachments_http::ObjectReaderPortalAttachmentFiles::new(crate::customer_portal_attachments::LocalPortalObjectReader::new(root.clone())));
                 cust360_targets.push(erpx_customer_360_server::public::customer_portal_attachments_http::CustomerPortalAttachmentsTarget {
                     host: holding.host.clone(),
                     holding_slug: holding.registration.slug.clone(),
@@ -25857,7 +25857,7 @@ if !finance_payment_export_targets.is_empty() {
 
         if !files_command_targets.is_empty() {
             router = router.merge(
-                crate::files_wave1b::mounted_router_with_plan_executor(
+                crate::files_owner_commands::mounted_router_with_plan_executor(
                     files_command_targets,
                     Some(files_executor.clone()),
                 )

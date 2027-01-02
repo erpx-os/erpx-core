@@ -5752,7 +5752,7 @@ pub fn mount(
     // One router carries every Holding target so the path pattern is registered
     // once.
     router = router.merge(
-        crate::people_payroll_axum_wave4::people_payroll_native_router_for_targets(
+        crate::people_payroll_owner_commands::people_payroll_native_router_for_targets(
             config
                 .holdings
                 .iter()
@@ -5762,7 +5762,7 @@ pub fn mount(
                         holding.host.clone(),
                         holding.registration.slug.clone(),
                         format!("https://{}", holding.host),
-                        Arc::new(crate::people_payroll_axum_wave4::PeoplePayrollNativeBackend::new(
+                        Arc::new(crate::people_payroll_owner_commands::PeoplePayrollNativeBackend::new(
                             pools[i + 1].clone(),
                             pools[0].clone(),
                             Arc::new(SystemAccountClock),
