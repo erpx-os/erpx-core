@@ -3575,6 +3575,8 @@ dependencies = [
 name = "erpx-workflow-server"
 version = "0.1.0"
 dependencies = [
+ "erpx-commerce-server",
+ "erpx-inventory-server",
  "erpx-platform-runtime-server",
  "erpx-platform-shared-server",
  "hex",
