@@ -12,7 +12,7 @@
 mod benefit_source_read_scope;
 mod benefit_work;
 mod benefits_plan_execute;
-mod command { pub mod domain; pub mod application; pub mod postgres; pub mod http; pub mod public; pub mod http_public; }
+mod command;
 mod executive_evidence;
 mod native_benefit_lock_sql { pub mod locks; pub mod public; }
 mod native_lane_32;
