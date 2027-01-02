@@ -1,9 +1,4 @@
 pub mod candidate;
-pub mod native_talent_detail;
-pub mod native_talent_evidence;
-pub mod native_talent_owner_read;
-pub mod native_talent_read_sql;
-pub mod native_talent_write_sql;
 pub mod offer;
 pub mod plan_execute;
 pub mod requisition;
