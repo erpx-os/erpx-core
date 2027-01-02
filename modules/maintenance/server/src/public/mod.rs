@@ -1,5 +1,5 @@
 //! Maintenance-owned portable facts and state policy. No writes or grants.
-pub use crate::domain::work::{
+pub use crate::work::domain::{
     MaintenanceActorFacts, MaintenanceState, MaintenanceTransition, MaintenanceWorkFacts,
     maintenance_state, require_maintenance_transition,
 };

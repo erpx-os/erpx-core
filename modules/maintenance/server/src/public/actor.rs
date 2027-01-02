@@ -1,3 +1,3 @@
-pub use crate::adapters::actor::{
+pub use crate::actor::{
     ActorFuture, ActorResolver, DenyActorResolver, HoldingActorResolver, ValidatedActor,
 };
