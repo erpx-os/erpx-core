@@ -2131,3 +2131,262 @@ async fn money_batch_500_per_encoding_persists_retry_last_row_rollback_postgres(
     })
     .await;
 }
+
+const WIRE_LIMIT: usize = 512 * 1024;
+const WIRE_NOW: i64 = 1_000_000_000_000;
+const WIRE_BATCH_KIND: &str = "money_snapshot_batch_insert";
+
+fn wire_body_len(values: &[Value]) -> usize {
+    json!({"kind": WIRE_BATCH_KIND, "values": values.to_vec(), "now": WIRE_NOW})
+        .to_string()
+        .len()
+}
+
+fn wire_overhead() -> usize {
+    wire_body_len(&[])
+}
+
+fn wire_chunks(values: &[Value]) -> Result<Vec<Vec<Value>>, ()> {
+    if values.len() % 12 != 0 {
+        return Err(());
+    }
+    let overhead = wire_overhead();
+    let mut chunks = Vec::new();
+    let mut current: Vec<Value> = Vec::new();
+    let mut current_len = overhead;
+    let mut current_rows = 0usize;
+    for row in values.chunks_exact(12) {
+        let row_len = json!(row.to_vec()).to_string().len() - 2;
+        if overhead + row_len > WIRE_LIMIT {
+            return Err(());
+        }
+        if current_rows > 0
+            && (current_len + 1 + row_len > WIRE_LIMIT || current_rows == 500)
+        {
+            chunks.push(std::mem::take(&mut current));
+            current_len = overhead;
+            current_rows = 0;
+        }
+        current_len += row_len + usize::from(current_rows > 0);
+        current.extend_from_slice(row);
+        current_rows += 1;
+    }
+    if current_rows > 0 {
+        chunks.push(current);
+    }
+    Ok(chunks)
+}
+
+async fn exec_wire_chunks(
+    pool: &DatabasePool,
+    chunks: &[Vec<Value>],
+    key_prefix: &str,
+) -> u64 {
+    let mut rows = 0;
+    for (index, chunk) in chunks.iter().enumerate() {
+        rows += exec48(
+            pool,
+            WIRE_BATCH_KIND,
+            chunk.clone(),
+            &format!("{key_prefix}-{index}"),
+            "maker-1",
+            "assign-maker",
+        )
+        .await
+        .unwrap();
+    }
+    rows
+}
+
+async fn wire_prefix_totals(pool: &DatabasePool, prefix: &str) -> (i64, String) {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let row = sqlx::query(
+        "SELECT count(*) AS n, coalesce(sum(amount_units),0)::text AS amount \
+         FROM money_transaction_snapshots WHERE company_id=$1 AND source_type=$2 AND source_id LIKE $3",
+    )
+    .bind("co")
+    .bind("test_batch_exact")
+    .bind(format!("{prefix}%"))
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    let n: i64 = row.get("n");
+    let amount: String = row.get("amount");
+    (n, amount)
+}
+
+#[tokio::test]
+async fn wire_budget_emoji_500_rows_fit_one_statement_and_persist_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let emoji = "\u{1f600}";
+        let source_type = emoji.repeat(50);
+        let values = batch500_values(&source_type, &source_type, &emoji.repeat(98), "", 500);
+        assert!(wire_body_len(&values) <= WIRE_LIMIT);
+        let chunks = wire_chunks(&values).unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(exec_wire_chunks(&pool, &chunks, "wire-emoji").await, 500);
+        assert_eq!(
+            batch500_type_totals(&pool, &source_type).await,
+            (500, "500".to_owned())
+        );
+        assert_eq!(totals48(&pool, "co").await, (500, "500".to_owned()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn wire_budget_thai_500_rows_split_by_body_budget_persist_and_retry_rejected_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let thai = "\u{0e01}";
+        let source_type = thai.repeat(100);
+        let values = batch500_values(&source_type, &source_type, &thai.repeat(196), "", 500);
+        assert!(wire_body_len(&values) > WIRE_LIMIT);
+        let chunks = wire_chunks(&values).unwrap();
+        assert_eq!(chunks.len(), 2);
+        for chunk in &chunks {
+            assert!(wire_body_len(chunk) <= WIRE_LIMIT);
+            assert!(chunk.len() <= 12 * 500);
+        }
+        assert_eq!(exec_wire_chunks(&pool, &chunks, "wire-thai").await, 500);
+        assert_eq!(
+            batch500_type_totals(&pool, &source_type).await,
+            (500, "500".to_owned())
+        );
+        let retry = exec48(
+            &pool,
+            WIRE_BATCH_KIND,
+            chunks[0].clone(),
+            "wire-thai-retry",
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert_unavailable48(&retry);
+        assert_eq!(
+            batch500_type_totals(&pool, &source_type).await,
+            (500, "500".to_owned())
+        );
+        assert_eq!(totals48(&pool, "co").await, (500, "500".to_owned()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn wire_budget_control_500_rows_split_into_three_statements_persist_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let control = "\u{1}";
+        let source_type = control.repeat(100);
+        let values = batch500_values(&source_type, &source_type, &control.repeat(190), "", 500);
+        assert!(wire_body_len(&values) > WIRE_LIMIT);
+        let chunks = wire_chunks(&values).unwrap();
+        assert_eq!(chunks.len(), 3);
+        for chunk in &chunks {
+            assert!(wire_body_len(chunk) <= WIRE_LIMIT);
+        }
+        assert_eq!(exec_wire_chunks(&pool, &chunks, "wire-control").await, 500);
+        assert_eq!(
+            batch500_type_totals(&pool, &source_type).await,
+            (500, "500".to_owned())
+        );
+        assert_eq!(totals48(&pool, "co").await, (500, "500".to_owned()));
+    })
+    .await;
+}
+
+fn wire_exact_values(tag: &str, extra: usize) -> Vec<Value> {
+    let control = "\u{1}".repeat(154);
+    let mut rows: Vec<Vec<Value>> = (0..500)
+        .map(|index| {
+            batch500_row(
+                "test_batch_exact",
+                "total",
+                &format!("{tag}{:03}{control}", index + 1),
+            )
+        })
+        .collect();
+    let flat = |rows: &[Vec<Value>]| {
+        rows.iter().flatten().cloned().collect::<Vec<Value>>()
+    };
+    let deficit = WIRE_LIMIT + extra - wire_body_len(&flat(&rows));
+    assert!(deficit <= 500 * 46);
+    let mut rest = deficit;
+    for row in &mut rows {
+        let take = rest.min(46);
+        rest -= take;
+        if take > 0 {
+            let source_id = row[2].as_str().unwrap().to_owned();
+            row[2] = json!(format!("{source_id}{}", "a".repeat(take)));
+        }
+    }
+    assert_eq!(rest, 0);
+    flat(&rows)
+}
+
+#[tokio::test]
+async fn wire_budget_exact_body_limit_one_statement_one_byte_over_splits_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let exact = wire_exact_values("x", 0);
+        assert_eq!(wire_body_len(&exact), WIRE_LIMIT);
+        let exact_chunks = wire_chunks(&exact).unwrap();
+        assert_eq!(exact_chunks.len(), 1);
+        assert_eq!(
+            exec_wire_chunks(&pool, &exact_chunks, "wire-exact").await,
+            500
+        );
+        assert_eq!(wire_prefix_totals(&pool, "x").await, (500, "500".to_owned()));
+        let over = wire_exact_values("y", 1);
+        assert_eq!(wire_body_len(&over), WIRE_LIMIT + 1);
+        let over_chunks = wire_chunks(&over).unwrap();
+        assert_eq!(over_chunks.len(), 2);
+        for chunk in &over_chunks {
+            assert!(wire_body_len(chunk) <= WIRE_LIMIT);
+        }
+        assert_eq!(exec_wire_chunks(&pool, &over_chunks, "wire-over").await, 500);
+        assert_eq!(wire_prefix_totals(&pool, "y").await, (500, "500".to_owned()));
+        assert_eq!(
+            batch500_type_totals(&pool, "test_batch_exact").await,
+            (1000, "1000".to_owned())
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn wire_budget_single_row_over_body_limit_fails_closed_without_persisting_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let values = batch500_row(
+            "test_batch_pad",
+            "total",
+            &format!("x{}", "\n".repeat(300_000)),
+        );
+        assert!(wire_body_len(&values) > WIRE_LIMIT);
+        assert!(wire_chunks(&values).is_err());
+        let result = exec48(
+            &pool,
+            WIRE_BATCH_KIND,
+            values,
+            "wire-pad-key",
+            "maker-1",
+            "assign-maker",
+        )
+        .await;
+        assert!(matches!(result, Err(PgTransactionError::Business(_))));
+        assert_eq!(
+            batch500_type_totals(&pool, "test_batch_pad").await,
+            (0, "0".to_owned())
+        );
+    })
+    .await;
+}
+
+#[test]
+fn wire_budget_lone_surrogate_wire_form_is_rejected_by_rust_json() {
+    let raw = r#"{"kind":"money_snapshot_batch_insert","values":["bad\ud800id"],"now":1000000000000}"#;
+    assert!(serde_json::from_str::<Value>(raw).is_err());
+}
+
