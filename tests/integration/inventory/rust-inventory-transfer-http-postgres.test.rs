@@ -4834,3 +4834,624 @@ async fn supply_draining_settles_partial_receipt_and_loss_request_with_independe
     })
     .await;
 }
+
+async fn seed_loss_finance(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('chart-1','company','Transit chart','THB','fixture-a',0,0) ON CONFLICT (id) DO NOTHING;\
+         INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES('account-1','company','chart-1','140','Inventory in transit','asset',0,0),('expense','company','chart-1','640','Transit loss expense','expense',0,0) ON CONFLICT (id) DO NOTHING;",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn publish_finance_approve_role(pool: &DatabasePool) {
+    sqlx::query("INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_transfer_operator',3,'[\"inventory.prepare\",\"module.inventory.read\",\"inventory.read\",\"finance.approve\"]','[]','[\"holding\",\"branch\"]','synthetic-fixture',0)")
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE iam_roles SET published_revision=3 WHERE company_id='*' AND id='custom_transfer_operator'")
+        .execute(pool.raw())
+        .await
+        .unwrap();
+}
+
+async fn seed_third_finance_actor(p: &review::Prepared) -> String {
+    let pool = &p.system.holdings[0];
+    let now = p.system.scenario.clock.now().get();
+    let expires = now + 3_600_000;
+    sqlx::query(
+        "INSERT INTO \"user\"(id,name,email,\"emailVerified\",\"createdAt\",\"updatedAt\") VALUES('fixture-c','fixture-c','c@example.test',1,$1,$1) ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(now)
+    .execute(p.system.control.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO account(id,\"accountId\",\"providerId\",issuer,\"userId\",password,\"createdAt\",\"updatedAt\") SELECT 'fixture-c','fixture-c','credential','local:credential','fixture-c',password,$1,$1 FROM account WHERE id='fixture-a' ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(now)
+    .execute(p.system.control.raw())
+    .await
+    .unwrap();
+    let central = review::account::login(&p.system, "c@example.test", None).await;
+    let third = review::account::child(&p.system, &central, review::account::ACME).await;
+    sqlx::query(
+        "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) VALUES('finance-fixture-c','fixture-c','custom_transfer_operator','[\"inventory\"]','company',$1,$2,3,'holding')",
+    )
+    .bind(now - 1000)
+    .bind(expires)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at) VALUES($1,'fixture-c','company','finance-fixture-c',3,7,$2,$3)",
+    )
+    .bind(&third.result.session_id)
+    .bind(expires)
+    .bind(now)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    third.token.expose().to_owned()
+}
+
+async fn post_token(
+    router: &Router,
+    token: &str,
+    assignment: &str,
+    branch: Option<&str>,
+    path: &str,
+    key: &str,
+    body: &str,
+) -> (StatusCode, serde_json::Value) {
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("host", "acme.example.test")
+        .header("origin", "https://acme.example.test")
+        .header("cookie", format!("__Host-erpx-product={token}"))
+        .header("x-erpx-context-company", "company")
+        .header("x-erpx-context-assignment", assignment)
+        .header("x-erpx-context-revision", "7")
+        .header("x-erpx-context-assignment-version", "3")
+        .header("idempotency-key", key)
+        .header("content-type", "application/json");
+    if let Some(branch) = branch {
+        request = request.header("x-erpx-workspace-branch", branch);
+    }
+    let request = request.body(Body::from(body.to_owned())).unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+async fn seed_loss_evidence_set(
+    pool: &DatabasePool,
+    set_id: &str,
+    upload_id: &str,
+    file_id: &str,
+    link_id: &str,
+    expected_version: i64,
+) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO attachment_sets(id,company_id,branch_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) VALUES('{set_id}','company','branch-two','inventory_transit','transit-proof','event','loss:transit-line-proof','loss_evidence',{expected_version},1,'internal','[]',1,1,'draft','fixture-b',0,0);\
+         INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at,company_id) VALUES('{upload_id}','holding','company','loss_evidence','proof.png','image/png',10,'{set_id}-staging','ready','fixture-b',4102444800000,0,0,'company');\
+         INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES('{file_id}','{upload_id}','holding','company','loss_evidence','{set_id}-original',1,'proof.png','image/png',10,repeat('e',64),'fixture-b',0,'company','image/png','available',1,1);\
+         INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) VALUES('{link_id}','{set_id}','{file_id}','draft','fixture-b',0,4102444800000);"
+    )))
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn loss_journal_count(pool: &DatabasePool, proposal_id: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM finance_journals WHERE source_type='inventory_transit_loss' AND source_id=$1 AND company_id='company'",
+    )
+    .bind(proposal_id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn loss_journal_lines(pool: &DatabasePool, journal_id: &str) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=$1 ORDER BY debit_minor DESC,account_id",
+    )
+    .bind(journal_id)
+    .fetch_all(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn loss_fixture_router(p: &review::Prepared) -> Router {
+    let pool = &p.system.holdings[0];
+    let router = dispatch_evidence_router(p, "warehouse-two").await;
+    seed_loss_finance(pool).await;
+    publish_dispatch_role(pool, 2, true).await;
+    publish_finance_approve_role(pool).await;
+    add_ready_dispatch_file(pool).await;
+    router
+}
+
+#[tokio::test]
+async fn transit_loss_reserve_reject_then_independent_approve_posts_balanced_gl() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = loss_fixture_router(&p).await;
+        let third_token = seed_third_finance_actor(&p).await;
+        let (status, dispatched) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{dispatched}");
+        seed_loss_evidence_set(pool, "gl-loss-set-1", "gl-loss-upload-1", "gl-loss-file-1", "gl-loss-link-1", 2).await;
+        let (status, loss) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/loss",
+            "gl-loss-first",
+            r#"{"expectedVersion":2,"date":"2026-11-14","lineId":"transit-line-proof","quantity":"1","evidence":"Carrier incident report reserves one missing unit","attachmentSetIds":["gl-loss-set-1"]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "loss request reserves: {loss}");
+        let proposal_1 = loss["data"]["proposalId"].as_str().unwrap().to_owned();
+        let (status, reserved) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+            "gl-loss-reserved-receive",
+            r#"{"expectedVersion":3,"date":"2026-11-14","evidence":"Cannot receive quantity reserved by discrepancy","attachmentSetIds":[],"lines":[{"lineId":"transit-line-proof","quantity":"2"}]}"#,
+        )
+        .await;
+        assert_ne!(status, StatusCode::OK, "reserved receive must fail: {reserved}");
+        assert_eq!(reserved["error"]["code"], "TRANSIT_QUANTITY_EXCEEDED");
+        assert_eq!(receipts(pool, "gl-loss-reserved-receive").await, 0);
+        let (status, rejected) = post_token(
+            &router,
+            &third_token,
+            "finance-fixture-c",
+            None,
+            "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+            "gl-loss-reject",
+            &serde_json::json!({
+                "expectedVersion": 3,
+                "date": "2026-11-14",
+                "proposalId": proposal_1,
+                "decision": "reject",
+                "evidence": "Carrier found the carton on recheck"
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "independent reject: {rejected}");
+        assert_eq!(rejected["data"]["version"], 4);
+        assert_eq!(loss_journal_count(pool, &proposal_1).await, 0);
+        let in_transit: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM inventory_in_transit WHERE transit_id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(in_transit, (2_000, 2_000));
+        let (status, received) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+            "gl-loss-receive-one",
+            r#"{"expectedVersion":4,"date":"2026-11-14","evidence":"One unit physically counted after rejected discrepancy","attachmentSetIds":[],"lines":[{"lineId":"transit-line-proof","quantity":"1"}]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "receive after reject: {received}");
+        assert_eq!(stock(pool, "warehouse-two").await, (1_000, 1_000));
+        seed_loss_evidence_set(pool, "gl-loss-set-2", "gl-loss-upload-2", "gl-loss-file-2", "gl-loss-link-2", 5).await;
+        let (status, loss2) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/loss",
+            "gl-loss-second",
+            r#"{"expectedVersion":5,"date":"2026-11-14","lineId":"transit-line-proof","quantity":"1","evidence":"Carrier signed loss report for the remaining unit","attachmentSetIds":["gl-loss-set-2"]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "second loss request: {loss2}");
+        let proposal_2 = loss2["data"]["proposalId"].as_str().unwrap().to_owned();
+        let approve_body = |proposal_id: &str| {
+            serde_json::json!({
+                "expectedVersion": 6,
+                "date": "2026-11-14",
+                "proposalId": proposal_id,
+                "decision": "approve",
+                "periodId": "period-transfer",
+                "expenseAccountId": "expense",
+                "evidence": "Independent Finance verified carrier loss and cost basis"
+            })
+            .to_string()
+        };
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                None,
+                "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+                "gl-loss-approve-dispatcher",
+                &approve_body(&proposal_2),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "INDEPENDENT_FINANCE_REQUIRED",
+        );
+        assert_eq!(receipts(pool, "gl-loss-approve-dispatcher").await, 0);
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-b",
+                None,
+                "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+                "gl-loss-approve-requester",
+                &approve_body(&proposal_2),
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "INDEPENDENT_FINANCE_REQUIRED",
+        );
+        assert_eq!(receipts(pool, "gl-loss-approve-requester").await, 0);
+        let (status, approved) = post_token(
+            &router,
+            &third_token,
+            "finance-fixture-c",
+            None,
+            "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+            "gl-loss-approve",
+            &approve_body(&proposal_2),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "independent approve posts GL: {approved}");
+        let journal_id = approved["data"]["journalId"].as_str().unwrap().to_owned();
+        assert_eq!(approved["data"]["version"], 7);
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("completed".to_owned(), 7));
+        assert_eq!(stock(pool, "warehouse-two").await, (1_000, 1_000));
+        assert_eq!(stock(pool, "warehouse").await, (5_000, 5_000));
+        let in_transit_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_in_transit WHERE transit_id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(in_transit_rows, 0);
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id='transit-line-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (1_000, 1_000, 2_000));
+        let journal: (String, String, String, String, String) = sqlx::query_as(
+            "SELECT source_type,source_id,status,chart_id,period_id FROM finance_journals WHERE id=$1",
+        )
+        .bind(&journal_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            journal,
+            (
+                "inventory_transit_loss".to_owned(),
+                proposal_2.clone(),
+                "posted".to_owned(),
+                "chart-1".to_owned(),
+                "period-transfer".to_owned()
+            )
+        );
+        assert_eq!(
+            loss_journal_lines(pool, &journal_id).await,
+            vec![
+                ("expense".to_owned(), 1_000, 0),
+                ("account-1".to_owned(), 0, 1_000)
+            ]
+        );
+        let (status, replay) = post_token(
+            &router,
+            &third_token,
+            "finance-fixture-c",
+            None,
+            "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+            "gl-loss-approve",
+            &approve_body(&proposal_2),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "approve replay: {replay}");
+        assert_eq!(replay, approved);
+        assert_eq!(loss_journal_count(pool, &proposal_2).await, 1);
+    })
+    .await;
+}
+
+async fn install_late_outbox_loss_failure(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION late_outbox_loss_parent() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF NEW.command_id = 'gl10-loss-approve' THEN
+    RAISE EXCEPTION 'INVENTORY_LOSS_LATE_FAILURE';
+  END IF;
+  RETURN NEW;
+END;
+$fn$;
+CREATE TRIGGER late_outbox_loss_trigger AFTER INSERT ON outbox_events
+  FOR EACH ROW EXECUTE FUNCTION late_outbox_loss_parent();"#,
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn drop_late_outbox_loss_failure(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "DROP TRIGGER IF EXISTS late_outbox_loss_trigger ON outbox_events;\
+         DROP FUNCTION IF EXISTS late_outbox_loss_parent();",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transit_loss_approve_rolls_back_on_late_outbox_failure_then_retries_and_replays() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = loss_fixture_router(&p).await;
+        let third_token = seed_third_finance_actor(&p).await;
+        let (status, dispatched) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{dispatched}");
+        seed_loss_evidence_set(pool, "gl10-loss-set", "gl10-loss-upload", "gl10-loss-file", "gl10-loss-link", 2).await;
+        let (status, loss) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/loss",
+            "gl10-loss-request",
+            r#"{"expectedVersion":2,"date":"2026-11-14","lineId":"transit-line-proof","quantity":"2","evidence":"Carrier confirms both units missing with independent evidence","attachmentSetIds":["gl10-loss-set"]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "loss request: {loss}");
+        let proposal_id = loss["data"]["proposalId"].as_str().unwrap().to_owned();
+        let approve_body = serde_json::json!({
+            "expectedVersion": 3,
+            "date": "2026-11-14",
+            "proposalId": proposal_id,
+            "decision": "approve",
+            "periodId": "period-transfer",
+            "expenseAccountId": "expense",
+            "evidence": "Independent Finance authorizes the reviewed loss and cost basis"
+        })
+        .to_string();
+        install_late_outbox_loss_failure(pool).await;
+        assert_dispatch_error(
+            post_token(
+                &router,
+                &third_token,
+                "finance-fixture-c",
+                None,
+                "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+                "gl10-loss-approve",
+                &approve_body,
+            )
+            .await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "INVENTORY_TRANSIT_UNAVAILABLE",
+        );
+        drop_late_outbox_loss_failure(pool).await;
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("in_transit".to_owned(), 3));
+        let in_transit: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM inventory_in_transit WHERE transit_id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(in_transit, (2_000, 2_000));
+        assert_eq!(loss_journal_count(pool, &proposal_id).await, 0);
+        let decision_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-proof' AND kind IN ('loss_approved','loss_rejected')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(decision_events, 0);
+        assert_eq!(receipts(pool, "gl10-loss-approve").await, 0);
+        assert_eq!(side_effects(pool, "gl10-loss-approve").await, (0, 0));
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id='transit-line-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (0, 0, 0));
+        let (status, approved) = post_token(
+            &router,
+            &third_token,
+            "finance-fixture-c",
+            None,
+            "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+            "gl10-loss-approve",
+            &approve_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "retry after rollback: {approved}");
+        let journal_id = approved["data"]["journalId"].as_str().unwrap().to_owned();
+        assert_eq!(approved["data"]["version"], 4);
+        assert_eq!(
+            loss_journal_lines(pool, &journal_id).await,
+            vec![
+                ("expense".to_owned(), 2_000, 0),
+                ("account-1".to_owned(), 0, 2_000)
+            ]
+        );
+        let decision_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-proof' AND kind='loss_approved'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(decision_events, 1);
+        let (status, replay) = post_token(
+            &router,
+            &third_token,
+            "finance-fixture-c",
+            None,
+            "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+            "gl10-loss-approve",
+            &approve_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "approve replay: {replay}");
+        assert_eq!(replay, approved);
+        assert_eq!(loss_journal_count(pool, &proposal_id).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn supply_draining_partial_receipt_and_independent_loss_approve_posts_gl() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let now = p.system.scenario.clock.now().get();
+        let router = loss_fixture_router(&p).await;
+        let third_token = seed_third_finance_actor(&p).await;
+        let (status, dispatched) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{dispatched}");
+        set_supply_grants_draining(pool).await;
+        let (status, replay) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "draining dispatch replay: {replay}");
+        assert_eq!(replay, dispatched);
+        seed_ready_receipt_evidence(pool).await;
+        let (status, partial) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+            "gl13-receive-partial",
+            r#"{"expectedVersion":2,"date":"2026-11-14","evidence":"First unit physically counted during retained settlement","attachmentSetIds":["receive-set"],"lines":[{"lineId":"transit-line-proof","quantity":"1"}]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "draining partial receive: {partial}");
+        assert_eq!(stock(pool, "warehouse-two").await, (1_000, 1_000));
+        seed_loss_evidence_set(pool, "gl13-loss-set", "gl13-loss-upload", "gl13-loss-file", "gl13-loss-link", 3).await;
+        let (status, loss) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/loss",
+            "gl13-loss-request",
+            r#"{"expectedVersion":3,"date":"2026-11-14","lineId":"transit-line-proof","quantity":"1","evidence":"Carrier signed a retained one unit loss report","attachmentSetIds":["gl13-loss-set"]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "draining loss request: {loss}");
+        let proposal_id = loss["data"]["proposalId"].as_str().unwrap().to_owned();
+        let approve_body = serde_json::json!({
+            "expectedVersion": 4,
+            "date": "2026-11-14",
+            "proposalId": proposal_id,
+            "decision": "approve",
+            "periodId": "period-transfer",
+            "expenseAccountId": "expense",
+            "evidence": "Independent Finance validates original Supply valuation and loss"
+        })
+        .to_string();
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-a",
+                None,
+                "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+                "gl13-approve-dispatcher",
+                &approve_body,
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "INDEPENDENT_FINANCE_REQUIRED",
+        );
+        assert_eq!(receipts(pool, "gl13-approve-dispatcher").await, 0);
+        assert_dispatch_error(
+            post(
+                &router,
+                &p,
+                "fixture-b",
+                None,
+                "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+                "gl13-approve-requester",
+                &approve_body,
+            )
+            .await,
+            StatusCode::FORBIDDEN,
+            "INDEPENDENT_FINANCE_REQUIRED",
+        );
+        assert_eq!(receipts(pool, "gl13-approve-requester").await, 0);
+        let (status, approved) = post_token(
+            &router,
+            &third_token,
+            "finance-fixture-c",
+            None,
+            "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+            "gl13-loss-approve",
+            &approve_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "draining independent approve: {approved}");
+        let journal_id = approved["data"]["journalId"].as_str().unwrap().to_owned();
+        assert_eq!(approved["data"]["version"], 5);
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("completed".to_owned(), 5));
+        assert_eq!(stock(pool, "warehouse-two").await, (1_000, 1_000));
+        assert_eq!(
+            loss_journal_lines(pool, &journal_id).await,
+            vec![
+                ("expense".to_owned(), 1_000, 0),
+                ("account-1".to_owned(), 0, 1_000)
+            ]
+        );
+        assert!(!supply_obligation_pending(pool, now, "transit", "transit-proof").await);
+        let grants: Vec<String> = sqlx::query_scalar(
+            "SELECT state FROM company_package_grants WHERE company_id='company' AND package_id='supply'",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(grants, vec!["draining".to_owned()]);
+    })
+    .await;
+}
