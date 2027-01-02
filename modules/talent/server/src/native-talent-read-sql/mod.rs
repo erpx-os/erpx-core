@@ -1,0 +1,3 @@
+pub mod adapters_native_talent_read_sql;
+pub mod adapters_native_talent_write_sql;
+pub mod public_native_talent_read_sql;

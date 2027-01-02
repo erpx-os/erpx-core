@@ -1,0 +1,4 @@
+pub mod application_native_talent_owner_read;
+pub mod domain_native_talent_owner_read;
+pub mod native_talent_owner_read;
+pub mod public_native_talent_owner_read;
