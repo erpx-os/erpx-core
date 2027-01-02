@@ -84,7 +84,7 @@ async fn setup(pool: &DatabasePool) {
          ('engagement-other','person-other','company','branch',NULL,'employee','salaried','active','2024-01-01','Designer','THB',1,'owner',10,10),\
          ('engagement-foreign','person-foreign','foreign','foreign-branch',NULL,'employee','salaried','active','2024-01-01','Operator','THB',1,'owner',10,10);\
          INSERT INTO benefit_plans(id,company_id,name,provider,coverage_type,currency,employee_deduction_minor,employer_cost_minor,effective_from,effective_to,status,created_by,reviewed_by,version,created_at,updated_at,required_eligibility_code) VALUES \
-         ('plan-a','company','Plan A','Synthetic provider','family','THB',12550,30000,'2026-01-01','2026-12-31','published','owner','reviewer',1,10,100,'PROBATION_COMPLETE'),\
+         ('plan-a','company','Plan A','Synthetic provider','family','THB',12550,30000,'2026-01-01','2099-12-31','published','owner','reviewer',1,10,100,'PROBATION_COMPLETE'),\
          ('plan-b','company','Plan B','Synthetic provider','employee','THB',5000,15000,'2026-01-01',NULL,'draft','owner',NULL,2,11,200,NULL),\
          ('plan-foreign','foreign','Foreign Plan','Foreign provider','employee','THB',1000,2000,'2026-01-01',NULL,'published','foreign-owner','reviewer',1,12,300,NULL);\
          INSERT INTO benefit_enrollment_windows(id,company_id,name,opens_on,closes_on,effective_on,status,created_by,reviewed_by,version,created_at,updated_at) VALUES \
@@ -834,7 +834,7 @@ async fn native_executive_evidence_is_source_bound_and_audited_on_one_owner_unit
         assert_eq!(result["search"]["items"][0]["summary"], "published");
         assert_eq!(result["search"]["hasMore"], false);
         assert_eq!(result["open"]["record"]["id"], "plan-a");
-        assert_eq!(result["open"]["record"]["effective_to"], "2026-12-31");
+        assert_eq!(result["open"]["record"]["effective_to"], "2099-12-31");
         let audits: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT metric_id,action,record_id FROM executive_evidence_access_events \
              WHERE company_id='company' AND provider_id='benefits-current-records' ORDER BY action,record_id",
