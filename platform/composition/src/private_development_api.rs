@@ -5045,13 +5045,6 @@ pub(crate) struct LocalWebBundleFormsState {
     pub(crate) hosts: Vec<(String, String)>,
 }
 
-#[cfg(all(feature = "business-http", feature = "private-field-api"))]
-pub fn transit_browser_bundle_router(
-    root: std::path::PathBuf,
-    forms_hosts: &[(String, String)],
-) -> Result<Router, &'static str> {
-    local_web_bundle_router(root, forms_hosts)
-}
 
 fn local_web_bundle_router(
     root: std::path::PathBuf,
@@ -8324,6 +8317,7 @@ impl erpx_collaboration_server::public::notification_statement_http::StatementBa
 }
 
 mod inventory_plan_executor;
+mod inventory_origins;
 
 use inventory_plan_executor::InventoryPlanExecutors;
 
@@ -27876,40 +27870,7 @@ if !finance_payment_export_targets.is_empty() {
                 .map_err(|_| "PRIVATE_API_CRM_NATIVE_CONFIGURATION_INVALID")?,
             );
         }
-        if matches!(config.profile, Profile::Test) {
-            let holding = config.holdings.first().filter(|holding| {
-                config.holdings.len() == 1
-                    && holding.registration.holding_id.as_str() == "h001"
-                    && config.operations_companies.len() == 1
-            });
-            let pool = holding
-                .and_then(|holding| {
-                    config
-                        .operations_companies
-                        .get(&holding.registration.holding_id)
-                        .filter(|companies| companies.len() == 1)
-                        .and_then(|companies| companies.iter().next())
-                        .and_then(|company| inventory_company_pools.get(company.as_str()))
-                })
-                .cloned();
-            let origin = holding.map(|holding| format!("https://{}", holding.host));
-            if let (Some(pool), Some(origin), Ok(raw)) = (
-                pool,
-                origin,
-                std::env::var("ERPX_TEST_PREREGISTERED_INVENTORY_COMPANIES"),
-            ) {
-                for company in preregistered(&raw) {
-                    if CompanyId::new(&company).is_ok() {
-                        if !inventory_company_pools.contains_key(&company) {
-                            inventory_company_origins.insert(company.clone(), origin.clone());
-                        }
-                        inventory_company_pools
-                            .entry(company)
-                            .or_insert_with(|| pool.clone());
-                    }
-                }
-            }
-        }
+        inventory_origins::preregister_test_inventory_origins(config, &mut inventory_company_pools, &mut inventory_company_origins);
         let inventory_plan_executor: Arc<
             dyn erpx_inventory_server::public::native_command_http::InventoryPlanExecutePort,
         > = Arc::new(InventoryPlanExecutors::new(
@@ -28811,14 +28772,7 @@ if !finance_payment_export_targets.is_empty() {
         if !inventory_company_pools.is_empty() {
             let inventory_companies: Vec<String> =
                 inventory_company_pools.keys().cloned().collect();
-            let inventory_origins: Vec<(String, String)> = inventory_companies
-                .iter()
-                .filter_map(|company| {
-                    inventory_company_origins
-                        .get(company)
-                        .map(|origin| (company.clone(), origin.clone()))
-                })
-                .collect();
+            let inventory_origins = inventory_origins::inventory_origins(&inventory_companies, &inventory_company_origins);
             let inventory_backend = Arc::new(
                 crate::inventory_wave2::InventoryNativeBackend::new(
                     pools.get(1).cloned().unwrap_or_else(|| pools[0].clone()),
@@ -41379,6 +41333,10 @@ fn group_finance_withdrawal_bindings(
 
 mod detach_proof;
 mod edge_identity;
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+mod bundle;
+#[cfg(all(feature = "business-http", feature = "private-field-api"))]
+pub use bundle::transit_browser_bundle_router;
 #[cfg(feature = "existing-business")]
 mod portal_evidence;
 mod pms_night_jobs;
