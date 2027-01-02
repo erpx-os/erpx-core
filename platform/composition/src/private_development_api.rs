@@ -22778,17 +22778,114 @@ async fn assemble_checked(
                         },
                     );
                     match current_package_catalogue() {
-                        Ok(catalogue) => files_service.with_support_ticket_content(
-                            crate::support_ticket_attachment_content::SupportTicketAttachmentContentConfiguration {
-                                store,
-                                catalogue: Arc::new(catalogue),
-                                modes: crate::support_ticket_attachment_policy::TicketAttachmentPackageModes::from_environment(config.environment()),
-                                scheduled_release: std::env::var("NODE_ENV")
-                                    .map(|value| value == "production")
-                                    .unwrap_or(config.environment != "development"),
-                                read_only: erpx_files_server::public::attachment_features::attachments_v2_read_only(),
-                            },
-                        ),
+                        Ok(catalogue) => {
+                            let catalogue = Arc::new(catalogue);
+                            let read_only =
+                                erpx_files_server::public::attachment_features::attachments_v2_read_only();
+                            let scheduled_release = std::env::var("NODE_ENV")
+                                .map(|value| value == "production")
+                                .unwrap_or(config.environment != "development");
+                            let files_service = files_service.with_support_ticket_content(
+                                crate::support_ticket_attachment_content::SupportTicketAttachmentContentConfiguration {
+                                    store: store.clone(),
+                                    catalogue: catalogue.clone(),
+                                    modes: crate::support_ticket_attachment_policy::TicketAttachmentPackageModes::from_environment(config.environment()),
+                                    scheduled_release,
+                                    read_only,
+                                },
+                            );
+                            let files_service = files_service.with_messaging_content(
+                                crate::messaging_attachment_content::MessagingAttachmentContentConfiguration {
+                                    store: store.clone(),
+                                    catalogue: catalogue.clone(),
+                                    mode: crate::messaging_attachment_history::messaging_attachment_package_mode(
+                                        config.environment(),
+                                    ),
+                                    scheduled_release,
+                                    read_only,
+                                },
+                            );
+                            let files_service = files_service.with_talent_content(
+                                crate::talent_attachment_content::TalentAttachmentContentConfiguration {
+                                    store: store.clone(),
+                                    catalogue: catalogue.clone(),
+                                    mode: crate::records::package_mode("ERPX_TALENT_PACKAGE_ENFORCEMENT"),
+                                    scheduled_release,
+                                },
+                            );
+                            let files_service = files_service.with_incident_content(
+                                crate::incident_attachment_content::IncidentAttachmentContentConfiguration {
+                                    store: store.clone(),
+                                    catalogue: catalogue.clone(),
+                                    mode: crate::incident_attachment_policy::incident_attachment_package_mode(
+                                        if config.environment() == "development" {
+                                            "local"
+                                        } else {
+                                            config.environment()
+                                        },
+                                    ),
+                                    scheduled_release,
+                                    read_only,
+                                },
+                            );
+                            let files_service = files_service.with_brand_content(
+                                crate::brand_attachment_content::BrandAttachmentContentConfiguration {
+                                    store: store.clone(),
+                                    scheduled_release,
+                                    read_only,
+                                },
+                            );
+                            let files_service = files_service.with_inventory_content(
+                                crate::inventory_attachment_content::InventoryAttachmentContentConfiguration {
+                                    store: store.clone(),
+                                    catalogue: catalogue.clone(),
+                                    mode: match crate::work_probe::package_mode(
+                                        "ERPX_COMMERCE_PACKAGE_ENFORCEMENT",
+                                    ) {
+                                        Ok(
+                                            erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled,
+                                        ) => Ok(
+                                            erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Disabled,
+                                        ),
+                                        Ok(
+                                            erpx_commercial_server::public::purchases::PackageEnforcementMode::Shadow,
+                                        ) => Ok(
+                                            erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Shadow,
+                                        ),
+                                        Ok(
+                                            erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced,
+                                        ) => Ok(
+                                            erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Enforced,
+                                        ),
+                                        Err(error) => Err(error),
+                                    },
+                                    scheduled_release: config.environment != "development",
+                                },
+                            );
+                            let files_service = files_service.with_supplier_bill_content(
+                                crate::supplier_bill_attachment_content::SupplierBillAttachmentContentConfiguration {
+                                    store: store.clone(),
+                                    catalogue: catalogue.clone(),
+                                    mode: finance_package_mode,
+                                    scheduled_release: config.environment != "development",
+                                    read_only,
+                                },
+                            );
+                            #[cfg(feature = "files-scan-worker")]
+                            let files_service = files_service.with_project_content_store(
+                                project_files_stores.get(&holding.registration.holding_id).cloned(),
+                            );
+                            match config
+                                .operations_companies
+                                .get(&holding.registration.holding_id)
+                                .and_then(|companies| companies.first())
+                            {
+                                Some(company) => {
+                                    files_service.with_project_bind(company.clone(), catalogue)
+                                }
+                                None => files_service,
+                            }
+                        }
                         Err(_) => files_service,
                     }
                 };

@@ -5099,42 +5099,53 @@ async fn mounted_shared_inventory_content_reads_verified_bytes_and_audits() {
                INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
                  VALUES('*','mounted_inventory_reviewer',1,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"inventory.read\",\"module.inventory.read\"]','[]','[\"holding\"]','fixture',0); \
                UPDATE assignments SET role='mounted_inventory_reviewer' WHERE id='finance-fixture-b'; \
-               INSERT INTO commerce_products(id,company_id,sku,name,status,default_uom,category_id,created_at,updated_at) \
-                 VALUES('mounted-inv-widget','company','SKU-INV','Widget','active','unit','cat-general',0,0) ON CONFLICT DO NOTHING; \
-               INSERT INTO warehouses(id,company_id,code,name,product_id,branch_id,kind,status,created_at,updated_at) VALUES \
-                 ('mounted-inv-wh1','company','WH-INV-1','Inventory Warehouse 1','mounted-inv-widget','mounted-inv-branch','owned','active',0,0), \
-                 ('mounted-inv-wh2','company','WH-INV-2','Inventory Warehouse 2','mounted-inv-widget','mounted-inv-branch','owned','active',0,0) ON CONFLICT DO NOTHING; \
-               INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,status,expected_total_qty,counted_total_qty,variance_total_qty,created_by,created_at,updated_at,transfer_contact_id,quality_holds_snapshot) VALUES \
-                 ('mounted-inv-count-1','company','mounted-inv-branch','mounted-inv-wh1','counted',10,10,0,'fixture-a',0,0,'contact-1','[]'), \
-                 ('mounted-inv-count-2','company','mounted-inv-branch','mounted-inv-wh1','counted',10,10,0,'fixture-a',0,0,'contact-1','[]'); \
-               INSERT INTO inventory_count_lines(id,company_id,count_id,product_id,expected_qty,counted_qty,variance_qty,unit_cost_cents,created_at,updated_at) VALUES \
-                 ('mounted-inv-count-line-1','company','mounted-inv-count-1','mounted-inv-widget',10,10,0,500,0,0), \
-                 ('mounted-inv-count-line-2','company','mounted-inv-count-2','mounted-inv-widget',10,10,0,500,0,0); \
-               INSERT INTO inventory_count_lot_lines(id,company_id,count_id,count_line_id,product_id,batch_no,expected_qty,counted_qty,variance_qty,created_at,updated_at) VALUES \
-                 ('mounted-inv-count-lot-1','company','mounted-inv-count-1','mounted-inv-count-line-1','mounted-inv-widget','BATCH-1',10,10,0,0,0), \
-                 ('mounted-inv-count-lot-2','company','mounted-inv-count-2','mounted-inv-count-line-2','mounted-inv-widget','BATCH-1',10,10,0,0,0); \
-               INSERT INTO inventory_stock(id,company_id,warehouse_id,product_id,batch_no,quantity_on_hand,unit_cost_cents,status,created_at,updated_at) \
-                 VALUES('mounted-inv-stock-1','company','mounted-inv-wh1','mounted-inv-widget','BATCH-1',100,500,'available',0,0); \
-               INSERT INTO inventory_transfers(id,company_id,type,status,source_kind,source_warehouse_id,destination_kind,destination_warehouse_id,contact_id,source_branch_id,destination_branch_id,expected_total_qty,created_by,created_at,updated_at,heading_version,posting_journal_id) \
-                 VALUES('mounted-inv-transfer-1','company','transfer','in_transit','warehouse','mounted-inv-wh1','warehouse','mounted-inv-wh2','contact-1','mounted-inv-branch','mounted-inv-branch',10,'fixture-a',0,0,3,NULL); \
-               INSERT INTO inventory_transfer_lines(id,company_id,transfer_id,product_id,stock_id,batch_no,quantity,unit_cost_cents,created_at,updated_at) \
-                 VALUES('mounted-inv-transfer-line-1','company','mounted-inv-transfer-1','mounted-inv-widget','mounted-inv-stock-1','BATCH-1',10,500,0,0); \
-               INSERT INTO inventory_lots(id,company_id,product_id,batch_no,expiry_date_ms,status,created_at,updated_at) \
-                 VALUES('mounted-inv-lot-1','company','mounted-inv-widget','BATCH-LOT',4102444800000,'available',0,0); \
-               INSERT INTO commerce_orders(id,company_id,customer_id,channel,status,subtotal_cents,tax_cents,total_cents,created_by,created_at,updated_at,branch_id,version) \
-                 VALUES('mounted-inv-order-1','company','customer-1','direct','fulfilling',2000,0,2000,'fixture-a',0,0,'mounted-inv-branch',1); \
-               INSERT INTO commerce_order_lines(id,company_id,order_id,line_no,product_id,quantity,unit_price_cents,tax_cents,total_cents,created_at,updated_at,branch_id) \
-                 VALUES('mounted-inv-order-line-1','company','mounted-inv-order-1',1,'mounted-inv-widget',2,1000,0,2000,0,0,'mounted-inv-branch'); \
-               INSERT INTO commerce_fulfillments(id,company_id,order_id,status,failure_count,created_at,updated_at,branch_id,ship_to_contact_id) \
-                 VALUES('mounted-inv-receipt-1','company','mounted-inv-order-1','shipped',0,0,0,'mounted-inv-branch','contact-1'); \
-               INSERT INTO commerce_fulfillment_lines(id,company_id,fulfillment_id,order_line_id,quantity,unit_price_cents,created_at,updated_at) \
-                 VALUES('mounted-inv-receipt-line-1','company','mounted-inv-receipt-1','mounted-inv-order-line-1',2,1000,0,0); \
-               INSERT INTO third_party_warehouses(id,company_id,code,name,kind,status,created_at,updated_at) \
-                 VALUES('mounted-inv-3pw-1','company','3PW-INV','External WH','third_party','active',0,0); \
-               INSERT INTO inventory_landed_costs(id,company_id,receipt_id,warehouse_id,credit_account_id,total_cost_cents,allocated_cents,status,created_by,created_at,updated_at,version) \
-                 VALUES('mounted-inv-cost-1','company','mounted-inv-receipt-1','mounted-inv-wh1','cash',2000,0,'draft','fixture-a',0,0,1); \
-               INSERT INTO inventory_landed_cost_lines(id,company_id,landed_cost_id,receipt_line_id,product_id,quantity,unit_cost_cents,line_cost_cents,created_at,updated_at) \
-                 VALUES('mounted-inv-cost-line-1','company','mounted-inv-cost-1','mounted-inv-receipt-line-1','mounted-inv-widget',1,100,100,0,0);",
+               INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) \
+                 VALUES('mounted-inv-chart','company','Mounted Inventory Chart','THB','fixture-a',0,0); \
+               INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,currency,created_at,updated_at) \
+                 VALUES('mounted-inv-cash','company','mounted-inv-chart','100','Cash','asset','THB',0,0); \
+               INSERT INTO finance_parties(id,company_id,kind,code,name,currency,created_at,updated_at) \
+                 VALUES('mounted-inv-supplier','company','supplier','SUP-INV','Supplier','THB',0,0); \
+               INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version) \
+                 VALUES('mounted-inv-widget','company','SKU-INV','Widget','unit',1000,0,'active',1) ON CONFLICT DO NOTHING; \
+               INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name,status,version) VALUES \
+                 ('mounted-inv-wh1','company','mounted-inv-branch','WH-INV-1','Inventory Warehouse 1','active',1), \
+                 ('mounted-inv-wh2','company','mounted-inv-branch','WH-INV-2','Inventory Warehouse 2','active',1) ON CONFLICT DO NOTHING; \
+               INSERT INTO inventory_lots(id,company_id,product_id,tracking_mode,lot_code,expiry_date,status,created_by,created_at) \
+                 VALUES('mounted-inv-lot-1','company','mounted-inv-widget','lot','BATCH-LOT','2100-01-01','active','fixture-a',0); \
+               INSERT INTO inventory_lot_balances(lot_id,warehouse_id,quantity_milli,value_minor,version) \
+                 VALUES('mounted-inv-lot-1','mounted-inv-wh1',100000,50000,1); \
+               INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,value_minor,version) \
+                 VALUES('mounted-inv-wh1','mounted-inv-widget',100000,50000,1); \
+               INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,created_at,updated_at) VALUES \
+                 ('mounted-inv-count-1','company','mounted-inv-branch','mounted-inv-wh1','C-INV-1','2026-01-01','Inventory count proof','draft',1,0,'fixture-a','fixture-a',0,0), \
+                 ('mounted-inv-count-2','company','mounted-inv-branch','mounted-inv-wh1','C-INV-2','2026-01-01','Inventory count proof','draft',1,0,'fixture-a','fixture-a',0,0); \
+               INSERT INTO inventory_count_lines(id,count_id,product_id,product_version,description,unit,snapshot_quantity_milli,snapshot_value_minor,snapshot_version,counted_quantity_milli,counted_value_minor,unit_cost_minor,ordinal) VALUES \
+                 ('mounted-inv-count-line-1','mounted-inv-count-1','mounted-inv-widget',1,'Widget','unit',10000,5000,1,10000,5000,500,1), \
+                 ('mounted-inv-count-line-2','mounted-inv-count-2','mounted-inv-widget',1,'Widget','unit',10000,5000,1,10000,5000,500,1); \
+               INSERT INTO inventory_count_lot_lines(id,count_line_id,source_lot_id,result_lot_id,tracking_mode,lot_code,snapshot_quantity_milli,snapshot_value_minor,snapshot_version,counted_quantity_milli,counted_value_minor,unit_cost_minor) VALUES \
+                 ('mounted-inv-count-lot-1','mounted-inv-count-line-1','mounted-inv-lot-1','mounted-inv-lot-1','lot','BATCH-LOT',10000,5000,1,10000,5000,500), \
+                 ('mounted-inv-count-lot-2','mounted-inv-count-line-2','mounted-inv-lot-1','mounted-inv-lot-1','lot','BATCH-LOT',10000,5000,1,10000,5000,500); \
+               UPDATE inventory_counts SET status='submitted' WHERE id IN ('mounted-inv-count-1','mounted-inv-count-2'); \
+               INSERT INTO inventory_transfers(id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,source_warehouse_version,target_warehouse_version,number,transfer_date,reason,status,version,total_value_minor,created_by,prepared_by,approved_by,delivery_mode,arrival_due_date,created_at,updated_at) \
+                 VALUES('mounted-inv-transfer-1','company','mounted-inv-wh1','mounted-inv-wh2','mounted-inv-branch','mounted-inv-branch',1,1,'TR-INV-1','2026-01-01','Inventory transfer proof','submitted',1,5000,'fixture-a','fixture-a','fixture-a','transit','2026-01-02',0,0); \
+               INSERT INTO inventory_transfer_lines(id,transfer_id,product_id,product_version,description,unit,quantity_milli,value_minor,source_quantity_milli,source_value_minor,source_version,ordinal) \
+                 VALUES('mounted-inv-transfer-line-1','mounted-inv-transfer-1','mounted-inv-widget',1,'Widget','unit',10000,5000,10000,5000,1,1); \
+               INSERT INTO inventory_transit(id,transfer_id,company_id,source_warehouse_id,target_warehouse_id,source_branch_id,target_branch_id,status,due_date,currency,chart_id,inventory_account_id,created_by,approved_by,dispatched_by,version,created_at,updated_at) \
+                 VALUES('mounted-inv-transfer-1','mounted-inv-transfer-1','company','mounted-inv-wh1','mounted-inv-wh2','mounted-inv-branch','mounted-inv-branch','in_transit','2026-01-02','THB','mounted-inv-chart','mounted-inv-cash','fixture-a','fixture-a','fixture-a',1,0,0); \
+               INSERT INTO inventory_transit_lines(id,transit_id,source_line_id,product_id,quantity_milli,value_minor,received_milli,lost_milli,settled_value_minor) \
+                 VALUES('mounted-inv-transit-line-1','mounted-inv-transfer-1','mounted-inv-transfer-line-1','mounted-inv-widget',10000,5000,0,0,0); \
+               INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,state,subtotal_minor,tax_minor,version,created_by,created_at,updated_at) \
+                 VALUES('mounted-inv-order-1','company','mounted-inv-branch','purchase','PO-INV-1','mounted-inv-supplier','mounted-inv-wh1','THB','2026-01-01','2026-01-10','fulfilled',2000,0,1,'fixture-a',0,0); \
+               INSERT INTO commerce_order_lines(id,order_id,product_id,description,quantity_milli,fulfilled_milli,price_minor,tax_bps,subtotal_minor,tax_minor,ordinal) \
+                 VALUES('mounted-inv-order-line-1','mounted-inv-order-1','mounted-inv-widget','Widget',2000,2000,1000,0,2000,0,1); \
+               INSERT INTO commerce_fulfillments(id,order_id,number,fulfillment_date,created_by,created_at) \
+                 VALUES('mounted-inv-receipt-1','mounted-inv-order-1','FUL-INV-1','2026-01-05','fixture-a',0); \
+               INSERT INTO commerce_fulfillment_lines(id,fulfillment_id,order_line_id,quantity_milli,value_minor,subtotal_minor,tax_minor) \
+                 VALUES('mounted-inv-receipt-line-1','mounted-inv-receipt-1','mounted-inv-order-line-1',2000,2000,2000,0); \
+               INSERT INTO inventory_landed_costs(id,company_id,branch_id,fulfillment_id,number,cost_date,description,allocation_method,amount_minor,currency,credit_account_id,status,version,created_by,created_at,updated_at) \
+                 VALUES('mounted-inv-cost-1','company','mounted-inv-branch','mounted-inv-receipt-1','LC-INV-1','2026-01-06','Freight','quantity',2000,'THB','mounted-inv-cash','submitted',1,'fixture-a',0,0); \
+               INSERT INTO inventory_landed_cost_lines(id,landed_cost_id,fulfillment_line_id,product_id,quantity_milli,receipt_value_minor,allocated_minor,stock_quantity_milli,stock_value_minor,stock_version,ordinal) \
+                 VALUES('mounted-inv-cost-line-1','mounted-inv-cost-1','mounted-inv-receipt-line-1','mounted-inv-widget',2000,2000,2000,100000,50000,1,1);",
         ).execute(db).await.unwrap();
         for (suffix, target, id, purpose, kind, reference, company) in [
             ("stock-count", "stock_count", "mounted-inv-count-1", "evidence", "count_evidence", "count-lines", "company"),
@@ -5177,7 +5188,15 @@ async fn mounted_shared_inventory_content_reads_verified_bytes_and_audits() {
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,1,'internal','{}','draft','fixture-a',0,0)",
             ).bind(&set).bind(company)
                 .bind((company == "company").then_some("mounted-inv-branch"))
-                .bind(target).bind(id).bind(kind).bind(reference).bind(purpose)
+                .bind(target).bind(id)
+                .bind(match kind { "lot_evidence" => "record", _ => "action" })
+                .bind(match reference {
+                    "count-lines" => Some("count"),
+                    "transfer-lines" => Some("dispatch"),
+                    "landed-cost-lines" => Some("landed-cost"),
+                    _ => None,
+                })
+                .bind(purpose)
                 .execute(db).await.unwrap();
             sqlx::query(
                 "INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at,bound_at,binding_type,binding_id) \
@@ -5244,15 +5263,20 @@ async fn mounted_shared_inventory_content_reads_verified_bytes_and_audits() {
                     .fetch_one(db).await.unwrap();
                 assert_eq!(denied_count, 1);
             }
+            let mut tx = db.begin().await.unwrap();
             sqlx::query(
-                "INSERT INTO company_package_grants(company_id,package_id,state,version,starts_at,ends_at,updated_at) \
-                 VALUES('company','supply','active',1,0,NULL,$1),('company','supply-advanced','active',1,0,NULL,$1)",
-            ).bind(now).execute(db).await.unwrap();
+                "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) \
+                 VALUES('company','supply',1,'active',0,NULL,1,'Mounted inventory fixture','Synthetic evidence',$1), \
+                        ('company','supply-advanced',1,'active',0,NULL,1,'Mounted inventory fixture','Synthetic evidence',$1)",
+            ).bind(now).execute(&mut *tx).await.unwrap();
             sqlx::query(
-                "INSERT INTO company_package_grant_events(id,company_id,package_id,event_kind,from_state,to_state,reason,request_hash,actor_id,created_at) VALUES \
-                 ('mounted-inv-grant-event-supply','company','supply','granted',NULL,'active','test','mounted-inv-hash-supply','fixture-a',$1), \
-                 ('mounted-inv-grant-event-advanced','company','supply-advanced','granted',NULL,'active','test','mounted-inv-hash-advanced','fixture-a',$1)",
-            ).bind(now).execute(db).await.unwrap();
+                "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+                 SELECT 'mounted-inv-grant-event-'||package_id,company_id,package_id,'fixture-a','fixture',NULL, \
+                   jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version, \
+                     'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),$1 \
+                 FROM company_package_grants WHERE company_id='company' AND package_id IN ('supply','supply-advanced')",
+            ).bind(now).execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
             for suffix in ["stock-count", "inventory-stock-count", "stock-transfer", "inventory-transfer", "inventory-transit", "landed-cost", "inventory-lot"] {
                 let link_id = format!("mounted-inv-link-{suffix}");
                 for door in ["direct", "shared", "canonical"] {
@@ -5294,10 +5318,22 @@ async fn mounted_shared_inventory_content_reads_verified_bytes_and_audits() {
                 let body = to_bytes(response.into_body(), 1048576).await.unwrap();
                 assert_eq!(&body[..], PREVIEW, "{route}");
             }
+            let mut tx = db.begin().await.unwrap();
             sqlx::query(
                 "UPDATE company_package_grants SET state='draining', version=version+1, updated_at=$1 \
                  WHERE company_id='company' AND package_id IN ('supply','supply-advanced')",
-            ).bind(now).execute(db).await.unwrap();
+            ).bind(now).execute(&mut *tx).await.unwrap();
+            sqlx::query(
+                "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+                 SELECT 'mounted-inv-grant-draining-'||g.package_id,g.company_id,g.package_id,'fixture-a','fixture', \
+                   (SELECT e.after_json FROM company_package_grant_events e \
+                    WHERE e.company_id=g.company_id AND e.package_id=g.package_id \
+                    ORDER BY e.created_at DESC,e.id DESC LIMIT 1), \
+                   jsonb_build_object('companyId',g.company_id,'packageId',g.package_id,'packageVersion',g.package_version, \
+                     'state',g.state,'startsAt',g.starts_at,'endsAt',g.ends_at,'version',g.version,'reason',g.reason,'evidence',g.evidence),$1 \
+                 FROM company_package_grants g WHERE g.company_id='company' AND g.package_id IN ('supply','supply-advanced')",
+            ).bind(now).execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
             let response = router.clone().oneshot(read(DIRECT, "inventory-transit", "original")).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let body = to_bytes(response.into_body(), 1048576).await.unwrap();
@@ -5347,7 +5383,7 @@ async fn mounted_shared_inventory_content_reads_verified_bytes_and_audits() {
             }
             sqlx::raw_sql(
                 "CREATE OR REPLACE FUNCTION mounted_inv_drift() RETURNS trigger AS $$ \
-                   BEGIN UPDATE warehouses SET name='mutated' WHERE id='mounted-inv-wh1'; RETURN NEW; END; \
+                   BEGIN UPDATE commerce_warehouses SET name='mutated' WHERE id='mounted-inv-wh1'; RETURN NEW; END; \
                  $$ LANGUAGE plpgsql; \
                  CREATE CONSTRAINT TRIGGER mounted_inv_drift_trigger AFTER INSERT ON attachment_access_events \
                    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
@@ -5358,7 +5394,7 @@ async fn mounted_shared_inventory_content_reads_verified_bytes_and_audits() {
                 .fetch_one(db).await.unwrap();
             check_error(router.clone().oneshot(read(DIRECT, "inventory-transit", "original")).await.unwrap(),
                 StatusCode::CONFLICT, "INVENTORY_FILE_READ_CHANGED").await;
-            let warehouse_name: String = sqlx::query_scalar("SELECT name FROM warehouses WHERE id='mounted-inv-wh1'")
+            let warehouse_name: String = sqlx::query_scalar("SELECT name FROM commerce_warehouses WHERE id='mounted-inv-wh1'")
                 .fetch_one(db).await.unwrap();
             assert_eq!(warehouse_name, "Inventory Warehouse 1");
             let after: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-inventory-transit' AND outcome='allowed'")
