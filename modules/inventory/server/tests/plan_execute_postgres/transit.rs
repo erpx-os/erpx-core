@@ -1,6 +1,10 @@
 use erpx_inventory_server::public::native_transit_reads::{
     InventoryTransitRead, PgInventoryTransitRead, TransitDetailRequest,
 };
+use erpx_inventory_server::public::transfer_record_purchase::{
+    TransferRecordActor, transfer_source_read_scope_records_enforced,
+};
+use sqlx::Row;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use serde_json::json;
@@ -256,6 +260,107 @@ pub(super) async fn detail_and_source(pool: &DatabasePool, headers: &HeaderMap) 
     .await
     .expect("delivery-mode-mismatched transit purchase source returns no rows");
     assert_eq!(delivery_mode_mismatch["rows"], json!([]));
+
+    workspace_record_scope(pool).await;
+}
+
+async fn scope_top_id(pool: &DatabasePool, actor: &TransferRecordActor) -> String {
+    let (where_sql, binds) = transfer_source_read_scope_records_enforced(actor);
+    assert_eq!(where_sql.matches('?').count(), binds.len());
+    let mut numbered = String::new();
+    let mut bind = 2usize;
+    for ch in where_sql.chars() {
+        if ch == '?' {
+            numbered.push('$');
+            numbered.push_str(&bind.to_string());
+            bind += 1;
+        } else {
+            numbered.push(ch);
+        }
+    }
+    let sql = format!(
+        "SELECT id FROM workspace_records WHERE company_id=$1 AND {numbered} ORDER BY updated_at DESC LIMIT 1"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind("company-1");
+    for bind in &binds {
+        query = query.bind(bind.as_deref());
+    }
+    let row = query
+        .fetch_one(pool.raw())
+        .await
+        .expect("workspace record scope query returns the top row");
+    row.get::<String, _>(0)
+}
+
+pub(super) async fn workspace_record_scope(pool: &DatabasePool) {
+    let mut seed = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,source,version,scope_kind,scope_node_id)VALUES('assignment-g15a','user-1','guard_full','[]','company-1','branch-1',0,9007199254740991,NULL,'manual',1,'holding',NULL);\
+         INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,created_by,updated_by,created_at,updated_at)VALUES('inventory','record-shared-g15a','transfers','Shared Stock reference','','draft','{}','company-1','user-1','user-1',1700000000100,1700000000100);\
+         INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,created_by,updated_by,created_at,updated_at)VALUES('inventory','transfer-1','transfers','Private approved warehouse transfer','','draft','{}','company-1','user-1','user-1',1700000000200,1700000000200);\
+         INSERT INTO workspace_records(module_id,id,section_id,title,description,status,fields_json,company_id,created_by,updated_by,created_at,updated_at)VALUES('inventory','transit-1','transfers','Private warehouse transit','','draft','{}','company-1','user-1','user-1',1700000000300,1700000000300);",
+    )
+    .execute(&mut *seed)
+    .await
+    .unwrap();
+    seed.commit().await.unwrap();
+
+    let actor = TransferRecordActor {
+        company_id: "company-1".to_owned(),
+        branch_id: None,
+        department_id: None,
+        assignment_id: "assignment-g15a".to_owned(),
+        user_id: "user-1".to_owned(),
+        role: "guard_full".to_owned(),
+        permissions: vec!["inventory.read".to_owned()],
+    };
+    assert_eq!(
+        scope_top_id(pool, &actor).await,
+        "record-shared-g15a",
+        "enforced without supply grant keeps only the shared row"
+    );
+
+    let mut grant_seed = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at)VALUES('company-1','supply',1,'active',0,9007199254740991,1,'Fixture purchase','Fixture evidence',1700000000000);\
+         INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT 'grant-g15a-'||package_id,'company-1',package_id,'fixture-a','fixture-hash',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),1700000000000 FROM company_package_grants WHERE company_id='company-1' AND package_id='supply';",
+    )
+    .execute(&mut *grant_seed)
+    .await
+    .unwrap();
+    grant_seed.commit().await.unwrap();
+    assert_eq!(
+        scope_top_id(pool, &actor).await,
+        "transit-1",
+        "active supply grant exposes the private transit row"
+    );
+
+    let mut drain_seed = pool.raw().begin().await.unwrap();
+    sqlx::raw_sql(
+        "UPDATE company_package_grants SET state='draining',version=version+1,updated_at=1700000001000 WHERE company_id='company-1' AND package_id='supply';\
+         INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT 'draining-g15a-'||package_id,'company-1',package_id,'fixture-a','fixture-draining',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),1700000001000 FROM company_package_grants WHERE company_id='company-1' AND package_id='supply';",
+    )
+    .execute(&mut *drain_seed)
+    .await
+    .unwrap();
+    drain_seed.commit().await.unwrap();
+    assert_eq!(
+        scope_top_id(pool, &actor).await,
+        "transit-1",
+        "draining supply grant retains the private transit history row"
+    );
+
+    sqlx::query(
+        "UPDATE assignments SET revoked_at=floor(extract(epoch FROM clock_timestamp())*1000)::bigint,version=version+1 WHERE id='assignment-g15a'",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(
+        scope_top_id(pool, &actor).await,
+        "record-shared-g15a",
+        "revoked assignment returns to the shared row only"
+    );
 }
 
 pub(super) async fn seed_detail(pool: &DatabasePool) {

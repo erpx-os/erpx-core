@@ -5871,3 +5871,142 @@ async fn supply_transit_outstanding_read_shape_through_partial_receipt_and_revie
     })
     .await;
 }
+
+async fn finance_supply_outstanding_g18a(pool: &DatabasePool) -> (usize, String) {
+    use erpx_finance_server::public::finance_actor_context::FinanceActorContext;
+    use erpx_finance_server::public::finance_owner_write_http::{
+        FinancePlanExecutePort, FinancePlanExecuteRequest,
+    };
+    use erpx_finance_server::public::finance_plan_execute::PgFinancePlanExecutor;
+    use erpx_finance_server::public::native_finance_read::read_statement;
+
+    let statement = read_statement("finance_rd_supply_package_obligations")
+        .expect("finance supply obligations registry kind resolves by literal");
+    assert_eq!(statement.bind_count, 4);
+    let values = vec![
+        serde_json::json!("company"),
+        serde_json::json!(true),
+        serde_json::json!(false),
+        serde_json::json!(false),
+    ];
+    let headers = axum::http::HeaderMap::new();
+    let result = PgFinancePlanExecutor::new(pool.clone())
+        .execute_plan(FinancePlanExecuteRequest {
+            host: "acme.example.test",
+            holding_slug: "acme",
+            headers: &headers,
+            kind: "finance_rd_supply_package_obligations",
+            sql: statement.sql,
+            values: &values,
+            actor: FinanceActorContext::new(
+                "fixture-a",
+                "finance-fixture-a",
+                "company",
+                None,
+                None,
+                vec!["finance.read".to_owned()],
+            ),
+        })
+        .await
+        .expect("finance registry read through finance executor");
+    let rows = result["rows"].as_array().expect("registry rows array");
+    let outstanding = rows
+        .iter()
+        .filter(|row| row["pending"] != serde_json::json!(false))
+        .count();
+    let facts = rows
+        .iter()
+        .map(|row| {
+            format!(
+                "{}:{}:pending={}",
+                row["kind"].as_str().unwrap_or("?"),
+                row["id"].as_str().unwrap_or("?"),
+                row["pending"]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    (outstanding, facts)
+}
+
+#[tokio::test]
+async fn transit_loss_finance_supply_outstanding_zero_through_partial_receipt_and_reviewed_loss() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let (outstanding_before, facts_before) = finance_supply_outstanding_g18a(pool).await;
+        assert_eq!(
+            outstanding_before, 0,
+            "finance registry outstanding before transit: {facts_before}"
+        );
+        let router = loss_fixture_router(&p).await;
+        let third_token = seed_third_finance_actor(&p).await;
+        let (status, dispatched) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{dispatched}");
+        let (status, received) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/receive",
+            "g18a-receive-one",
+            r#"{"expectedVersion":2,"date":"2026-11-14","evidence":"Actual independent receiving observes one original carton","attachmentSetIds":[],"lines":[{"lineId":"transit-line-proof","quantity":"1"}]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "partial receive: {received}");
+        seed_loss_evidence_set(pool, "g18a-set-1", "g18a-upload-1", "g18a-file-1", "g18a-link-1", 3).await;
+        let (status, loss) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            "/api/v1/holdings/acme/stock-transit/transit-proof/loss",
+            "g18a-loss-request",
+            r#"{"expectedVersion":3,"date":"2026-11-14","lineId":"transit-line-proof","quantity":"1","evidence":"Actual carrier evidence confirms one original missing carton","attachmentSetIds":["g18a-set-1"]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "loss request: {loss}");
+        let proposal_id = loss["data"]["proposalId"].as_str().unwrap().to_owned();
+        let (status, approved) = post_token(
+            &router,
+            &third_token,
+            "finance-fixture-c",
+            None,
+            "/api/v1/holdings/acme/stock-transit/transit-proof/decide-loss",
+            "g18a-loss-approve",
+            &serde_json::json!({
+                "expectedVersion": 4,
+                "date": "2026-11-14",
+                "proposalId": proposal_id,
+                "decision": "approve",
+                "periodId": "period-transfer",
+                "expenseAccountId": "expense",
+                "evidence": "Actual independent Finance approves original captured lost value"
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "independent approve: {approved}");
+        let journal_id = approved["data"]["journalId"].as_str().unwrap().to_owned();
+        assert_eq!(loss_journal_count(pool, &proposal_id).await, 1);
+        assert_eq!(
+            loss_journal_lines(pool, &journal_id).await,
+            vec![
+                ("expense".to_owned(), 1_000, 0),
+                ("account-1".to_owned(), 0, 1_000)
+            ]
+        );
+        let (outstanding_after, facts_after) = finance_supply_outstanding_g18a(pool).await;
+        assert_eq!(
+            outstanding_after, 0,
+            "finance registry outstanding after partial receipt and reviewed loss: {facts_after}"
+        );
+        assert_eq!(
+            residual_transit_state(pool).await,
+            ("completed".to_owned(), 5)
+        );
+        assert_eq!(stock(pool, "warehouse-two").await, (1_000, 1_000));
+        assert_eq!(stock(pool, "warehouse").await, (5_000, 5_000));
+    })
+    .await;
+}
