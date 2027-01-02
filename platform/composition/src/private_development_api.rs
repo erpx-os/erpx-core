@@ -1530,6 +1530,7 @@ pub struct DevelopmentApiConfiguration {
     support_evidence_writes: Vec<(HoldingId, CompanyId)>,
     field_service_reads: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     inventory_availability_reads: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+    synthetic_tls_fixture: bool,
     field_service_workspace_reads: BTreeSet<HoldingId>,
     field_service_parts_posting_setups: BTreeSet<HoldingId>,
     field_service_parts_prerequisites: BTreeSet<HoldingId>,
@@ -2666,6 +2667,14 @@ impl DevelopmentApiConfiguration {
         profile: Profile,
         browser_run: Option<&str>,
     ) -> Result<Self, &'static str> {
+        Self::parse_profile_with_browser_run_inner(json, profile, browser_run, false)
+    }
+    fn parse_profile_with_browser_run_inner(
+        json: &str,
+        profile: Profile,
+        browser_run: Option<&str>,
+        synthetic_tls_fixture: bool,
+    ) -> Result<Self, &'static str> {
         if json.len() > 32 * 1024 {
             return Err("PRIVATE_API_CONFIGURATION_INVALID");
         }
@@ -2744,6 +2753,28 @@ impl DevelopmentApiConfiguration {
         let contributor = doc.account_host == "account.erpx.localhost:3443";
         let browser_loopback = doc.account_host.ends_with(".erpxbrowser.test:3102")
             || doc.account_host.ends_with(".erpxbrowser.test:3103");
+        if synthetic_tls_fixture
+            && (profile != Profile::Development
+                || doc.account_host != "account.erpxbrowser.test:3102"
+                || doc.listen != "127.0.0.1:3102"
+                || !doc.product_origins.is_empty()
+                || doc.holdings.len() != 3
+                || ![
+                    ("h001", "acme", "acme.erpxbrowser.test:3102"),
+                    ("h002", "northstar", "northstar.erpxbrowser.test:3102"),
+                    ("h003", "erpx", "admin.erpxbrowser.test:3102"),
+                ]
+                .iter()
+                .all(|(holding_id, slug, host)| {
+                    doc.holdings.iter().any(|holding| {
+                        holding.holding_id == *holding_id
+                            && holding.slug == *slug
+                            && holding.host == *host
+                    })
+                }))
+        {
+            return Err("SYNTHETIC_TLS_FIXTURE_CONFIGURATION_INVALID");
+        }
         if doc.version != 1
             || doc.mode != expected_mode
             || doc.transport != "direct-loopback"
@@ -2904,7 +2935,11 @@ impl DevelopmentApiConfiguration {
         {
             scoped_names.insert(name.to_owned());
         }
-        let origin_scheme = if browser_loopback { "http" } else { "https" };
+        let origin_scheme = if synthetic_tls_fixture || !browser_loopback {
+            "https"
+        } else {
+            "http"
+        };
         let mut origins = Vec::new();
         for h in doc.holdings {
             let holding_id =
@@ -3570,6 +3605,11 @@ impl DevelopmentApiConfiguration {
                 }
             }
         }
+        let inv_exact = doc.inventory_availability_reads.as_ref().is_some_and(|reads| {
+            reads.len() == 1
+                && reads[0].holding_id == "h001"
+                && reads[0].company_id == "company"
+        });
         let mut inventory_availability_reads: BTreeMap<HoldingId, BTreeSet<CompanyId>> =
             BTreeMap::new();
         match doc.inventory_availability_reads {
@@ -3973,6 +4013,9 @@ impl DevelopmentApiConfiguration {
             && doc.account_bootstrap
             && finance_journal_reads.is_empty()
             && field_service_reads.is_empty()
+            && !(synthetic_tls_fixture
+                && matches!(profile, Profile::Development)
+                && inv_exact)
         {
             return Err("PRIVATE_API_FINANCE_CONFIGURATION_INVALID");
         }
@@ -4391,6 +4434,7 @@ impl DevelopmentApiConfiguration {
             support_evidence_writes,
             field_service_reads,
             inventory_availability_reads,
+            synthetic_tls_fixture,
             field_service_workspace_reads,
             field_service_parts_posting_setups,
             field_service_parts_prerequisites,
@@ -4420,7 +4464,7 @@ impl DevelopmentApiConfiguration {
             commercial_package_grants,
             account_security_keys,
             directory,
-            local_health: profile == Profile::Test,
+            local_health: profile == Profile::Test || synthetic_tls_fixture,
             installation: None,
             supplementary_menu_extension_fields,
             #[cfg(feature = "existing-business")]
@@ -6754,6 +6798,7 @@ impl LocalApiConfiguration {
                 BTreeSet::from([CompanyId::new("local-co")
                     .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
             )]),
+            synthetic_tls_fixture: false,
             field_service_workspace_reads: BTreeSet::from([holding_id.clone()]),
             field_service_parts_posting_setups: BTreeSet::new(),
             field_service_parts_prerequisites: BTreeSet::new(),
@@ -31047,6 +31092,47 @@ if !finance_payment_export_targets.is_empty() {
             );
         }
     }
+    let inventory_holding = |holding_id: &HoldingId, transit_company: Option<CompanyId>| {
+        use erpx_inventory_server::public::native_transit_reads::{TransitAuthority, TransitTarget};
+
+        let index = config
+            .holdings
+            .iter()
+            .position(|h| &h.registration.holding_id == holding_id)
+            .ok_or("PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?;
+        let holding = &config.holdings[index];
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                pools[0].clone(),
+                pools[index + 1].clone(),
+                holding_id.clone(),
+                (*config.policy).clone(),
+                clock.clone(),
+                config.holdings_registry.clone(),
+            )
+            .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?,
+        );
+        let mut authority = InventoryReadAuthority::new(
+            config.policy.clone(),
+            authorizer.clone(),
+            holding_id.clone(),
+            Arc::new(FieldServiceReadScopeHeaders),
+            "inventory/transit",
+            "INVENTORY_TRANSIT_SCOPE_REQUIRED",
+            "INVENTORY_TRANSIT_READ_UNAVAILABLE",
+            "The native Inventory transit reader is unavailable.",
+        );
+        authority.transit_company = transit_company;
+        let transit_target = (
+            TransitTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+            },
+            pools[index + 1].clone(),
+            Arc::new(authority) as Arc<dyn TransitAuthority>,
+        );
+        Ok::<_, &'static str>((index, authorizer, transit_target))
+    };
     if !config.field_service_reads.is_empty() || !config.finance_journal_reads.is_empty() {
         let catalogue = Arc::new(
             current_package_catalogue()
@@ -31606,23 +31692,8 @@ if !finance_payment_export_targets.is_empty() {
             let mut transit_read_targets = Vec::new();
             let mut transfer_list_targets = Vec::new();
             for (holding_id, companies) in &inventory_companies {
-                let index = config
-                    .holdings
-                    .iter()
-                    .position(|h| &h.registration.holding_id == holding_id)
-                    .ok_or("PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?;
+                let (index, authorizer, transit_read_target) = inventory_holding(holding_id, None)?;
                 let holding = &config.holdings[index];
-                let authorizer = Arc::new(
-                    HoldingWorkAuthorizer::new(
-                        pools[0].clone(),
-                        pools[index + 1].clone(),
-                        holding_id.clone(),
-                        (*config.policy).clone(),
-                        clock.clone(),
-                        config.holdings_registry.clone(),
-                    )
-                    .map_err(|_| "PRIVATE_API_INVENTORY_AVAILABILITY_CONFIGURATION_INVALID")?,
-                );
                 let mut initial_commands: Vec<(
                     CompanyId,
                     Arc<InventoryCountCommand<SharedClock>>,
@@ -31817,23 +31888,7 @@ if !finance_payment_export_targets.is_empty() {
                         },
                     );
                 }
-                transit_read_targets.push((
-                    erpx_inventory_server::public::native_transit_reads::TransitTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                    },
-                    pools[index + 1].clone(),
-                    Arc::new(InventoryReadAuthority::new(
-                        config.policy.clone(),
-                        authorizer.clone(),
-                        holding_id.clone(),
-                        Arc::new(FieldServiceReadScopeHeaders),
-                        "inventory/transit",
-                        "INVENTORY_TRANSIT_SCOPE_REQUIRED",
-                        "INVENTORY_TRANSIT_READ_UNAVAILABLE",
-                        "The native Inventory transit reader is unavailable.",
-                    )) as Arc<dyn erpx_inventory_server::public::native_transit_reads::TransitAuthority>,
-                ));
+                transit_read_targets.push(transit_read_target);
                 transfer_list_targets.push((
                     erpx_inventory_server::public::native_transfer_list::TransferTarget {
                         host: holding.host.clone(),
@@ -34046,8 +34101,23 @@ if !finance_payment_export_targets.is_empty() {
             FinanceExpansionReads(expansion_pools),
         )),
     );
-    let router =
-        crate::native_lane_mounts::mount(router, config, pools, holding_product_pools)?;
+    let router = if config.synthetic_inventory_fixture() {
+        let (holding_id, company) = config
+            .inventory_availability_reads
+            .iter()
+            .next()
+            .and_then(|(holding, companies)| companies.first().map(|company| (holding, company)))
+            .ok_or("PRIVATE_API_INVENTORY_TRANSIT_CONFIGURATION_INVALID")?;
+        let (_, _, target) = inventory_holding(holding_id, Some(company.clone()))?;
+        router.merge(
+            erpx_inventory_server::public::native_transit_reads::router_for_holdings_with_authority(
+                vec![target],
+            )
+            .map_err(|_| "PRIVATE_API_INVENTORY_TRANSIT_CONFIGURATION_INVALID")?,
+        )
+    } else {
+        crate::native_lane_mounts::mount(router, config, pools, holding_product_pools)?
+    };
     let pms_night_worker = pms_night_jobs::register(pms_night_targets);
     let router = gate_inside_boundary(router, state, schema_gate);
     Ok(CheckedAssembly {
@@ -39857,6 +39927,7 @@ async fn boundary(State(state): State<Arc<Boundary>>, request: Request, next: Ne
     }))
 }
 pub(crate) struct InventoryReadAuthority {
+    transit_company: Option<CompanyId>,
     policy: Arc<AccountPolicy>,
     authorizer: Arc<HoldingWorkAuthorizer>,
     holding_id: HoldingId,
@@ -40111,6 +40182,7 @@ impl InventoryReadAuthority {
         unavailable_message: &'static str,
     ) -> Self {
         Self {
+            transit_company: None,
             policy,
             authorizer,
             holding_id,
@@ -40218,7 +40290,17 @@ impl erpx_inventory_server::public::native_transit_reads::TransitAuthority
         host: &'a str,
         headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
     ) -> erpx_inventory_server::public::native_transit_reads::TransitAuthorityFuture<'a> {
-        Box::pin(async move { self.resolve_actor(host, headers).await })
+        Box::pin(async move {
+            let actor = self.resolve_actor(host, headers).await?;
+            if self
+                .transit_company
+                .as_ref()
+                .is_some_and(|company| company.as_str() != actor.company.as_str())
+            {
+                return Err(inventory_read_scope(self.scope_code));
+            }
+            Ok(actor)
+        })
     }
 }
 
@@ -41337,6 +41419,7 @@ mod edge_identity;
 mod bundle;
 #[cfg(all(feature = "business-http", feature = "private-field-api"))]
 pub use bundle::transit_browser_bundle_router;
+mod synthetic;
 #[cfg(feature = "existing-business")]
 mod portal_evidence;
 mod pms_night_jobs;
