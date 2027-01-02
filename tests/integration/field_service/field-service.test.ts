@@ -542,8 +542,11 @@ it('Service fresh mapping preserves independently approved Sales defaults includ
 // socket/definitions. No simulated readiness, scan result or installed setting.
 const serviceScannerEnvironment=attachmentToolEnvironment(process.cwd());
 beforeEach(()=>{
- vi.stubEnv('ERPX_CLAMD_SOCKET',serviceScannerEnvironment.ERPX_CLAMD_SOCKET);
- vi.stubEnv('ERPX_CLAMAV_DATABASE_DIR',serviceScannerEnvironment.ERPX_CLAMAV_DATABASE_DIR);
+ const clamdSocket='ERPX_CLAMD_SOCKET' in serviceScannerEnvironment?serviceScannerEnvironment.ERPX_CLAMD_SOCKET:undefined;
+ vi.stubEnv('ERPX_CLAMD_SOCKET',typeof clamdSocket==='string'?clamdSocket:undefined);
+ const clamavDatabaseDir='ERPX_CLAMAV_DATABASE_DIR' in serviceScannerEnvironment?serviceScannerEnvironment.ERPX_CLAMAV_DATABASE_DIR:undefined;
+ if(typeof clamavDatabaseDir!=='string')throw new Error('Actual ClamAV database directory required');
+ vi.stubEnv('ERPX_CLAMAV_DATABASE_DIR',clamavDatabaseDir);
 });
 
 it('runs agreement, dispatch, parts, exception, customer sign-off and independent billing release',async()=>{
