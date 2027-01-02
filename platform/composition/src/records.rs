@@ -3095,7 +3095,7 @@ async fn benefit_point_gate(
     module_id: &str,
     id: &str,
 ) -> Result<PointGate, BusinessError> {
-    use erpx_benefits_server::public::native_owner_read_sql as benefits_read;
+    use erpx_benefits_server::public::owner_read_sql as benefits_read;
     let mode = package_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?;
     if mode == PackageEnforcementMode::Disabled {
         return Ok(PointGate::Admit);

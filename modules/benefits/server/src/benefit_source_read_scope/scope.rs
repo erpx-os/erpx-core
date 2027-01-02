@@ -8,7 +8,7 @@
 //! `benefitSourceReadScope` (lines 42-45) returns it as
 //! `{where, args}`. The SQL text itself is the registered owner
 //! literal (`benefits_rd_scope_fragment_<surface>_*` in
-//! `native_owner_read_sql`, surfaces `records` / `staff` / `inbox`);
+//! `owner_read_sql`, surfaces `records` / `staff` / `inbox`);
 //! these fns port the fact computation, the kind selection and the
 //! bind order, mirroring the retained `visible()` order:
 //! branch/department, current-assignment args, role/company,
@@ -49,7 +49,7 @@
 //! +4 with an HR appointment version (`None` = TS `undefined`, arm
 //! skipped). Integer pins bind as decimal text (`None` = SQL NULL).
 
-use crate::native_owner_read_sql::reads::{plan_eng_statement, read_statement};
+use crate::owner_read_sql::reads::{plan_eng_statement, read_statement};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 
@@ -305,7 +305,7 @@ pub fn benefit_source_read_scope_inbox(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_owner_read_sql::reads::{
+    use crate::owner_read_sql::reads::{
         RD_SCOPE_FRAGMENT_ENG_RECORDS_PERM_REV_AUTH_HR,
         RD_SCOPE_FRAGMENT_RECORDS_PERM_NOREV_NOAUTH_NOHR,
         RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_AUTH_HR, eng_statement,

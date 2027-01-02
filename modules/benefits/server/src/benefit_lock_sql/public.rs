@@ -1,4 +1,4 @@
-pub use crate::native_benefit_lock_sql::locks::{
+pub use crate::benefit_lock_sql::locks::{
     LK_PACKAGE_OBLIGATIONS_SHARE, LK_PEOPLE_PACKAGE_OBLIGATIONS_SHARE,
     LK_SOURCE_READ_SHARE_ROW_EXCLUSIVE, LOCKS, NativeBenefitLockStatement, lock_statement,
 };

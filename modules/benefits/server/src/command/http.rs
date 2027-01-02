@@ -9,14 +9,14 @@ use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, routing::post, serde_json,
 };
-use crate::native_benefit_lock_sql::locks::lock_statement;
+use crate::benefit_lock_sql::locks::lock_statement;
 use crate::benefits_plan_execute::execute::{PlanDispatch, command_plan_executes};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use crate::benefit_source_read_scope::scope::{
     BenefitSourceReadScopeActor, BenefitSourceReadScopeAuthority, benefit_source_read_scope_inbox,
     benefit_source_read_scope_records, benefit_source_read_scope_staff,
 };
-use crate::native_owner_read_sql::reads::{is_eng, plan_eng_statement, read_statement, write_statement};
+use crate::owner_read_sql::reads::{is_eng, plan_eng_statement, read_statement, write_statement};
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind};
 use std::collections::BTreeMap;
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -492,11 +492,11 @@ async fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_benefit_lock_sql::locks::{
+    use crate::benefit_lock_sql::locks::{
         LK_PACKAGE_OBLIGATIONS_SHARE, LK_PEOPLE_PACKAGE_OBLIGATIONS_SHARE,
         LK_SOURCE_READ_SHARE_ROW_EXCLUSIVE,
     };
-    use crate::native_owner_read_sql::reads::{
+    use crate::owner_read_sql::reads::{
         GUARD_ATTACHMENT_PLAN_VERSION, RD_ATTACHMENT_BENEFIT_DEPENDENTS,
         RD_ATTACHMENT_BENEFIT_ELECTIONS, RD_EXEC_METRIC_ACTIVE_ELECTIONS_SOURCE_ENG_PERM_AUTH_HR_REV,
         RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN, RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR,

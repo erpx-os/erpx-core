@@ -1,5 +1,5 @@
 //! Public surface for the native Benefits owner read plans.
-pub use crate::native_owner_read_sql::reads::{
+pub use crate::owner_read_sql::reads::{
     NativeBenefitEngStatement, NativeBenefitReadStatement, WRITE_ATTACHMENT_VERSION_STEP_DEPENDENT,
     WRITE_ATTACHMENT_VERSION_STEP_ELECTION, WRITE_ATTACHMENT_VERSION_STEP_PLAN, eng_statement,
     is_eng, plan_eng_statement, read_statement, write_statement, RD_NATIVE_SOURCE_PROBE,

@@ -3276,16 +3276,16 @@ pub fn mount(
             }
         }
     }
-    // Benefits lane 32: released payroll inputs.
+    // Benefits payroll inputs: released payroll inputs.
     router = router.merge(
-        erpx_benefits_server::public::native_lane_32::router_for_holdings(
+        erpx_benefits_server::public::payroll_inputs::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_benefits_server::public::native_lane_32::LaneTarget {
+                        erpx_benefits_server::public::payroll_inputs::LaneTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
@@ -3350,14 +3350,14 @@ pub fn mount(
 
     // Benefits: native settlement event history.
     router = router.merge(
-        erpx_benefits_server::public::native_settlement_events::router_for_holdings(
+        erpx_benefits_server::public::settlement_events::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_benefits_server::public::native_settlement_events::LaneTarget {
+                        erpx_benefits_server::public::settlement_events::LaneTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),

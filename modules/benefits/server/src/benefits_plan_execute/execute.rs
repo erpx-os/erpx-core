@@ -1,8 +1,8 @@
 use crate::command::http::{
     BenefitsPlanExecuteFuture, BenefitsPlanExecutePort, BenefitsPlanExecuteRequest,
 };
-use crate::native_benefit_lock_sql::locks::lock_statement;
-use crate::native_owner_read_sql::reads::{
+use crate::benefit_lock_sql::locks::lock_statement;
+use crate::owner_read_sql::reads::{
     is_eng, plan_eng_statement, read_statement, write_statement,
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -492,8 +492,8 @@ impl BenefitsPlanExecutePort for PlanDispatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_benefit_lock_sql::locks::LK_PACKAGE_OBLIGATIONS_SHARE;
-    use crate::native_owner_read_sql::reads::{
+    use crate::benefit_lock_sql::locks::LK_PACKAGE_OBLIGATIONS_SHARE;
+    use crate::owner_read_sql::reads::{
         GUARD_ATTACHMENT_PLAN_VERSION, GUARD_PAYROLL_INPUT_COUNT, RD_ATTACHMENT_BENEFIT_DEPENDENTS,
         RD_EXEC_METRIC_PUBLISHED_PLANS_OPEN, RD_SCOPE_FRAGMENT_RECORDS_PERM_REV_NOAUTH_NOHR,
         RD_WORKSPACE_RECORD_ENG_PERM_REV_NOAUTH_NOHR, WRITE_ATTACHMENT_VERSION_STEP_PLAN,

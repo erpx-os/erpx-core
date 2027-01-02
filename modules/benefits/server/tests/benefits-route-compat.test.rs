@@ -22,11 +22,11 @@ use erpx_benefits_server::public::executive_evidence::{
     BenefitsExecutiveEvidenceHttpResponse, BenefitsExecutiveEvidenceHttpTarget,
     benefits_executive_evidence_http_router,
 };
-use erpx_benefits_server::public::native_lane_32::{
+use erpx_benefits_server::public::payroll_inputs::{
     LaneTarget as PayrollLaneTarget, PayrollInputFact, PayrollInputRead, PayrollInputReadFuture,
     PayrollInputsRequest, router_with_reader as payroll_router_with_reader,
 };
-use erpx_benefits_server::public::native_settlement_events::{
+use erpx_benefits_server::public::settlement_events::{
     LaneTarget as SettlementLaneTarget, SettlementEventFact, SettlementEventRead,
     SettlementEventsFuture, SettlementEventsRequest,
     router_with_reader as settlement_router_with_reader,

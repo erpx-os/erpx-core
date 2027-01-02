@@ -1,4 +1,4 @@
-//! Native migration lane 32 for Benefits.
+//! Payroll inputs for Benefits.
 //!
 //! The owner executes the released payroll-input read with sqlx behind an
 //! owner-local axum router. The retained TypeScript adapters are thin clients:
