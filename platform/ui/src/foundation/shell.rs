@@ -41,6 +41,7 @@ use super::inbox::{Filter, inbox_view, wire_rows};
 use super::it::{ItPanel, live_it_port};
 use super::legal::{LegalPanel, fallback_href, legal_window_href, live_legal_port};
 use super::manufacturing::{ManufacturingPanel, live_manufacturing_port};
+use super::people::{PeoplePanel, live_people_port};
 use super::pms::{PmsPanel, live_pms_port};
 use super::portal::{
     LegalPortalPanel, PortalPanel, live_legal_portal_port, marketing_asset_from_route,
@@ -60,14 +61,14 @@ use super::support::{SupportPanel, live_support_port};
 use super::{
     AccountEntry, AccountPanel, AdminPanel, CSS, CommercialPanel, DRAWER_CANCEL_ID,
     DRAWER_CLOSE_ID, DRAWER_DONE_ID, DRAWER_RETRY_ID, InboxEntry, InboxState, InsightsEntry,
-    LINK_DEEP_TEXT, LearnPanel, PeoplePanel, QualityPanel, REVIEW_ID, RecordDetailsEntry,
+    LINK_DEEP_TEXT, LearnPanel, QualityPanel, REVIEW_ID, RecordDetailsEntry,
     RecruitPanel, SIGN_IN_TEXT, ServicePanel, StripeEntry, SupplyPanel, TASKS_ID, TASK_GONE_TEXT,
     TasksEntry, account_entry, admin_operations_route, apply_company_selector, apps_seed,
     complete_task, defer_after_paints, denied_area, denied_line, denied_link,
     denied_rows_closed, denied_selection, draft_sync, finance_record, held_for_snapshot,
     inbox_entry, inbox_notice, inbox_raw_route, inbox_seed, insights_entry, insights_seed,
     landing, live_account_port, live_admin_port, live_commercial_port, live_learn_port,
-    live_people_port, live_portal_port, live_quality_port, live_recruit_port, live_service_port,
+    live_portal_port, live_quality_port, live_recruit_port, live_service_port,
     live_session_port, live_supply_port, manufacturing_record, nav_items, record_details_entry,
     recruit_record, refresh_context_task,
     refresh_inbox_task, refresh_task, sales_record_scoped, save_choice, service_record,
