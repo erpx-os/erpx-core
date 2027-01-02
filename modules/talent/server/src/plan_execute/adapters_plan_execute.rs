@@ -1,11 +1,11 @@
-use crate::native_talent_read_sql::adapters_native_talent_read_sql::{
+use crate::talent_read_sql::adapters_native_talent_read_sql::{
     guard_condition, read_statement, witness_guard_condition,
 };
-use crate::native_talent_read_sql::adapters_native_talent_write_sql::write_statement;
+use crate::talent_read_sql::adapters_native_talent_write_sql::write_statement;
 use crate::requisition::adapters_requisition_http::{
     TalentPlanExecuteFuture, TalentPlanExecutePort, TalentPlanExecuteRequest,
 };
-use crate::native_talent_evidence::domain_native_talent_exec::EVIDENCE_ACTOR_AUTHORITY_SQL;
+use crate::talent_evidence::domain_native_talent_exec::EVIDENCE_ACTOR_AUTHORITY_SQL;
 use crate::requisition::domain_requisition::request_invalid;
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
 use erpx_platform_runtime_server::public::postgres::{
@@ -769,7 +769,7 @@ mod tests {
 
     #[test]
     fn every_registered_kind_resolves_with_exact_arity() {
-        use crate::native_talent_read_sql::adapters_native_talent_read_sql::{
+        use crate::talent_read_sql::adapters_native_talent_read_sql::{
             all_guards, all_read_statements, all_witness_guards,
         };
         let statements = all_read_statements();

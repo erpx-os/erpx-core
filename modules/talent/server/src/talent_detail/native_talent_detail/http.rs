@@ -5,11 +5,11 @@
 //! the complete detail payload. Target, host and scope isolation follow the
 //! other mounted Talent owner routes.
 
-use crate::native_talent_detail::native_talent_detail::postgres::PgTalentDetailRead;
-use crate::native_talent_detail::application_native_talent_detail::{
+use crate::talent_detail::native_talent_detail::postgres::PgTalentDetailRead;
+use crate::talent_detail::application_native_talent_detail::{
     TalentDetailHandler, TalentDetailPurchases, TalentDetailQuery, TalentDetailRead,
 };
-use crate::native_talent_detail::domain_native_talent_detail::{MAX_IDENTIFIER, invalid};
+use crate::talent_detail::domain_native_talent_detail::{MAX_IDENTIFIER, invalid};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, header, routing::get, serde_json,
@@ -281,7 +281,7 @@ async fn read_detail(
             .detail
             .handle(query)
             .await?
-            .ok_or_else(crate::native_talent_detail::domain_native_talent_detail::application_not_found)?;
+            .ok_or_else(crate::talent_detail::domain_native_talent_detail::application_not_found)?;
         let body = serde_json::to_value(&detail).map_err(|_| {
             BusinessError::new(
                 FailureKind::Unavailable,
@@ -301,8 +301,8 @@ async fn read_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_talent_detail::application_native_talent_detail::TalentDetailReadFuture;
-    use crate::native_talent_detail::domain_native_talent_detail::TalentDetail;
+    use crate::talent_detail::application_native_talent_detail::TalentDetailReadFuture;
+    use crate::talent_detail::domain_native_talent_detail::TalentDetail;
     use erpx_platform_runtime_server::public::http_support::serve;
     use serde_json::json;
 

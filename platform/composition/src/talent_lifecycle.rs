@@ -242,7 +242,7 @@ impl TalentDetailPurchaseResolver {
     }
 }
 
-impl erpx_talent_server::public::native_talent_detail::TalentDetailPurchases
+impl erpx_talent_server::public::talent_detail::TalentDetailPurchases
     for TalentDetailPurchaseResolver
 {
     fn purchases<'a>(
@@ -250,7 +250,7 @@ impl erpx_talent_server::public::native_talent_detail::TalentDetailPurchases
         company_id: &'a str,
         now_ms: i64,
         connection: &'a mut PgConnection,
-    ) -> erpx_talent_server::public::native_talent_detail::TalentDetailReadFuture<
+    ) -> erpx_talent_server::public::talent_detail::TalentDetailReadFuture<
         'a,
         Option<Vec<TalentPurchaseControl>>,
     > {

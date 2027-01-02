@@ -11,7 +11,7 @@
 //! never reads another owner's tables beyond the assignment/IAM
 //! witness the registered plan itself joins.
 
-use crate::native_talent_read_sql::adapters_native_talent_read_sql::{RD_WORK_APPLICATIONS, read_statement};
+use crate::talent_read_sql::adapters_native_talent_read_sql::{RD_WORK_APPLICATIONS, read_statement};
 use crate::talent_work::application_talent_work::{TalentWorkFuture, TalentWorkRead};
 use crate::requisition::domain_requisition::TalentActor;
 use crate::talent_work::domain_talent_work::{TalentWorkRow, source_invalid};
@@ -132,7 +132,7 @@ impl TalentWorkRead for PgTalentWork<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_talent_read_sql::adapters_native_talent_read_sql::RD_WORK_APPLICATIONS;
+    use crate::talent_read_sql::adapters_native_talent_read_sql::RD_WORK_APPLICATIONS;
 
     #[test]
     fn resolver_pins_the_registered_work_plan() {

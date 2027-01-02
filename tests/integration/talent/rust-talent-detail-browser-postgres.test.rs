@@ -13,7 +13,7 @@ use erpx_platform_composition::{
     talent_detail_browser::{TalentDetailBrowserTarget, talent_detail_browser_layer},
 };
 use erpx_platform_shared_server::public::{Clock, HoldingId};
-use erpx_talent_server::public::native_talent_detail::{
+use erpx_talent_server::public::talent_detail::{
     TalentDetailBrowserAuthorization, TalentDetailTarget, router_for_holdings,
 };
 use serde_json::Value;

@@ -39,7 +39,7 @@ use erpx_talent_server::public::attachment_lease::{
     LeaseError, LeaseOutcome, PortFuture, ReadDenial, ReadFault, Route, Source, TalentTarget,
     run_attachment_lease,
 };
-use erpx_talent_server::public::native_talent_read_sql::read_statement;
+use erpx_talent_server::public::talent_read_sql::read_statement;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::sync::{Arc, Mutex};
 

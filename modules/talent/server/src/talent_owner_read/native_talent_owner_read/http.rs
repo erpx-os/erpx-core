@@ -10,9 +10,9 @@
 //! own assignment/company witnesses in the binds, so no gate headers
 //! are minted or trusted here.
 
-use crate::native_talent_owner_read::native_talent_owner_read::postgres::PgTalentOwnerRead;
-use crate::native_talent_owner_read::application_native_talent_owner_read::{OwnerReadQuery, TalentOwnerRead};
-use crate::native_talent_owner_read::domain_native_talent_owner_read::{OwnerReadActor, invalid};
+use crate::talent_owner_read::native_talent_owner_read::postgres::PgTalentOwnerRead;
+use crate::talent_owner_read::application_native_talent_owner_read::{OwnerReadQuery, TalentOwnerRead};
+use crate::talent_owner_read::domain_native_talent_owner_read::{OwnerReadActor, invalid};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, post, serde_json,
@@ -272,7 +272,7 @@ async fn read_owner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_talent_owner_read::application_native_talent_owner_read::OwnerReadFuture;
+    use crate::talent_owner_read::application_native_talent_owner_read::OwnerReadFuture;
     use erpx_platform_runtime_server::public::http_support::serve;
     use serde_json::json;
 

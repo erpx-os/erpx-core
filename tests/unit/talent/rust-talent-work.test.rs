@@ -8,7 +8,7 @@
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, CompanyId, FailureKind, HoldingId, RecordId, UserId,
 };
-use erpx_talent_server::public::native_talent_read_sql::{RD_WORK_APPLICATIONS, read_statement};
+use erpx_talent_server::public::talent_read_sql::{RD_WORK_APPLICATIONS, read_statement};
 use erpx_talent_server::public::requisition::TalentActor;
 use erpx_talent_server::public::talent_work::{
     OWNER_INELIGIBLE_BLOCKER, TALENT_WORK_TYPE, TalentApplicationsPurchase, TalentWorkFuture,

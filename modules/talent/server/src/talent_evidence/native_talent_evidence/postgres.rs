@@ -5,13 +5,13 @@
 //! TypeScript prepares or executes these statements. The owner SELECTs are
 //! fixed in the domain; only validated wire facts are bound.
 
-use crate::native_talent_evidence::application_native_talent_evidence::{
+use crate::talent_evidence::application_native_talent_evidence::{
     EvidenceFuture, EvidenceQuery, TalentEvidenceRead,
 };
-use crate::native_talent_evidence::domain_native_talent_evidence::{
+use crate::talent_evidence::domain_native_talent_evidence::{
     EVIDENCE_APPLICATION_SQL, EVIDENCE_REQUISITION_SQL, EvidenceMetric, unavailable,
 };
-use crate::native_talent_evidence::domain_native_talent_exec::{EVIDENCE_ACTOR_AUTHORITY_SQL, metric_source_unavailable};
+use crate::talent_evidence::domain_native_talent_exec::{EVIDENCE_ACTOR_AUTHORITY_SQL, metric_source_unavailable};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };

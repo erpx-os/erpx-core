@@ -10,7 +10,7 @@
 //! stay registered for the caller-unit plan consumers; this owner route
 //! returns rows directly instead of another statement.
 
-use crate::native_talent_evidence::domain_native_talent_evidence::{EvidenceMetric, invalid};
+use crate::talent_evidence::domain_native_talent_evidence::{EvidenceMetric, invalid};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
 /// Parity with the retired TypeScript metric gate: enforced mode without

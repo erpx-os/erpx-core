@@ -4,7 +4,7 @@
 //! owns validation and the read-only query boundary. There is no command key
 //! and no write ledger: the read is one snapshot over the owner tables.
 
-use crate::native_talent_detail::domain_native_talent_detail::{
+use crate::talent_detail::domain_native_talent_detail::{
     TalentDetail, invalid, validate_id, validate_optional_scope,
 };
 use crate::talent_purchase::domain_talent_purchase::TalentPurchaseControl;

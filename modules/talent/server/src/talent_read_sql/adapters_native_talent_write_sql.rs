@@ -150,7 +150,7 @@ mod tests {
             );
             // The write kinds never resolve through the read registry, and the
             // read/guard kinds never resolve here: the registries stay disjoint.
-            assert!(crate::native_talent_read_sql::adapters_native_talent_read_sql::read_statement(kind).is_none());
+            assert!(crate::talent_read_sql::adapters_native_talent_read_sql::read_statement(kind).is_none());
         }
         for forged in [
             "talent_write_attachment_version_missing",

@@ -5,7 +5,7 @@
 //! and PG parity checks can assert the exact owner statement without importing
 //! adapter internals. No TypeScript consumer is removed by this facade.
 
-pub use crate::native_talent_read_sql::adapters_native_talent_read_sql::{
+pub use crate::talent_read_sql::adapters_native_talent_read_sql::{
     GD_OFFER_SOURCE_IMAGE, GD_OFFER_SOURCE_IMAGE_FILE, NativeTalentReadStatement,
     RD_APPLICATION_SOURCE_IMAGE, RD_APPLICATION_SOURCE_IMAGE_FILE, RD_CANDIDATE_EVENTS,
     RD_CANDIDATE_PRIVACY_WORKSPACE, RD_CANDIDATE_SOURCE_IMAGE, RD_CANDIDATE_SOURCE_IMAGE_FILE,

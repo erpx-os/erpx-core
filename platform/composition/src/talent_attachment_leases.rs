@@ -70,7 +70,7 @@ pub async fn lock_talent_settlement(connection: &mut PgConnection) -> Result<(),
 }
 
 pub async fn lock_talent_sources_batch(connection: &mut PgConnection) -> Result<(), Error> {
-    let fence = erpx_talent_server::public::native_talent_read_sql::read_statement(
+    let fence = erpx_talent_server::public::talent_read_sql::read_statement(
         "talent_rd_attachment_source_locks",
     )
     .ok_or_else(|| PersistenceError::new("TALENT_ATTACHMENT_LOCK_PLAN_UNAVAILABLE"))?;

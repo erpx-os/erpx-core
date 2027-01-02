@@ -26980,14 +26980,14 @@ if !finance_payment_export_targets.is_empty() {
         }
         // Talent owner-read execution (W1 allow-list, r10w36).
         router = router.merge(
-            erpx_talent_server::public::native_talent_owner_read::router_for_holdings(
+            erpx_talent_server::public::talent_owner_read::router_for_holdings(
                 config
                     .holdings
                     .iter()
                     .enumerate()
                     .map(|(i, holding)| {
                         (
-                            erpx_talent_server::public::native_talent_owner_read::TalentOwnerReadTarget {
+                            erpx_talent_server::public::talent_owner_read::TalentOwnerReadTarget {
                                 host: holding.host.clone(),
                                 holding_slug: holding.registration.slug.clone(),
                             },

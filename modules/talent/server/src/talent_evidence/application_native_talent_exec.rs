@@ -7,11 +7,11 @@
 //! adapter's owner unit, exactly as the retired TypeScript gate split
 //! its session checks from the `talent_rd_metric_*` plan reads.
 
-use crate::native_talent_evidence::application_native_talent_evidence::EvidenceRange;
-use crate::native_talent_evidence::domain_native_talent_evidence::{
+use crate::talent_evidence::application_native_talent_evidence::EvidenceRange;
+use crate::talent_evidence::domain_native_talent_evidence::{
     EvidenceMetric, invalid, validate_id, validate_optional_scope,
 };
-use crate::native_talent_evidence::domain_native_talent_exec::{MetricBreakdown, metric_source_unavailable};
+use crate::talent_evidence::domain_native_talent_exec::{MetricBreakdown, metric_source_unavailable};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -283,7 +283,7 @@ impl TalentExecHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_talent_evidence::domain_native_talent_exec::MetricBreakdown;
+    use crate::talent_evidence::domain_native_talent_exec::MetricBreakdown;
 
     #[derive(Clone)]
     struct Probe;

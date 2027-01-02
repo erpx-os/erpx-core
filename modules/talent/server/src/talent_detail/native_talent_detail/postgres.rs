@@ -5,10 +5,10 @@
 //! TypeScript prepares or executes these statements. The owner SELECTs are
 //! fixed in the domain; only validated wire facts are bound.
 
-use crate::native_talent_detail::application_native_talent_detail::{
+use crate::talent_detail::application_native_talent_detail::{
     TalentDetailPurchases, TalentDetailQuery, TalentDetailRead, TalentDetailReadFuture,
 };
-use crate::native_talent_detail::domain_native_talent_detail::{
+use crate::talent_detail::domain_native_talent_detail::{
     DETAIL_APPLICATION_SQL, DETAIL_HANDOFF_SQL, DETAIL_HISTORY_SQL, DETAIL_OFFER_RECEIPT_SQL,
     DETAIL_OFFER_SQL, DETAIL_OWNERS_SQL, DETAIL_PROPOSAL_SQL, TalentDetail, application_not_found,
     redact_erased_application, unavailable,

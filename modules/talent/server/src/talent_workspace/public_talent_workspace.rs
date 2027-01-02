@@ -19,7 +19,7 @@
 //! check and `purchases` controls) before invoking this read and
 //! surface denial as an error, never as rows.
 
-pub use crate::native_talent_read_sql::adapters_native_talent_read_sql::{
+pub use crate::talent_read_sql::adapters_native_talent_read_sql::{
     RD_RECRUITER_REFERENCES, RD_WORKSPACE_APPLICATIONS, RD_WORKSPACE_CANDIDATES,
     RD_WORKSPACE_REQUISITIONS,
 };

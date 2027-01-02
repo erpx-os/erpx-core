@@ -8,14 +8,14 @@
 //! owner variant. Non-enforced modes execute the open variant only.
 //! Every statement is a domain const; only validated wire facts bind.
 
-use crate::native_talent_evidence::native_talent_evidence::postgres::PgTalentEvidenceRead;
-use crate::native_talent_evidence::application_native_talent_evidence::EvidenceRange;
-use crate::native_talent_evidence::application_native_talent_exec::{
+use crate::talent_evidence::native_talent_evidence::postgres::PgTalentEvidenceRead;
+use crate::talent_evidence::application_native_talent_evidence::EvidenceRange;
+use crate::talent_evidence::application_native_talent_exec::{
     EvidenceCursor, EvidenceSearchQuery, MetricRows, MetricRowsQuery, TalentExecFuture,
     TalentExecRead,
 };
-use crate::native_talent_evidence::domain_native_talent_evidence::{EvidenceMetric, unavailable};
-use crate::native_talent_evidence::domain_native_talent_exec::{
+use crate::talent_evidence::domain_native_talent_evidence::{EvidenceMetric, unavailable};
+use crate::talent_evidence::domain_native_talent_exec::{
     RD_METRIC_AUTHORITY_SQL, RD_METRIC_HISTORY_SQL, evidence_variant, metric_source_unavailable,
     metric_variant,
 };

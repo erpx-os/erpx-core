@@ -488,19 +488,19 @@ async fn plan_read(
             if command.guard {
                 return Err(malformed());
             }
-            let statement = crate::native_talent_read_sql::adapters_native_talent_write_sql::write_statement(&command.kind)
+            let statement = crate::talent_read_sql::adapters_native_talent_write_sql::write_statement(&command.kind)
                 .ok_or_else(malformed)?;
             (statement.sql.to_owned(), statement.bind_count)
         } else if command.guard {
-            match crate::native_talent_read_sql::adapters_native_talent_read_sql::guard_condition(&command.kind) {
+            match crate::talent_read_sql::adapters_native_talent_read_sql::guard_condition(&command.kind) {
                 Some(guard) => (guard.condition.to_owned(), guard.bind_count),
-                None => crate::native_talent_read_sql::adapters_native_talent_read_sql::witness_guard_condition(
+                None => crate::talent_read_sql::adapters_native_talent_read_sql::witness_guard_condition(
                     &command.kind,
                 )
                 .ok_or_else(malformed)?,
             }
         } else {
-            let statement = crate::native_talent_read_sql::adapters_native_talent_read_sql::read_statement(&command.kind)
+            let statement = crate::talent_read_sql::adapters_native_talent_read_sql::read_statement(&command.kind)
                 .ok_or_else(malformed)?;
             (statement.sql.to_owned(), statement.bind_count)
         };

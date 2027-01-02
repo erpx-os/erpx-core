@@ -13,7 +13,7 @@
 //! owner's tables beyond the assignment/IAM witness the registered
 //! plans themselves join.
 
-use crate::native_talent_read_sql::adapters_native_talent_read_sql::{
+use crate::talent_read_sql::adapters_native_talent_read_sql::{
     RD_RECRUITER_REFERENCES, RD_WORKSPACE_APPLICATIONS, RD_WORKSPACE_CANDIDATES,
     RD_WORKSPACE_REQUISITIONS, read_statement,
 };

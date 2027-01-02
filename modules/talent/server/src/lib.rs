@@ -29,10 +29,10 @@
 //! merge, offer documents and the People hire intake itself remain with their
 mod attachment_lease;
 mod candidate;
-mod native_talent_detail;
-mod native_talent_evidence;
-mod native_talent_owner_read;
-mod native_talent_read_sql;
+mod talent_detail;
+mod talent_evidence;
+mod talent_owner_read;
+mod talent_read_sql;
 mod offer;
 mod plan_execute;
 mod requisition;

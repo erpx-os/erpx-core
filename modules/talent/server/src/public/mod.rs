@@ -1,9 +1,9 @@
 pub mod attachment_lease { pub use crate::attachment_lease::public_attachment_lease::*; }
 pub mod candidate { pub use crate::candidate::public_candidate::*; }
-pub mod native_talent_detail { pub use crate::native_talent_detail::public_native_talent_detail::*; }
-pub mod native_talent_evidence { pub use crate::native_talent_evidence::public_native_talent_evidence::*; }
-pub mod native_talent_owner_read { pub use crate::native_talent_owner_read::public_native_talent_owner_read::*; }
-pub mod native_talent_read_sql { pub use crate::native_talent_read_sql::public_native_talent_read_sql::*; }
+pub mod talent_detail { pub use crate::talent_detail::public_native_talent_detail::*; }
+pub mod talent_evidence { pub use crate::talent_evidence::public_native_talent_evidence::*; }
+pub mod talent_owner_read { pub use crate::talent_owner_read::public_native_talent_owner_read::*; }
+pub mod talent_read_sql { pub use crate::talent_read_sql::public_native_talent_read_sql::*; }
 pub mod offer { pub use crate::offer::public_offer::*; }
 pub mod plan_execute { pub use crate::plan_execute::public_plan_execute::*; }
 pub mod requisition { pub use crate::requisition::public_requisition::*; }

@@ -9,7 +9,7 @@
 //! LOCK TABLE fences and deferred witness guards — are not in the
 //! domain allow-list and cannot reach this port.
 
-use crate::native_talent_owner_read::domain_native_talent_owner_read::{
+use crate::talent_owner_read::domain_native_talent_owner_read::{
     OwnerReadActor, apply_actor, invalid, validate_values,
 };
 use erpx_platform_shared_server::public::BusinessError;

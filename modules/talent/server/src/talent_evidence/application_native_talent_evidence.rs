@@ -4,7 +4,7 @@
 //! owns validation and the read-only query boundary. There is no command key
 //! and no write ledger: the read is one snapshot of an owner row.
 
-use crate::native_talent_evidence::domain_native_talent_evidence::{
+use crate::talent_evidence::domain_native_talent_evidence::{
     EvidenceMetric, invalid, range_required, validate_id, validate_optional_scope,
 };
 use erpx_platform_shared_server::public::BusinessError;

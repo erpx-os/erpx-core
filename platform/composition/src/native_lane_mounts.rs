@@ -4344,15 +4344,15 @@ pub fn mount(
             .map_err(|_| "PRIVATE_API_TALENT_DETAIL_INVALID")?,
     );
     let talent_detail_router =
-        erpx_talent_server::public::native_talent_detail::router_for_holdings_with_purchases(
-            erpx_talent_server::public::native_talent_detail::TalentDetailBrowserAuthorization::authorized_by_browser_layer(),
+        erpx_talent_server::public::talent_detail::router_for_holdings_with_purchases(
+            erpx_talent_server::public::talent_detail::TalentDetailBrowserAuthorization::authorized_by_browser_layer(),
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_talent_server::public::native_talent_detail::TalentDetailTarget {
+                        erpx_talent_server::public::talent_detail::TalentDetailTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },
@@ -5363,14 +5363,14 @@ pub fn mount(
 
     // Talent: executive evidence point read.
     router = router.merge(
-        erpx_talent_server::public::native_talent_evidence::router_for_holdings(
+        erpx_talent_server::public::talent_evidence::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .enumerate()
                 .map(|(i, holding)| {
                     (
-                        erpx_talent_server::public::native_talent_evidence::TalentEvidenceTarget {
+                        erpx_talent_server::public::talent_evidence::TalentEvidenceTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },

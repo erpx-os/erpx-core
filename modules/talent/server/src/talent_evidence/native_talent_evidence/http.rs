@@ -5,15 +5,15 @@
 //! complete evidence row. Target, host and scope isolation follow the other
 //! mounted Talent owner routes.
 
-use crate::native_talent_evidence::native_talent_evidence::postgres::PgTalentEvidenceRead;
-use crate::native_talent_evidence::application_native_talent_evidence::{
+use crate::talent_evidence::native_talent_evidence::postgres::PgTalentEvidenceRead;
+use crate::talent_evidence::application_native_talent_evidence::{
     EvidenceHandler, EvidenceQuery, EvidenceRange, TalentEvidenceRead,
 };
-use crate::native_talent_evidence::application_native_talent_exec::{
+use crate::talent_evidence::application_native_talent_exec::{
     EvidenceCursor, EvidenceSearchQuery, MetricRowsQuery, TalentExecHandler, TalentExecRead,
 };
-use crate::native_talent_evidence::domain_native_talent_evidence::{EvidenceMetric, MAX_IDENTIFIER, invalid};
-use crate::native_talent_evidence::domain_native_talent_exec::MetricBreakdown;
+use crate::talent_evidence::domain_native_talent_evidence::{EvidenceMetric, MAX_IDENTIFIER, invalid};
+use crate::talent_evidence::domain_native_talent_exec::MetricBreakdown;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State,
     StatusCode, body::to_bytes, header, post, routing::get, serde_json,
@@ -483,8 +483,8 @@ async fn read_metric_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_talent_evidence::application_native_talent_evidence::EvidenceFuture;
-    use crate::native_talent_evidence::application_native_talent_exec::{MetricRows, TalentExecFuture};
+    use crate::talent_evidence::application_native_talent_evidence::EvidenceFuture;
+    use crate::talent_evidence::application_native_talent_exec::{MetricRows, TalentExecFuture};
     use erpx_platform_runtime_server::public::http_support::serve;
     use serde_json::json;
 
