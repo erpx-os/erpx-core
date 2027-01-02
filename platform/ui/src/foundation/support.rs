@@ -5,9 +5,12 @@ use dioxus::prelude::*;
 use super::client_config::{default_base, live_config, setting};
 use super::company_selector::stored_company_selector;
 use super::{
-    SupportRecord, blocked_transport, client_transport, held_context, support_bytes,
+    Live, SupportRecord, blocked_transport, client_transport, held_context, upload_segment_ok,
     with_selector_header,
 };
+
+#[cfg(target_arch = "wasm32")]
+use super::recruit_xhr_text;
 
 #[derive(Clone)]
 pub(super) struct SupportPort(pub(super) Arc<dyn erpx_support_product_ui::SupportPort>);
@@ -717,5 +720,91 @@ pub(super) fn SupportPanel(port: SupportPort, slug: String, record: Option<Suppo
                 _ => rsx! {},
             }
         }
+    }
+}
+
+pub(super) struct SupportBytes {
+    inner: Live,
+    base: String,
+    slug: String,
+}
+
+pub(super) fn support_upload_ok(base: &str, slug: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if !erpx_client::slug(slug)
+        || url.is_empty()
+        || url.bytes().any(|byte| {
+            byte <= b' ' || byte == b'\\' || byte == b'?' || byte == b'#'
+        })
+    {
+        return false;
+    }
+    let prefix = format!("{base}/api/v1/holdings/{slug}/support-attachments/uploads/");
+    let Some(intent) = url
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("/content"))
+    else {
+        return false;
+    };
+    upload_segment_ok(intent)
+}
+
+pub(super) fn support_bytes(
+    inner: Live,
+    base: String,
+    slug: String,
+) -> Arc<dyn erpx_support_product_ui::BytesTransport> {
+    Arc::new(SupportBytes { inner, base, slug })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_support_product_ui::BytesTransport for SupportBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !support_upload_ok(&self.base, &self.slug, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_support_product_ui::BytesTransport for SupportBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !support_upload_ok(&self.base, &self.slug, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        let xhr = web_sys::XmlHttpRequest::new().map_err(recruit_xhr_text)?;
+        xhr.open_with_async("PUT", url, false)
+            .map_err(recruit_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(recruit_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(recruit_xhr_text)?;
+        Ok(erpx_client::TransportResponse {
+            status: xhr.status().map_err(recruit_xhr_text)?,
+            body: xhr
+                .response_text()
+                .map_err(recruit_xhr_text)?
+                .unwrap_or_default(),
+        })
     }
 }
