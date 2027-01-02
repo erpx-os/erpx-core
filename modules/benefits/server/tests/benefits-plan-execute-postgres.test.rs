@@ -31,7 +31,7 @@ async fn setup(pool: &DatabasePool) {
          INSERT INTO hr_engagements(id,person_id,company_id,branch_id,department_id,worker_type,employment_type,status,start_date,job_title,currency,version,created_by,created_at,updated_at) VALUES \
          ('engagement-1','person-1','company','branch','department','employee','salaried','active','2024-01-01','Engineer','THB',1,'owner',10,10);\
          INSERT INTO benefit_plans(id,company_id,name,provider,coverage_type,currency,employee_deduction_minor,employer_cost_minor,effective_from,effective_to,status,created_by,version,created_at,updated_at) VALUES \
-         ('plan-1','company','Health Plus','Synthetic Provider','family','THB',12550,30000,'2026-01-01','2026-12-31','published','owner',1,10,10);\
+         ('plan-1','company','Health Plus','Synthetic Provider','family','THB',12550,30000,'2026-01-01','2099-12-31','published','owner',1,10,10);\
          INSERT INTO benefit_enrollment_windows(id,company_id,name,opens_on,closes_on,effective_on,status,created_by,version,created_at,updated_at) VALUES \
          ('window-1','company','October enrollment','2026-09-01','2026-10-31','2026-11-01','open','owner',1,10,10);\
          INSERT INTO benefit_dependents(id,company_id,person_id,name,relationship,birth_date,status,created_by,reviewed_by,version,created_at,updated_at) VALUES \
