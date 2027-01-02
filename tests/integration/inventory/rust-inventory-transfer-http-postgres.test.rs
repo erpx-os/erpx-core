@@ -181,6 +181,10 @@ async fn dispatch_evidence_router(p: &review::Prepared, destination: &str) -> Ro
 
     let pool = &p.system.holdings[0];
     seed_sources(pool, p.system.scenario.clock.now().get()).await;
+    sqlx::raw_sql("UPDATE assignments SET valid_from=0,valid_until=4102444800000 WHERE id='finance-fixture-a';")
+        .execute(pool.raw())
+        .await
+        .unwrap();
     let mut tx = pool.raw().begin().await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO commerce_warehouses(id,company_id,branch_id,code,name)
