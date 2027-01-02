@@ -55,7 +55,7 @@ class WorkspaceBuild(unittest.TestCase):
         self.env_patch = mock.patch.dict(os.environ, {}, clear=False)
         self.env_patch.start()
         self.addCleanup(self.env_patch.stop)
-        for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "ERPX_VERIFICATION_LEASE", "ERPX_BUILD_PURPOSE", "ERPX_BUILD_ACCEPTANCE", "ERPX_VERIFICATION_RESOURCE", "ERPX_WORKER_ID", "ERPX_COORDINATION_DIR", "ERPX_CI_CARGO_PROFILE"):
+        for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "ERPX_VERIFICATION_LEASE", "ERPX_BUILD_PURPOSE", "ERPX_BUILD_ACCEPTANCE", "ERPX_VERIFICATION_RESOURCE", "ERPX_WORKER_ID", "ERPX_COORDINATION_DIR", "ERPX_CI_CARGO_PROFILE", "ERPX_BUILD_LANE", "CARGO_BUILD_JOBS", "SCCACHE_CACHE_SIZE"):
             os.environ.pop(key, None)
         self.calls = []
         self.ensure_calls = []
@@ -714,7 +714,9 @@ class WorkspaceBuild(unittest.TestCase):
             {"CARGO_INCREMENTAL": "1"},
             {"CARGO_PROFILE_DEV_INCREMENTAL": "1"},
             {"CARGO_PROFILE_RELEASE_INCREMENTAL": "true"},
-            {"SCCACHE_CACHE_SIZE": "20G"},
+            {"SCCACHE_CACHE_SIZE": "121G"},
+            {"ERPX_CI_CARGO_PROFILE": "compact-v1", "SCCACHE_CACHE_SIZE": "121G"},
+            {"ERPX_CI_CARGO_PROFILE": "compact-v1", "SCCACHE_CACHE_SIZE": "bogus"},
         ]
         for env in refused:
             with self.subTest(env=env):
@@ -731,7 +733,7 @@ class WorkspaceBuild(unittest.TestCase):
         self.assertEqual(child_env["CARGO_PROFILE_TEST_DEBUG"], "0")
         self.assertNotIn("CARGO_PROFILE_DEV_INCREMENTAL", child_env)
         self.assertNotIn("CARGO_PROFILE_TEST_INCREMENTAL", child_env)
-        self.assertEqual(child_env["SCCACHE_CACHE_SIZE"], "10G")
+        self.assertEqual(child_env["SCCACHE_CACHE_SIZE"], "120G")
         metrics = (self.target_root() / ".workspace-build/metrics.jsonl").read_text().splitlines()
         self.assertEqual(json.loads(metrics[-1])["profile"], "compact-v1")
         self.calls.clear()
@@ -750,6 +752,72 @@ class WorkspaceBuild(unittest.TestCase):
         with mock.patch.dict(os.environ, {"SCCACHE_CACHE_SIZE": "5G"}):
             self.assertEqual(self.run_main(["--", "echo"]), 0)
         self.assertEqual(self.calls[-1][1]["SCCACHE_CACHE_SIZE"], "5G")
+
+    def test_sccache_cache_size_cap_120(self):
+        with mock.patch.dict(os.environ, {"SCCACHE_CACHE_SIZE": "120G"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["SCCACHE_CACHE_SIZE"], "120G")
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {"SCCACHE_CACHE_SIZE": "20G"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["SCCACHE_CACHE_SIZE"], "20G")
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {"SCCACHE_CACHE_SIZE": "121G"}):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "echo"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+        with mock.patch.dict(os.environ, {"ERPX_CI_CARGO_PROFILE": "compact-v1", "SCCACHE_CACHE_SIZE": "120G"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["SCCACHE_CACHE_SIZE"], "120G")
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {"ERPX_CI_CARGO_PROFILE": "compact-v1", "SCCACHE_CACHE_SIZE": "20G"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["SCCACHE_CACHE_SIZE"], "120G")
+
+    def test_shared_sccache_dir_accepted_from_other_target(self):
+        shared = self.mod.SHARED_SCCACHE_DIR
+        self.assertEqual(str(shared), "/Volumes/NVME/erpx/target/sccache")
+        self.assertNotEqual(shared.resolve().parent.parent, self.target_root().parent.resolve())
+        with mock.patch.dict(os.environ, {"SCCACHE_DIR": str(shared)}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["SCCACHE_DIR"], str(shared.resolve()))
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {"SCCACHE_SERVER_UDS": str(shared / "server.sock")}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["SCCACHE_SERVER_UDS"], str((shared / "server.sock").resolve()))
+        for env in ({"SCCACHE_DIR": str(shared / "sub")}, {"SCCACHE_DIR": "/tmp/evil-cache"}, {"SCCACHE_SERVER_UDS": "/tmp/evil.sock"}):
+            with self.subTest(env=env):
+                self.calls.clear()
+                with mock.patch.dict(os.environ, env):
+                    with self.assertRaises(SystemExit) as cm:
+                        self.run_main(["--", "echo"])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+
+    def test_build_lane_jobs(self):
+        for lane, budget in (("writer", "7"), ("verify", "5"), ("ui", "4"), ("test", "4")):
+            with self.subTest(lane=lane):
+                self.calls.clear()
+                with mock.patch.dict(os.environ, {"ERPX_BUILD_LANE": lane}):
+                    self.assertEqual(self.run_main(["--", "echo"]), 0)
+                self.assertEqual(self.calls[-1][1]["CARGO_BUILD_JOBS"], budget)
+        with mock.patch.dict(os.environ, {"ERPX_BUILD_LANE": "verify", "CARGO_BUILD_JOBS": "3"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["CARGO_BUILD_JOBS"], "3")
+        with mock.patch.dict(os.environ, {"ERPX_BUILD_LANE": "writer", "CARGO_BUILD_JOBS": "7"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertEqual(self.calls[-1][1]["CARGO_BUILD_JOBS"], "7")
+        self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertNotIn("CARGO_BUILD_JOBS", self.calls[-1][1])
+        for env in ({"ERPX_BUILD_LANE": "bogus"}, {"ERPX_BUILD_LANE": "writer", "CARGO_BUILD_JOBS": "8"}, {"ERPX_BUILD_LANE": "ui", "CARGO_BUILD_JOBS": "5"}, {"ERPX_BUILD_LANE": "test", "CARGO_BUILD_JOBS": "5"}, {"ERPX_BUILD_LANE": "verify", "CARGO_BUILD_JOBS": "6"}):
+            with self.subTest(env=env):
+                self.calls.clear()
+                with mock.patch.dict(os.environ, env):
+                    with self.assertRaises(SystemExit) as cm:
+                        self.run_main(["--", "echo"])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
 
     def test_post_lock_sccache_symlink_swap_rejected(self):
         outside = Path(self.tmp.name).resolve() / "outside-cache"
@@ -861,7 +929,7 @@ class WorkspaceBuild(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["main"], ["report"])
         self.assertEqual(entries[0]["lock"], "locked")
-        self.assertEqual(entries[0]["size"], "10G")
+        self.assertEqual(entries[0]["size"], "120G")
         self.assertEqual(Path(entries[0]["sccache_dir"]), self.target_root() / "sccache")
         self.assertTrue(str(entries[0]["fd"]).isdigit())
 

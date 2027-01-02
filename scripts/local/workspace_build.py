@@ -37,6 +37,8 @@ RUSTFLAGS_ENV = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"
 COMP_ENV_PREFIX = ("CARGO_", "RUSTFLAGS", "RUSTC", "RUSTDOCFLAGS", "RUSTUP_", "SCCACHE_")
 COMP_ENV_EXACT = {"PATH", "CC", "CXX", "AR", "LD", "RANLIB", "STRIP"}
 PINNED_BASE_SHA = "7cdd0ddd62a78ecc735883261bf293d5220f61ce"
+SHARED_SCCACHE_DIR = Path("/Volumes/NVME/erpx/target/sccache")
+BUILD_LANE_JOBS = {"writer": 7, "verify": 5, "ui": 4, "test": 4}
 TASK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 MAX_BATCH_COMMANDS = 512
 MAX_BATCH_ARGV = 512
@@ -68,9 +70,14 @@ def resolve(raw, cwd):
 
 def validated(raw, cwd, target_root, name):
     path = resolve(raw, cwd)
-    if not inside(path, target_root):
-        fail(f"{name} escapes workspace target: {raw}")
-    return path
+    if inside(path, target_root):
+        return path
+    shared = SHARED_SCCACHE_DIR.resolve()
+    if name == "SCCACHE_DIR" and path == shared:
+        return path
+    if name == "SCCACHE_SERVER_UDS" and inside(path, shared):
+        return path
+    fail(f"{name} escapes workspace target: {raw}")
 
 
 WRAPPER_KEYS = ("RUSTC_WORKSPACE_WRAPPER", "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")
@@ -300,7 +307,7 @@ def run_cache(rest):
         os.environ["ERPX_CACHE_LOCK_FD"] = str(fd)
         os.environ["SCCACHE_DIR"] = str((target_root / "sccache").resolve())
         if not os.environ.get("SCCACHE_CACHE_SIZE"):
-            os.environ["SCCACHE_CACHE_SIZE"] = "10G"
+            os.environ["SCCACHE_CACHE_SIZE"] = "120G"
         try:
             rc = fn(list(rest))
         finally:
@@ -362,8 +369,16 @@ def check_env(env, ws):
         for key in ("CARGO_PROFILE_DEV_INCREMENTAL", "CARGO_PROFILE_TEST_INCREMENTAL"):
             if (env.get(key) or "").lower() not in ("", "0", "false"):
                 deny(f"{key} must be false with ERPX_CI_CARGO_PROFILE=compact-v1; unset it or set it to false")
-        if env.get("SCCACHE_CACHE_SIZE") not in (None, "", "10G"):
-            deny("SCCACHE_CACHE_SIZE must be 10G with ERPX_CI_CARGO_PROFILE=compact-v1")
+        ssize_c = env.get("SCCACHE_CACHE_SIZE")
+        if ssize_c:
+            m_c = re.fullmatch(r"(\d+(?:\.\d+)?)\s*([KMGT])?B?", ssize_c.strip(), re.IGNORECASE)
+            if not m_c:
+                deny("SCCACHE_CACHE_SIZE has an invalid value")
+            val_c = float(m_c.group(1))
+            unit_c = (m_c.group(2) or "").upper()
+            gib_c = val_c / 1048576 if unit_c == "K" else val_c / 1024 if unit_c == "M" else val_c * 1024 if unit_c == "T" else val_c if unit_c == "G" else val_c / GIB
+            if gib_c <= 0 or gib_c > 120:
+                deny("SCCACHE_CACHE_SIZE must be parseable and no larger than 120G with ERPX_CI_CARGO_PROFILE=compact-v1")
     inc = env.get("CARGO_INCREMENTAL")
     if inc and inc.lower() in ("1", "true"):
         deny("CARGO_INCREMENTAL=1 is not permitted through the central queue; unset it or set it to 0")
@@ -387,6 +402,15 @@ def check_env(env, ws):
     jobs = env.get("CARGO_BUILD_JOBS")
     if jobs and (not jobs.isdigit() or not 1 <= int(jobs) <= 1024):
         deny("CARGO_BUILD_JOBS requires a positive integer no larger than 1024")
+    lane = env.get("ERPX_BUILD_LANE") or None
+    if lane is not None:
+        if lane not in BUILD_LANE_JOBS:
+            deny("ERPX_BUILD_LANE must be one of writer, verify, ui, test")
+        if jobs:
+            if int(jobs) > BUILD_LANE_JOBS[lane]:
+                deny(f"CARGO_BUILD_JOBS exceeds the {lane} lane budget of {BUILD_LANE_JOBS[lane]}")
+        else:
+            env["CARGO_BUILD_JOBS"] = str(BUILD_LANE_JOBS[lane])
     triple = env.get("CARGO_BUILD_TARGET")
     if triple and not re.fullmatch(r"[A-Za-z0-9_]+(?:-[A-Za-z0-9_.]+)+", triple):
         deny("CARGO_BUILD_TARGET requires a target triple")
@@ -398,8 +422,8 @@ def check_env(env, ws):
         val = float(m.group(1))
         unit = (m.group(2) or "").upper()
         gib = val / 1048576 if unit == "K" else val / 1024 if unit == "M" else val * 1024 if unit == "T" else val if unit == "G" else val / GIB
-        if gib <= 0 or gib > 10:
-            deny("SCCACHE_CACHE_SIZE must be positive and no larger than 10G")
+        if gib <= 0 or gib > 120:
+            deny("SCCACHE_CACHE_SIZE must be positive and no larger than 120G")
     pinned = pinned_channel(ws)
     if pinned and env.get("RUSTUP_TOOLCHAIN") and env["RUSTUP_TOOLCHAIN"] != pinned:
         deny("RUSTUP_TOOLCHAIN override differs from the pinned toolchain; unset it to use rust-toolchain.toml")
@@ -421,7 +445,7 @@ def check_env(env, ws):
         for key in ("CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"):
             env[key] = "0"
     if marker == "compact-v1" or not env.get("SCCACHE_CACHE_SIZE"):
-        env["SCCACHE_CACHE_SIZE"] = "10G"
+        env["SCCACHE_CACHE_SIZE"] = "120G"
 
 
 def check_disk(ws, cmds):

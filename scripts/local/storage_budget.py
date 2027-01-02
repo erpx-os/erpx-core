@@ -13,16 +13,18 @@ import time
 from contextlib import contextmanager
 
 GIB = 1024 ** 3
-RUST_SOFT_GIB = 150
-RUST_HARD_GIB = 200
-SCCACHE_MAX_GIB = 10
-SCRATCH_SOFT_GIB = 15
-SCRATCH_HARD_GIB = 30
+RUST_SOFT_GIB = 450
+RUST_HARD_GIB = 550
+SCCACHE_MAX_GIB = 120
+SCRATCH_SOFT_GIB = 30
+SCRATCH_HARD_GIB = 60
 NEXT_SOFT_GIB = 5
 NEXT_HARD_GIB = 10
 SSD_WARN_GIB = 150
 SSD_CRIT_GIB = 80
 SSD_EMERG_GIB = 40
+SHARED_SCCACHE_DIR = pathlib.Path("/Volumes/NVME/erpx/target/sccache")
+BUILD_LANE_JOBS = {"writer": 7, "verify": 5, "ui": 4, "test": 4}
 STATE_FILE = ".storage-budget.json"
 STATE_MAX_AGE = 24 * 3600
 MARKER = ".erpx-disposable.json"
@@ -265,7 +267,7 @@ def _coord_sizes(coord, nested, seen):
 
 
 def _sizes(root):
-    sizes = {"rust": 0, "sccache": 0, "incremental": 0, "dx": 0, "wasm": 0, "next": 0, "scratch_marked": 0, "scratch_other": 0, "scratch_nested": 0}
+    sizes = {"rust": 0, "sccache": 0, "incremental": 0, "dx": 0, "wasm": 0, "next": 0, "scratch_marked": 0, "scratch_other": 0, "scratch_nested": 0, "lanes": {}, "lanes_total": 0}
     seen = set()
     target = root / "target"
     tst = _lstat(target)
@@ -277,6 +279,18 @@ def _sizes(root):
                 sizes["dx"] += _size_of(path, seen)
             elif path.name == "wasm32-unknown-unknown":
                 sizes["wasm"] += _size_of(path, seen)
+            elif path.name == "lanes":
+                lst = _lstat(path)
+                if lst is not None and stat.S_ISDIR(lst.st_mode) and not stat.S_ISLNK(lst.st_mode):
+                    lane_sizes = {}
+                    for lane in _entries(path):
+                        lane_sizes[lane.name] = _size_of(lane, seen)
+                    lanes_total = _alloc(lst) + sum(lane_sizes.values())
+                    sizes["lanes"] = lane_sizes
+                    sizes["lanes_total"] = lanes_total
+                    sizes["rust"] += lanes_total
+                else:
+                    sizes["rust"] += _size_of(path, seen)
             elif path.name == "debug":
                 dst = _lstat(path)
                 if dst is not None and stat.S_ISDIR(dst.st_mode) and not stat.S_ISLNK(dst.st_mode):
@@ -387,6 +401,12 @@ def _print_report(root, sizes, scope):
         print(f"  {_gib(sizes['dx'])}  target/dx")
         print(f"  {_gib(sizes['wasm'])}  target/wasm32-unknown-unknown")
         print(f"  {_gib(sizes['rust'])}  target (other)")
+        lanes = sizes.get("lanes") or {}
+        lanes_total = sizes.get("lanes_total", 0)
+        if lanes or lanes_total:
+            print(f"  {_gib(lanes_total)}  target/lanes (included in target (other))")
+            for lane_name in sorted(lanes):
+                print(f"    {_gib(lanes[lane_name])}  target/lanes/{lane_name}")
     if scope == "--all":
         print(f"Next.js total  {_gib(sizes['next'])}  soft {NEXT_SOFT_GIB} GiB / hard {NEXT_HARD_GIB} GiB ({_status(sizes['next'], NEXT_SOFT_GIB, NEXT_HARD_GIB)})")
     if scope in ("--scratch", "--all"):
@@ -1135,8 +1155,15 @@ def _validate_env(root, cwd):
     for key in TARGET_ENV:
         value = env.get(key)
         if value:
-            if not _inside(_resolve_from(value, cwd), root / "target"):
-                raise _denied(f"{key} escapes the workspace target directory; unset it or point it under target/")
+            resolved = _resolve_from(value, cwd)
+            if _inside(resolved, root / "target"):
+                continue
+            shared = SHARED_SCCACHE_DIR.resolve()
+            if key == "SCCACHE_DIR" and resolved == shared:
+                continue
+            if key == "SCCACHE_SERVER_UDS" and _inside(resolved, shared):
+                continue
+            raise _denied(f"{key} escapes the workspace target directory; unset it or point it under target/")
     for key in WRAPPER_ENV:
         value = env.get(key)
         if value and value.strip():
@@ -1174,6 +1201,12 @@ def _validate_env(root, cwd):
     jobs = env.get("CARGO_BUILD_JOBS")
     if jobs and (not jobs.isdigit() or not 1 <= int(jobs) <= 1024):
         raise _denied("CARGO_BUILD_JOBS requires a positive integer no larger than 1024")
+    lane = env.get("ERPX_BUILD_LANE") or None
+    if lane is not None:
+        if lane not in BUILD_LANE_JOBS:
+            raise _denied("ERPX_BUILD_LANE must be one of writer, verify, ui, test")
+        if jobs and int(jobs) > BUILD_LANE_JOBS[lane]:
+            raise _denied(f"CARGO_BUILD_JOBS exceeds the {lane} lane budget of {BUILD_LANE_JOBS[lane]}")
     triple = env.get("CARGO_BUILD_TARGET")
     if triple and TRIPLE.fullmatch(triple) is None:
         raise _denied("CARGO_BUILD_TARGET requires a target triple")

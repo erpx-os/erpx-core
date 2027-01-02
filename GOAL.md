@@ -13,6 +13,8 @@ Work proceeds in two large plans in strict order. **Plan 1 — Parallel Architec
 
 The end state is Rust + Axum Backend; Dioxus for Web/WASM and macOS Native through Blitz; Domain-Driven Design, Feature First, Vertical Slice Architecture, Hexagonal Boundaries, CQRS and business naming through Screaming Architecture; one independent service and one database per product; AI-built screens and notification rules only through approved capabilities; Muse Ember 1.1 direct workers up to 64; GitHub Project #1 as the sole live task tracker; and no Next.js or TypeScript business runtime remaining at migration exit. Repository and GitHub content is English. Owner progress reports are Thai.
 
+> **Master Goal 5.1 (accelerated revision):** Complete Plan 1 (PAR-01..15) through the full Architecture Gate, then Plan 2 (M01–M08) until verified completion and Next.js business-runtime removal — executing at maximum safe parallelism on the 1TB NVMe volume: registered lane worktrees on separate branches, parallel leased Cargo verification per lane with per-lane targets and one shared warm sccache, parallel staging/audit/database/UI lanes, single serialized Git and Tier-4 authority. Legacy TypeScript is read-only specification: no new or edited TS/TSX ever; TS leaves only by proven Rust replacement or by removal after caller proof. No Plan 2 before the Architecture Gate passes in full. Success counts ONLY: audit PASS + leased verify PASS + code on remote (verified SHA) — plus measured throughput reported every 15 minutes.
+
 <a id="throughput-recovery-v42--10-closest-closures-parallel-safe-verification-consolidated-builds"></a>
 <a id="direct-migration-v44--vertical-rust-and-dioxus-workflows"></a>
 <a id="migration-first-v43--rust-backend-then-dioxus-ui-then-architecture-and-typescript-retirement"></a>
@@ -44,7 +46,7 @@ Organize by business capability. Structure around use cases. Keep dependencies e
 
 Approved direction, preserved unless a section below states the Plan 1/Plan 2 timing:
 
-- One Cargo workspace and lockfile for server, shared crates and Dioxus, using the pinned toolchain and the shared root Cargo target. Pin each external dependency once in workspace dependencies and consume it through a shared adapter in `platform/`. Record license, maintenance, security advisories, platform support (Web/WASM, macOS Blitz) and measured footprint before adoption. Reuse before writing: owning public exports, shared `platform/` crates, other in-repo owners, maintained upstream libraries, then new code only for a proven gap. Never vendor, fork or copy upstream code without Lead authorization.
+- One Cargo workspace and lockfile for server, shared crates and Dioxus, using the pinned toolchain and a per-lane root Cargo target (hub or registered lane worktree). Pin each external dependency once in workspace dependencies and consume it through a shared adapter in `platform/`. Record license, maintenance, security advisories, platform support (Web/WASM, macOS Blitz) and measured footprint before adoption. Reuse before writing: owning public exports, shared `platform/` crates, other in-repo owners, maintained upstream libraries, then new code only for a proven gap. Never vendor, fork or copy upstream code without Lead authorization.
 - DDD bounded contexts, Hexagonal Architecture (Ports and Adapters) and CQRS with commands and queries separated; queries never change business state. Dependencies point inward. Each business rule stays with its owning bounded context.
 - One independent service and database per product, with the actual database-ownership separation delivered in Plan 2 (section 3.3). Develop and verify under the mandatory local-default workflow first. Cross-product actions never wait on a remote service inside a database transaction; Plan 1 file separation preserves existing transaction boundaries.
 - Total Dioxus cutover with no retained Next.js business runtime at exit. Targets are responsive Web/WASM and macOS Native (Blitz) only; keep platform-specific behavior behind adapters and one Dioxus business UI for standalone and Shell.
@@ -357,7 +359,7 @@ Pre-split registration by product, owner and feature so editing an already-regis
 
 ### 2.5 Workspace and build cache
 
-Use one workspace and one root target for the whole project:
+Use one workspace at the hub and one root target per registered lane (hub or lane worktree):
 
 ```text
 erpx/
@@ -366,6 +368,7 @@ erpx/
 │   ├── release/
 │   ├── wasm32-unknown-unknown/
 │   ├── dx/
+│   ├── lanes/<lane>/
 │   ├── sccache/
 │   └── tmp/
 └── .scratch/dev/
@@ -379,18 +382,23 @@ erpx/
 Set the environment through the project's central build tooling:
 
 ```bash
+# Hub checkout
 CARGO_TARGET_DIR="$WORKSPACE_ROOT/target"
-SCCACHE_DIR="$WORKSPACE_ROOT/target/sccache"
+# Lane worktree
+CARGO_TARGET_DIR="$WORKSPACE_ROOT/target/lanes/<lane>"
+# Shared hub sccache, every lane
+SCCACHE_DIR="/Volumes/NVME/erpx/target/sccache"
 ```
 
-- Resolve absolute paths from the real workspace. Force Cargo, Dioxus and sccache output inside the root `target/`.
+- Resolve absolute paths from the real workspace. Force Cargo and Dioxus output inside that checkout's root `target/` (hub or lane), and sccache output only at the shared hub path below.
 - Use the machine's normal installed dependency cache and toolchain.
-- Never create per-worker targets or new worktrees. Use one Cargo writer per shared target and batch related focused compile and test work into a single queued run per integration batch.
+- Registered lane worktrees only under `/Volumes/NVME/erpx-lanes/<lane>` on branches `erpx-lane/<lane>` (lane registry: `writer`, `verify`, `ui`, `test`; at most 3 cargo-active lanes at once). Each lane has its own root target at `target/lanes/<lane>` inside its worktree; one writer per lane target. Shared sccache exactly at hub `/Volumes/NVME/erpx/target/sccache`, usable by all lanes via that exact registered path. Total `CARGO_BUILD_JOBS` across active lanes <=16, weighted to performance cores. Git and the Tier-4 deleter remain single serialized authorities. Worktrees/targets outside the NVMe volume or outside the registry remain forbidden. Batch related focused compile and test work into a single queued run per integration batch and lane.
+- Legacy TypeScript/TSX is read-only specification: no new or edited TS/TSX ever; TS leaves only by proven Rust replacement or by removal after caller proof; report TS added/deleted separately for business runtime, tests, and tooling.
 - Enable parallel compilation inside Cargo according to measured CPU and memory. Serialize Dioxus renderer builds that write the same output.
 - Verify the live sccache server writes to the configured location and prevent accidental use of an external cache server.
 - Measure cold build, warm build, cache hit rate, queue wait and disk size before and after the change.
 
-Batch related focused compile and test work through `rust:batch` (`scripts/local/workspace_build.py --batch`). One batch holds the single workspace build lock for its whole run: every command in the batch runs sequentially under that one lock, and later batches queue behind it. Pass one JSON list of argv vectors, forwarded as an argument:
+Batch related focused compile and test work through `rust:batch` (`scripts/local/workspace_build.py --batch`). One batch holds its lane's workspace build lock for its whole run: every command in the batch runs sequentially under that lane lock, and later batches for that lane queue behind it; different lanes verify in parallel under their own locks. Pass one JSON list of argv vectors, forwarded as an argument:
 
 ```bash
 bun run rust:batch -- '[["cargo","check","--workspace","--all-targets","--locked"],["cargo","test","-p","<crate>","--locked"]]'
@@ -404,16 +412,16 @@ bun run rust:batch -- - <<'JSON'
 JSON
 ```
 
-Each vector must invoke `cargo` with `check`, `test`, `build` or `clippy`, and must carry `--locked`. Keep the grouped check and tests for one integration batch together in a single queued `rust:batch` run. Use the raw single-command form only for one ad-hoc command, separately from the grouped batch — for example `bun run rust:check`, which wraps `workspace_build.py -- cargo check ... --locked`; a raw run takes the same workspace lock for that one command.
+Each vector must invoke `cargo` with `check`, `test`, `build` or `clippy`, and must carry `--locked`. Keep the grouped check and tests for one integration batch together in a single queued `rust:batch` run. Use the raw single-command form only for one ad-hoc command, separately from the grouped batch — for example `bun run rust:check`, which wraps `workspace_build.py -- cargo check ... --locked`; a raw run takes the same lane workspace lock for that one command.
 
-Workers may write code, investigate and prepare tests in parallel while compile work queues centrally.
+Workers may write code, investigate and prepare tests in parallel while compile work queues per lane and lanes verify in parallel.
 
 #### Zero Unnecessary Build and Cache Generation (PAR-03/PAR-04)
 
-Owner mandate, permanent: **ZERO UNNECESSARY BUILD AND CACHE GENERATION**. Every Cargo verification build runs only under a dedicated Cargo verification lease through the existing central queue (`scripts/local/workspace_build.py` via `rust:batch`/`rust:check`), or it does not run; Dioxus builds route through the same queue, and Next build output counts against the budget table below. Extend the existing queue and cache-reporting tools; add no new framework, scheduler, daemon or dependency, and keep their consumer interfaces stable.
+Owner mandate, permanent: **ZERO UNNECESSARY BUILD AND CACHE GENERATION**. Every Cargo verification build runs only under a dedicated Cargo verification lease through the existing per-lane central queue (`scripts/local/workspace_build.py` via `rust:batch`/`rust:check`), or it does not run; Dioxus builds route through the same per-lane queue, and Next build output counts against the budget table below. Extend the existing queue and cache-reporting tools; add no new framework, scheduler, daemon or dependency, and keep their consumer interfaces stable.
 
-- **Lease admission.** The lease records purpose and acceptance before queueing. Central enforcement must validate profile, features, target, flags, toolchain and relevant environment, check free disk, compute the scope fingerprint (below) and refuse unauthorized target/cache/profile overrides outside the root `target/`. Until a tool change is integrated and verified, no worker may claim an automatic check the tool does not perform; record the manual check in the receipt instead.
-- **Forbidden generation.** No arbitrary builds, full-workspace builds for small tasks, per-worker targets or caches, whole-source copies, `cargo clean`, redundant dependency downloads or large binaries. Full debug, incremental compilation and full-workspace scope are opt-in only, named with a reason in the lease purpose/acceptance; they are never the small-task default.
+- **Lease admission.** The lease records purpose and acceptance before queueing. Central enforcement must validate profile, features, target, flags, toolchain and relevant environment, check free disk, compute the scope fingerprint (below) and refuse unauthorized target/cache/profile overrides outside the checkout's root `target/` (hub or registered lane), except the exact registered shared hub sccache path. Until a tool change is integrated and verified, no worker may claim an automatic check the tool does not perform; record the manual check in the receipt instead.
+- **Forbidden generation.** No arbitrary builds, full-workspace builds for small tasks, unregistered per-worker targets or caches (registered lane targets and the shared hub sccache are the only exceptions), whole-source copies, `cargo clean`, redundant dependency downloads or large binaries. Full debug, incremental compilation and full-workspace scope are opt-in only, named with a reason in the lease purpose/acceptance; they are never the small-task default.
 - **Reuse first.** Reuse valid immutable artifacts and results and healthy running services only on an exact fingerprint match: source including uncommitted changes, dependency and lockfile state, features, profile, target, toolchain, relevant environment and scope. Coalesce duplicate requests in one queued batch; never rebuild unchanged input.
 - **Never skipped for budget or reuse.** Runtime, database, fresh security, authorization and data-integrity gates run for real on their change type. Reuse and budgets never weaken diagnostic assertions, overflow checks, security checks, required isolation, or the Runtime/DB and final-CI policy in section 8.2.
 - **Mutable-test isolation.** Isolate mutable tests on their own leases; reuse immutable schema/fixtures where valid and avoid unnecessary seeding or re-creation.
@@ -424,14 +432,14 @@ Trial budgets in GiB. Soft means signal, report stale candidates and schedule cl
 
 | Budget | Soft | Hard |
 | --- | --- | --- |
-| Rust root `target/` including sccache | 150 | 200 |
-| sccache (`SCCACHE_CACHE_SIZE=10G`) | — | 10 |
-| Disposable scratch (`.scratch/dev/`) | 15 | 30 |
+| Rust root `target/` including sccache and all lanes | 450 | 550 |
+| sccache (`SCCACHE_CACHE_SIZE=120G`) | — | 120 |
+| Disposable scratch (marked only; unmarked coordination evidence is reported but not budget-capped) | 30 | 60 |
 | Next build output | 5 | 10 |
 
-SSD free-space floors: warning below 150 GiB, critical below 80 GiB, emergency below 40 GiB. At critical/emergency, restrict large new builds as above and report the blocker; security and integrity gates still run.
+SSD free-space floors: warning below 150 GiB, critical below 80 GiB, emergency below 40 GiB. At critical/emergency, restrict large new builds as above and report the blocker; security and integrity gates still run. Always keep at least 150 GiB free on the NVMe volume.
 
-Profiles. Development: line-tables-only debug info, `incremental = false`. Test: `debug = 0`, `incremental = false`. Use the Compact-v1 central environment when suitable: `ERPX_CI_CARGO_PROFILE=compact-v1`, `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`. Pin `SCCACHE_DIR="$WORKSPACE_ROOT/target/sccache"` and `SCCACHE_CACHE_SIZE=10G`. A profile or manifest change is a serialized root-manifest grant measured before and after (section 2.5, first list); this policy changes no manifest by itself.
+Profiles. Development: line-tables-only debug info, `incremental = false`. Test: `debug = 0`, `incremental = false`. Use the Compact-v1 central environment when suitable: `ERPX_CI_CARGO_PROFILE=compact-v1`, `CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`. Pin `SCCACHE_DIR="/Volumes/NVME/erpx/target/sccache"` (exact hub path, shared by all lanes) and `SCCACHE_CACHE_SIZE=120G`. A profile or manifest change is a serialized root-manifest grant measured before and after (section 2.5, first list); this policy changes no manifest by itself.
 
 Scope verification. Build scope follows change blast radius, not habit:
 
@@ -738,7 +746,7 @@ Add issues for the AI-generated overdue-invoice dashboard, scheduled notificatio
 
 - Codex is the default Lead. Muse Ember 1.1 may take the Lead only on owner handoff. There is exactly one active Lead at a time.
 - The Lead allocates work, checks evidence and authorizes integration. The Lead performs no assigned implementation, test, build, documentation, migration, UI, Git or GitHub execution personally; whichever party holds the Lead coordinates only.
-- All executable work uses direct local Muse workers. Workers never spawn nested workers. No competing Leads, additional supervisors or new worktrees.
+- All executable work uses direct local Muse workers. Workers never spawn nested workers. No competing Leads, additional supervisors or new unregistered worktrees (registered lanes under `/Volumes/NVME/erpx-lanes/` are the exception; the `--worktree off` worker-dispatch flag is a separate mechanism, unchanged).
 - Workers receive assigned scope privately and never read or change the board; only the Lead reads Project #1 and milestones, and only an authorized serialized worker changes project fields after remote-SHA verification, with the Lead confirming the read-back.
 
 Standard worker command:
@@ -889,7 +897,7 @@ Update these existing acceptance criteria in place. Preserve prior evidence and 
 | PAR-01 | Map owners, features, use cases, dependencies, callers, transaction boundaries and collision hotspots from actual code and WIP, including the naming inventory in [ERPX Naming Convention and Unified CLI Architecture](#feature-first) |
 | PAR-02 | Apply single-lead handoff and exclusive worker ownership to features, use cases and shared resources |
 | PAR-03 | Enforce and measure workspace-local build caches under **Zero Unnecessary Build and Cache Generation** (section 2.5): leased central-queue admission, exact-fingerprint reuse, trial GiB budgets and SSD floors, no per-worker/external caches; preserving workspace, cache and lock resolution under package and binary names; one canonical synthetic PostgreSQL seed source shared only by new Development provisioning and isolated disposable test clones, materialized as a persisted immutable migrated+seeded baseline per compatible track/profile and reused only on an exact fingerprint match (rebuild only relevant drift or integrity failure); never access, copy or use live Dev as a template or test target, never overwrite or reseed existing Dev, and never copy real data or secrets or share mutable state; this sets acceptance criteria only and claims no runtime adoption |
-| PAR-04 | Serialize focused Cargo verification batches on the root target under **Zero Unnecessary Build and Cache Generation** (section 2.5): one dedicated verification lease per batch with recorded purpose/acceptance, coalesced duplicates and full build metrics in receipts; target `erpx` commands (`--help`, `--version`, read-only `status` and `doctor`) run through existing public interfaces with no duplicate supervisor or placeholders; disposable database lanes clone only from that immutable baseline on their own leases, preserving raw migration tests, Holding permission isolation and real commit/retry checks, and clean up only verified owned disposable clones; each batch receipt records baseline fingerprint, equivalence, isolation, reuse, timing, rebuild reason and recovery outcome, with no runtime adoption claimed |
+| PAR-04 | Serialize focused Cargo verification batches per lane target (one queued run per lane target, one Cargo writer per lane) under **Zero Unnecessary Build and Cache Generation** (section 2.5): one dedicated verification lease per batch with recorded purpose/acceptance, coalesced duplicates and full build metrics in receipts; target `erpx` commands (`--help`, `--version`, read-only `status` and `doctor`) run through existing public interfaces with no duplicate supervisor or placeholders; disposable database lanes clone only from that immutable baseline on their own leases, preserving raw migration tests, Holding permission isolation and real commit/retry checks, and clean up only verified owned disposable clones; each batch receipt records baseline fingerprint, equivalence, isolation, reuse, timing, rebuild reason and recovery outcome, with no runtime adoption claimed |
 | PAR-05 | **Backend Vertical Slice Decomposition** — Group backend responsibilities by business feature with inward dependencies and preserved transactions, using short internal business names and `erpx-<owner>` packages |
 | PAR-06 | **Dioxus Feature and Use Case Decomposition** — Group Dioxus screens, state and interactions by matching business feature, with the same short use-case names as the backend |
 | PAR-07 | **Feature-owned Ports and Adapters** — Keep capability-specific ports and adapters with the owning feature and verify callers; explicit namespaces only at real external boundaries |
@@ -964,7 +972,7 @@ Preserve evidence of the original one-time decision. Updating the architecture d
 
 ### 8.1 Every integration batch
 
-- Focused `cargo check` and `cargo test` for changed crates with `--locked`, consolidated into one queued run on the shared root target with one Cargo writer and no duplicate unchanged rebuilds; independent disposable-database lanes run in parallel on separate leases where safe.
+- Focused `cargo check` and `cargo test` for changed crates with `--locked`, consolidated into one queued run per lane target with one Cargo writer per lane and no duplicate unchanged rebuilds; independent disposable-database lanes run in parallel on separate leases where safe.
 - Affected-caller checks for every changed contract or shared path.
 - Architecture, catalogue, documentation and `bun run structure:check` checks.
 - Contract compatibility and authorization checks, including permission failures and approved public feature interfaces.

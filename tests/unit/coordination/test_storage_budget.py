@@ -48,7 +48,7 @@ class StorageBudget(unittest.TestCase):
         for key in list(os.environ):
             if key == self.mod.LOCK_ENV or key.startswith("CARGO_PROFILE_") or key in self.mod.TARGET_ENV or key in self.mod.WRAPPER_ENV or key in self.mod.RUSTFLAGS_ENV:
                 os.environ.pop(key, None)
-        for key in ("ERPX_CI_CARGO_PROFILE", "CARGO_INCREMENTAL", "CARGO_BUILD_JOBS", "CARGO_BUILD_TARGET", "SCCACHE_CACHE_SIZE", "RUSTUP_TOOLCHAIN", "RUSTC", "SCCACHE_SERVER_PORT"):
+        for key in ("ERPX_CI_CARGO_PROFILE", "CARGO_INCREMENTAL", "CARGO_BUILD_JOBS", "CARGO_BUILD_TARGET", "SCCACHE_CACHE_SIZE", "RUSTUP_TOOLCHAIN", "RUSTC", "SCCACHE_SERVER_PORT", "ERPX_BUILD_LANE"):
             os.environ.pop(key, None)
 
     def marker(self, cand, **kw):
@@ -194,12 +194,12 @@ class StorageBudget(unittest.TestCase):
     def test_status_boundaries(self):
         gib = self.mod.GIB
         cases = [
-            (0, 150, 200, "within budget"),
-            (150 * gib, 150, 200, "within budget"),
-            (150 * gib + 1, 150, 200, "over soft budget"),
-            (200 * gib, 150, 200, "over soft budget"),
-            (200 * gib + 1, 150, 200, "over hard budget"),
-            (10 * gib + 1, None, 10, "over hard budget"),
+            (0, 450, 550, "within budget"),
+            (450 * gib, 450, 550, "within budget"),
+            (450 * gib + 1, 450, 550, "over soft budget"),
+            (550 * gib, 450, 550, "over soft budget"),
+            (550 * gib + 1, 450, 550, "over hard budget"),
+            (120 * gib + 1, None, 120, "over hard budget"),
             (5 * gib + 1, 5, None, "over soft budget"),
             (999 * gib, None, None, "within budget"),
         ]
@@ -234,19 +234,24 @@ class StorageBudget(unittest.TestCase):
 
     def test_report_budget_labels(self):
         gib = self.mod.GIB
-        self.assertIn("over hard budget", self.report("--rust", 200 * gib, rust_total=201 * gib))
-        self.assertIn("over hard budget", self.report("--rust", 200 * gib, sccache=11 * gib))
-        self.assertIn("over soft budget", self.report("--scratch", 200 * gib, scratch_marked=16 * gib))
-        self.assertIn("over hard budget", self.report("--scratch", 200 * gib, scratch_marked=31 * gib))
+        self.assertIn("over hard budget", self.report("--rust", 200 * gib, rust_total=551 * gib))
+        self.assertIn("over hard budget", self.report("--rust", 200 * gib, sccache=121 * gib))
+        self.assertIn("over soft budget", self.report("--scratch", 200 * gib, scratch_marked=31 * gib))
+        self.assertIn("over hard budget", self.report("--scratch", 200 * gib, scratch_marked=61 * gib))
         unmarked_only = self.report("--scratch", 200 * gib, scratch_marked=0, scratch_other=64 * gib)
         self.assertIn("within budget", unmarked_only)
         self.assertNotIn("over hard budget", unmarked_only)
         self.assertNotIn("over soft budget", unmarked_only)
         self.assertIn("excluded from disposable budget", unmarked_only)
-        self.assertIn("over soft budget", self.report("--scratch", 200 * gib, scratch_nested=16 * gib))
-        self.assertIn("over hard budget", self.report("--scratch", 200 * gib, scratch_nested=31 * gib))
+        self.assertIn("over soft budget", self.report("--scratch", 200 * gib, scratch_nested=31 * gib))
+        self.assertIn("over hard budget", self.report("--scratch", 200 * gib, scratch_nested=61 * gib))
         self.assertIn("over hard budget", self.report("--all", 200 * gib, next=11 * gib))
-        self.assertIn("within budget", self.report("--rust", 200 * gib, rust_total=150 * gib))
+        self.assertIn("within budget", self.report("--rust", 200 * gib, rust_total=450 * gib))
+        self.assertEqual(self.mod.RUST_SOFT_GIB, 450)
+        self.assertEqual(self.mod.RUST_HARD_GIB, 550)
+        self.assertEqual(self.mod.SCCACHE_MAX_GIB, 120)
+        self.assertEqual(self.mod.SCRATCH_SOFT_GIB, 30)
+        self.assertEqual(self.mod.SCRATCH_HARD_GIB, 60)
 
     def test_sizes_classifies(self):
         def put(rel):
@@ -269,6 +274,37 @@ class StorageBudget(unittest.TestCase):
                 self.assertGreater(sizes[key], 0)
         self.assertEqual(sizes["rust_total"], sizes["rust"] + sizes["sccache"] + sizes["incremental"] + sizes["dx"] + sizes["wasm"])
         self.assertEqual(sizes["scratch_nested"], 0)
+
+    def test_sizes_lanes_breakdown_counted_once(self):
+        def put(rel):
+            path = self.ws / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x" * 128)
+        put("target/lanes/writer/f.bin")
+        put("target/lanes/verify/f.bin")
+        put("target/lanes/ui/f.bin")
+        put("target/release/f.bin")
+        sizes = self.mod._sizes(self.ws)
+        self.assertEqual(set(sizes["lanes"]), {"writer", "verify", "ui"})
+        for lane in ("writer", "verify", "ui"):
+            with self.subTest(lane=lane):
+                self.assertGreater(sizes["lanes"][lane], 0)
+        self.assertGreaterEqual(sizes["lanes_total"], sum(sizes["lanes"].values()))
+        self.assertGreaterEqual(sizes["rust"], sizes["lanes_total"])
+        self.assertEqual(sizes["rust_total"], sizes["rust"] + sizes["sccache"] + sizes["incremental"] + sizes["dx"] + sizes["wasm"])
+        out = self.report("--rust", 200 * self.mod.GIB, lanes=sizes["lanes"], lanes_total=sizes["lanes_total"], rust=sizes["rust"])
+        self.assertIn("target/lanes (included in target (other))", out)
+        self.assertIn("target/lanes/writer", out)
+        self.assertIn("target/lanes/verify", out)
+        self.assertIn("target/lanes/ui", out)
+
+    def test_report_lanes_lines(self):
+        gib = self.mod.GIB
+        out = self.report("--rust", 200 * gib, lanes={"writer": 7 * gib, "verify": 3 * gib}, lanes_total=10 * gib, rust=10 * gib)
+        self.assertIn("target/lanes (included in target (other))", out)
+        self.assertIn("target/lanes/writer", out)
+        self.assertIn("target/lanes/verify", out)
+        self.assertNotIn("target/lanes/ui", out)
 
     def test_sizes_protected_credentials_excluded(self):
         self.scratch("credentials", marked=False)
@@ -842,11 +878,11 @@ class StorageBudget(unittest.TestCase):
     def test_nested_bytes_count_toward_disk_gate(self):
         gib = self.mod.GIB
         (self.ws / "target").mkdir(parents=True, exist_ok=True)
-        sizes = {"rust_total": 0, "sccache": 0, "next": 0, "scratch_marked": 0, "scratch_nested": 31 * gib, "scratch_other": 64 * gib}
+        sizes = {"rust_total": 0, "sccache": 0, "next": 0, "scratch_marked": 0, "scratch_nested": 61 * gib, "scratch_other": 64 * gib}
         self.mod._write_state(self.ws, sizes)
         state = self.mod._read_state(self.ws)
         self.assertIsNotNone(state)
-        self.assertEqual(state["scratch_bytes"], 31 * gib)
+        self.assertEqual(state["scratch_bytes"], 61 * gib)
         self.assertEqual(state["scratch_other_bytes"], 64 * gib)
         with self.patch_disk(500 * gib):
             with self.assertRaisesRegex(RuntimeError, "disposable scratch"):
@@ -1143,6 +1179,25 @@ class StorageBudget(unittest.TestCase):
             with self.subTest(env=env):
                 self.assert_env_ok(env)
 
+    def test_env_shared_sccache_and_lane(self):
+        shared = self.mod.SHARED_SCCACHE_DIR
+        self.assertEqual(str(shared), "/Volumes/NVME/erpx/target/sccache")
+        self.assert_env_ok({"SCCACHE_DIR": str(shared)})
+        self.assert_env_ok({"SCCACHE_SERVER_UDS": str(shared / "server.sock")})
+        self.assert_env_denied({"SCCACHE_DIR": str(shared / "sub")})
+        self.assert_env_denied({"SCCACHE_DIR": "/tmp/evil-cache"})
+        self.assert_env_denied({"SCCACHE_SERVER_UDS": "/tmp/evil.sock"})
+        self.assert_env_ok({"SCCACHE_CACHE_SIZE": "120G"})
+        self.assert_env_denied({"SCCACHE_CACHE_SIZE": "121G"})
+        for lane in ("writer", "verify", "ui", "test"):
+            with self.subTest(lane=lane):
+                self.assert_env_ok({"ERPX_BUILD_LANE": lane})
+        self.assert_env_ok({"ERPX_BUILD_LANE": "writer", "CARGO_BUILD_JOBS": "7"})
+        self.assert_env_ok({"ERPX_BUILD_LANE": "verify", "CARGO_BUILD_JOBS": "3"})
+        self.assert_env_denied({"ERPX_BUILD_LANE": "bogus"})
+        self.assert_env_denied({"ERPX_BUILD_LANE": "writer", "CARGO_BUILD_JOBS": "8"})
+        self.assert_env_denied({"ERPX_BUILD_LANE": "ui", "CARGO_BUILD_JOBS": "5"})
+
     def test_env_wrapper_and_profile_drift(self):
         denied = [
             {"RUSTC_WRAPPER": "ccache"},
@@ -1181,8 +1236,8 @@ class StorageBudget(unittest.TestCase):
             {"CARGO_BUILD_JOBS": "1025"},
             {"CARGO_BUILD_JOBS": "many"},
             {"CARGO_BUILD_TARGET": "bad triple!"},
-            {"SCCACHE_CACHE_SIZE": "20G"},
-            {"SCCACHE_CACHE_SIZE": "11G"},
+            {"SCCACHE_CACHE_SIZE": "121G"},
+            {"SCCACHE_CACHE_SIZE": "200G"},
             {"SCCACHE_CACHE_SIZE": "0G"},
             {"SCCACHE_CACHE_SIZE": "bogus"},
             {"RUSTUP_TOOLCHAIN": "9.9.9"},
@@ -1194,6 +1249,8 @@ class StorageBudget(unittest.TestCase):
             {"CARGO_BUILD_JOBS": "1024"},
             {"CARGO_BUILD_TARGET": "x86_64-unknown-linux-gnu"},
             {"SCCACHE_CACHE_SIZE": "10G"},
+            {"SCCACHE_CACHE_SIZE": "120G"},
+            {"SCCACHE_CACHE_SIZE": "20G"},
             {"SCCACHE_CACHE_SIZE": "512M"},
             {"RUSTUP_TOOLCHAIN": "1.85.0"},
         ]
@@ -1285,12 +1342,12 @@ class StorageBudget(unittest.TestCase):
 
     def test_disk_hard_budget_blocks_large_only(self):
         gib = self.mod.GIB
-        self.state(rust_bytes=201 * gib)
+        self.state(rust_bytes=551 * gib)
         with self.patch_disk(500 * gib):
             with self.assertRaisesRegex(RuntimeError, "hard budget"):
                 self.mod._check_disk(self.ws, "build")
         self.assertEqual(self.check_disk(500 * gib, "check"), "")
-        self.state(scratch_bytes=31 * gib)
+        self.state(scratch_bytes=61 * gib)
         with self.patch_disk(500 * gib):
             with self.assertRaisesRegex(RuntimeError, "disposable scratch"):
                 self.mod._check_disk(self.ws, "test")
@@ -1301,9 +1358,9 @@ class StorageBudget(unittest.TestCase):
 
     def test_disk_soft_budget_warns_but_allows(self):
         gib = self.mod.GIB
-        self.state(rust_bytes=151 * gib)
+        self.state(rust_bytes=451 * gib)
         self.assertIn("over the soft budget", self.check_disk(500 * gib, "build"))
-        self.state(sccache_bytes=11 * gib)
+        self.state(sccache_bytes=121 * gib)
         err = self.check_disk(500 * gib, "build")
         self.assertIn("sccache", err)
         self.assertIn("soft budget", err)
@@ -1365,11 +1422,11 @@ class StorageBudget(unittest.TestCase):
         gib = self.mod.GIB
         self.state(scratch_bytes=1 * gib, scratch_other_bytes=64 * gib)
         self.assertEqual(self.check_disk(500 * gib, "build"), "")
-        self.state(scratch_bytes=16 * gib, scratch_other_bytes=64 * gib)
+        self.state(scratch_bytes=31 * gib, scratch_other_bytes=64 * gib)
         err = self.check_disk(500 * gib, "build")
         self.assertIn("disposable scratch", err)
         self.assertIn("over the soft budget", err)
-        self.state(scratch_bytes=31 * gib, scratch_other_bytes=0)
+        self.state(scratch_bytes=61 * gib, scratch_other_bytes=0)
         with self.patch_disk(500 * gib):
             with self.assertRaisesRegex(RuntimeError, "disposable scratch"):
                 self.mod._check_disk(self.ws, "build")
