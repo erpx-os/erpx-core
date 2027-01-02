@@ -102,6 +102,16 @@ pub(super) async fn detail_and_source(pool: &DatabasePool, headers: &HeaderMap) 
         .await
         .expect_err("other-company seeded transit detail is not found");
     assert_eq!(cross_company_seed.code, "TRANSIT_NOT_FOUND");
+    let wrong_branch_req = TransitDetailRequest {
+        id: "transit-1".to_owned(),
+        company: "company-1".to_owned(),
+        branch: Some("branch-9".to_owned()),
+    };
+    let wrong_branch = transit_reader
+        .detail(&wrong_branch_req)
+        .await
+        .expect_err("wrong-branch transit detail is not found");
+    assert_eq!(wrong_branch.code, "TRANSIT_NOT_FOUND");
 
     let source = super::fixture::run_kind(pool, headers, 
         "inventory_rd_transit_purchase_source",

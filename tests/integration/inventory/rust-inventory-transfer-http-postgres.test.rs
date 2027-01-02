@@ -3917,3 +3917,441 @@ async fn transit_http_partial_receipt_replay_conflicts_and_final_settlement() {
     })
     .await;
 }
+
+async fn install_late_outbox_receive_failure(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION late_outbox_receive_parent() RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF NEW.command_id = 'receive-with-proof' THEN
+    RAISE EXCEPTION 'INVENTORY_RECEIVE_LATE_FAILURE';
+  END IF;
+  RETURN NEW;
+END;
+$fn$;
+CREATE TRIGGER late_outbox_receive_trigger AFTER INSERT ON outbox_events
+  FOR EACH ROW EXECUTE FUNCTION late_outbox_receive_parent();"#,
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn drop_late_outbox_receive_failure(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "DROP TRIGGER IF EXISTS late_outbox_receive_trigger ON outbox_events;\
+         DROP FUNCTION IF EXISTS late_outbox_receive_parent();",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn transit_receive_rolls_back_late_outbox_failure_then_reuses_key() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        let router = dispatch_evidence_router(&p, "warehouse-two").await;
+        publish_dispatch_role(pool, 2, true).await;
+        add_ready_dispatch_file(pool).await;
+        let (status, dispatched) = dispatch_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{dispatched}");
+        assert_dispatch_state(pool, "warehouse-two", Some("bound")).await;
+        seed_ready_receipt_evidence(pool).await;
+        install_late_outbox_receive_failure(pool).await;
+        assert_dispatch_error(
+            receive_with_evidence(&router, &p).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "INVENTORY_TRANSIT_UNAVAILABLE",
+        );
+        drop_late_outbox_receive_failure(pool).await;
+        assert_eq!(receipts(pool, "receive-with-proof").await, 0);
+        assert_eq!(side_effects(pool, "receive-with-proof").await, (0, 0));
+        assert_eq!(stock(pool, "warehouse").await, (5_000, 5_000));
+        let target_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_stock WHERE warehouse_id='warehouse-two' AND product_id='untracked'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(target_rows, 0);
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("in_transit".to_owned(), 2));
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id='transit-line-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (0, 0, 0));
+        let in_transit: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM inventory_in_transit WHERE transit_id='transit-proof'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(in_transit, (2_000, 2_000));
+        assert_eq!(
+            transit_evidence_set_state(pool, "receive-set").await,
+            ("draft".to_owned(), "draft".to_owned(), None, None)
+        );
+        let receipt_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-proof' AND kind='receipt'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipt_events, 0);
+        let (status, posted) = receive_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{posted}");
+        assert_eq!(
+            posted["data"],
+            serde_json::json!({"id":"transit-proof","version":3})
+        );
+        let (status, replay) = receive_with_evidence(&router, &p).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay, posted);
+        assert_eq!(stock(pool, "warehouse-two").await, (2_000, 2_000));
+        assert_eq!(
+            transit_evidence_set_state(pool, "receive-set").await,
+            (
+                "bound".to_owned(),
+                "bound".to_owned(),
+                Some("inventory_transit_receipt".to_owned()),
+                Some("transit-receipt-receive-with-proof".to_owned())
+            )
+        );
+        let receipt_events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_transit_events WHERE transit_id='transit-proof' AND kind='receipt'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipt_events, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transit_lifecycle_approve_dispatch_partial_final_stock_effects() {
+    review::account::with_system(|system| async move {
+        use erpx_platform_composition::{
+            inventory_transit_commands::InventoryTransitCommand,
+            inventory_transit_http::{InventoryTransitHttpTarget, inventory_transit_http_router},
+        };
+        let p = review::setup_without_finance_references(system).await;
+        let pool = &p.system.holdings[0];
+        seed_sources(pool, p.system.scenario.clock.now().get()).await;
+        sqlx::query("INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('chart','company','Primary','THB','fixture-a',0,0) ON CONFLICT (id) DO NOTHING")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES('cash','company','chart','100','Cash','asset',0,0) ON CONFLICT (id) DO NOTHING")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO commerce_settings(company_id,chart_id,currency,receivable_account_id,payable_account_id,revenue_account_id,inventory_account_id,clearing_account_id,cogs_account_id,input_tax_account_id,output_tax_account_id,cash_account_id) VALUES('company','chart','THB','cash','cash','cash','cash','cash','cash','cash','cash','cash')")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        let transfer_router = inventory_transfer_http_router(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FieldServiceReadScopeHeaders),
+            vec![InventoryTransferHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                command: Arc::new(InventoryTransferCommand {
+                    authorizer: p.authorizer.clone(),
+                    holding: HoldingId::new("h001").unwrap(),
+                    company: CompanyId::new("company").unwrap(),
+                    catalogue: Arc::new(current_package_catalogue().unwrap()),
+                    clock: p.system.scenario.clock.clone(),
+                }),
+            }],
+            false,
+        )
+        .unwrap();
+        let create_body = r#"{"sourceWarehouseId":"warehouse","targetWarehouseId":"warehouse-two","transferDate":"2026-11-13","deliveryMode":"transit","arrivalDueDate":"2026-11-15","reason":"Replenishment with separate transport custody","lines":[{"productId":"untracked","quantity":"3"}]}"#;
+        let (status, created) = post(
+            &transfer_router,
+            &p,
+            "fixture-a",
+            None,
+            "/api/v1/holdings/acme/stock-transfers",
+            "lifecycle-transfer-create",
+            create_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "transit transfer creation: {created}");
+        let transfer_id = created["data"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["data"], serde_json::json!({"id": transfer_id, "status": "draft", "version": 1}));
+        assert_eq!(stock(pool, "warehouse").await, (7_000, 7_000));
+        let (status, submitted) = post(
+            &transfer_router,
+            &p,
+            "fixture-a",
+            None,
+            &format!("/api/v1/holdings/acme/stock-transfers/{transfer_id}/submit"),
+            "lifecycle-transfer-submit",
+            r#"{"expectedVersion":1}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "transit transfer submit: {submitted}");
+        assert_eq!(submitted["data"], serde_json::json!({"id": transfer_id, "status": "submitted", "version": 2}));
+        let (status, approved) = post(
+            &transfer_router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            &format!("/api/v1/holdings/acme/stock-transfers/{transfer_id}/post"),
+            "lifecycle-transfer-post",
+            r#"{"expectedVersion":2,"reason":"Independent receipt review"}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "transit transfer approval: {approved}");
+        assert_eq!(approved["data"], serde_json::json!({"id": transfer_id, "status": "posted", "version": 3}));
+        assert_eq!(stock(pool, "warehouse").await, (7_000, 7_000));
+        let target_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_stock WHERE warehouse_id='warehouse-two' AND product_id='untracked'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(target_rows, 0);
+        let transit_id: String = sqlx::query_scalar(
+            "SELECT id FROM inventory_transit WHERE transfer_id=$1",
+        )
+        .bind(&transfer_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_id, format!("transit-{transfer_id}"));
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id=$1",
+        )
+        .bind(&transit_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("awaiting_dispatch".to_owned(), 1));
+        let line_id: String = sqlx::query_scalar(
+            "SELECT id FROM inventory_transit_lines WHERE transit_id=$1",
+        )
+        .bind(&transit_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        publish_dispatch_role(pool, 2, true).await;
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO attachment_sets(id,company_id,branch_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) VALUES('lifecycle-dispatch-set','company','branch','stock_transfer','{transfer_id}','action','dispatch','dispatch_evidence',3,1,'internal','[]',1,1,'draft','fixture-a',0,0);\
+             INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at,company_id) VALUES('lifecycle-dispatch-upload','holding','company','dispatch_evidence','proof.png','image/png',10,'lifecycle-dispatch-staging','ready','fixture-a',4102444800000,0,0,'company');\
+             INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES('lifecycle-dispatch-file','lifecycle-dispatch-upload','holding','company','dispatch_evidence','lifecycle-dispatch-original',1,'proof.png','image/png',10,repeat('a',64),'fixture-a',0,'company','image/png','available',1,1);\
+             INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) VALUES('lifecycle-dispatch-link','lifecycle-dispatch-set','lifecycle-dispatch-file','draft','fixture-a',0,4102444800000);"
+        )))
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let router = inventory_transit_http_router(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FieldServiceReadScopeHeaders),
+            vec![InventoryTransitHttpTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                command: Arc::new(InventoryTransitCommand {
+                    authorizer: p.authorizer.clone(),
+                    holding: HoldingId::new("h001").unwrap(),
+                    company: CompanyId::new("company").unwrap(),
+                    catalogue: Arc::new(current_package_catalogue().unwrap()),
+                    clock: p.system.scenario.clock.clone(),
+                }),
+            }],
+        )
+        .unwrap();
+        let dispatch_body = serde_json::json!({
+            "expectedVersion": 1,
+            "expectedTransferVersion": 3,
+            "attachmentSetIds": ["lifecycle-dispatch-set"],
+            "date": "2026-11-13",
+            "trackingReference": "SIM-LIFECYCLE",
+            "evidence": "Carrier collected all three units with sealed packaging"
+        })
+        .to_string();
+        let (status, dispatched) = post(
+            &router,
+            &p,
+            "fixture-a",
+            Some("branch"),
+            &format!("/api/v1/holdings/acme/stock-transit/{transit_id}/dispatch"),
+            "lifecycle-dispatch",
+            &dispatch_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "lifecycle dispatch: {dispatched}");
+        assert_eq!(dispatched["data"], serde_json::json!({"id": transit_id, "status": "in_transit", "version": 2}));
+        assert_eq!(receipts(pool, "lifecycle-dispatch").await, 1);
+        assert_eq!(side_effects(pool, "lifecycle-dispatch").await, (1, 1));
+        assert_eq!(stock(pool, "warehouse").await, (4_000, 4_000));
+        let target_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM commerce_stock WHERE warehouse_id='warehouse-two' AND product_id='untracked'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(target_rows, 0);
+        let in_transit: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM inventory_in_transit WHERE transit_id=$1",
+        )
+        .bind(&transit_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(in_transit, (3_000, 3_000));
+        assert_eq!(
+            transit_evidence_set_state(pool, "lifecycle-dispatch-set").await,
+            (
+                "bound".to_owned(),
+                "bound".to_owned(),
+                Some("inventory_transit_dispatch".to_owned()),
+                Some("transit-dispatch-lifecycle-dispatch".to_owned())
+            )
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO attachment_sets(id,company_id,branch_id,target_type,target_id,component_kind,component_ref,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) VALUES('lifecycle-receive-set','company','branch-two','inventory_transit','{transit_id}','event','receive:{line_id}','receipt_evidence',2,1,'internal','[]',1,1,'draft','fixture-b',0,0);\
+             INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at,company_id) VALUES('lifecycle-receive-upload','holding','company','receipt_evidence','proof.png','image/png',10,'lifecycle-receive-staging','ready','fixture-b',4102444800000,0,0,'company');\
+             INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) VALUES('lifecycle-receive-file','lifecycle-receive-upload','holding','company','receipt_evidence','lifecycle-receive-original',1,'proof.png','image/png',10,repeat('b',64),'fixture-b',0,'company','image/png','available',1,1);\
+             INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) VALUES('lifecycle-receive-link','lifecycle-receive-set','lifecycle-receive-file','draft','fixture-b',0,4102444800000);"
+        )))
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let receive_path = format!("/api/v1/holdings/acme/stock-transit/{transit_id}/receive");
+        let first = serde_json::json!({
+            "expectedVersion": 2,
+            "date": "2026-11-14",
+            "evidence": "First unit physically counted at receiving bay",
+            "attachmentSetIds": ["lifecycle-receive-set"],
+            "lines": [{"lineId": line_id, "quantity": "1"}]
+        })
+        .to_string();
+        let (status, received) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            &receive_path,
+            "lifecycle-receive-first",
+            &first,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "lifecycle partial receive: {received}");
+        assert_eq!(received["data"], serde_json::json!({"id": transit_id, "version": 3}));
+        assert_eq!(stock(pool, "warehouse-two").await, (1_000, 1_000));
+        assert_eq!(stock(pool, "warehouse").await, (4_000, 4_000));
+        let remaining: (i64, i64) = sqlx::query_as(
+            "SELECT quantity_milli,value_minor FROM inventory_in_transit WHERE transit_id=$1",
+        )
+        .bind(&transit_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(remaining, (2_000, 2_000));
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id=$1",
+        )
+        .bind(&line_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (1_000, 0, 1_000));
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id=$1",
+        )
+        .bind(&transit_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("in_transit".to_owned(), 3));
+        let (status, replay) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            &receive_path,
+            "lifecycle-receive-first",
+            &first,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "lifecycle partial replay: {replay}");
+        assert_eq!(replay, received);
+        assert_eq!(stock(pool, "warehouse-two").await, (1_000, 1_000));
+        assert_eq!(
+            transit_evidence_set_state(pool, "lifecycle-receive-set").await,
+            (
+                "bound".to_owned(),
+                "bound".to_owned(),
+                Some("inventory_transit_receipt".to_owned()),
+                Some("transit-receipt-lifecycle-receive-first".to_owned())
+            )
+        );
+        let final_body = serde_json::json!({
+            "expectedVersion": 3,
+            "date": "2026-11-14",
+            "evidence": "Remaining two units physically counted at receiving bay",
+            "attachmentSetIds": [],
+            "lines": [{"lineId": line_id, "quantity": "2"}]
+        })
+        .to_string();
+        let (status, completed) = post(
+            &router,
+            &p,
+            "fixture-b",
+            Some("branch-two"),
+            &receive_path,
+            "lifecycle-receive-final",
+            &final_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "lifecycle final receive: {completed}");
+        assert_eq!(completed["data"], serde_json::json!({"id": transit_id, "version": 4}));
+        assert_eq!(stock(pool, "warehouse-two").await, (3_000, 3_000));
+        assert_eq!(stock(pool, "warehouse").await, (4_000, 4_000));
+        let line: (i64, i64, i64) = sqlx::query_as(
+            "SELECT received_milli,lost_milli,settled_value_minor FROM inventory_transit_lines WHERE id=$1",
+        )
+        .bind(&line_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(line, (3_000, 0, 3_000));
+        let transit_state: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM inventory_transit WHERE id=$1",
+        )
+        .bind(&transit_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(transit_state, ("completed".to_owned(), 4));
+        let remaining_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM inventory_in_transit WHERE transit_id=$1",
+        )
+        .bind(&transit_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(remaining_rows, 0);
+        let ledger: (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(sum(quantity_milli),0)::bigint,COALESCE(sum(value_minor),0)::bigint FROM inventory_ledger WHERE source_id=$1",
+        )
+        .bind(&transit_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(ledger, (0, 0));
+    })
+    .await;
+}
