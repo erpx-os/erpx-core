@@ -451,6 +451,22 @@ fn yc_approve_facts() -> FinanceYearClosingCommandFacts {
     }
 }
 
+fn yc_write_facts_disabled() -> FinanceYearClosingCommandFacts {
+    FinanceYearClosingCommandFacts {
+        purchased: false,
+        enforcement_disabled: true,
+        ..yc_write_facts()
+    }
+}
+
+fn yc_approve_facts_disabled() -> FinanceYearClosingCommandFacts {
+    FinanceYearClosingCommandFacts {
+        purchased: false,
+        enforcement_disabled: true,
+        ..yc_approve_facts()
+    }
+}
+
 fn yc_input(reason: &str) -> YearClosingInput {
     YearClosingInput {
         chart_id: "ch-1".to_owned(),
@@ -1104,6 +1120,92 @@ async fn year_closing_post_outbox_failure_rolls_back_then_retry_postgres() {
             ledger_counts(&pool, FAIL_POST_KEY, &prepared.id).await,
             (1, 1, 1, 2)
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn year_closing_post_outbox_failure_disabled_facts_rolls_back_then_retry_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed_with(&pool, 2000, 7000).await;
+        seed_fx(&pool).await;
+        let maker_actor = yc_actor("maker-1", "assign-maker");
+        let checker_actor = yc_actor("checker-1", "assign-checker");
+        let prepared = yc_prepare_once(
+            &pool,
+            &CommandKey::new("year-prepare-5801").unwrap(),
+            &maker_actor,
+            &yc_write_facts_disabled(),
+            &yc_input(PREPARE_REASON),
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.status, "draft");
+        assert_eq!(prepared.version, 1);
+        assert_eq!(prepared.profit_minor, 5000);
+        let before_failure = closing_row(&pool, &prepared.id).await;
+        install_outbox_failure(&pool).await;
+        let post_key = CommandKey::new(FAIL_POST_KEY).unwrap();
+        let failed = yc_decide_once(
+            &pool,
+            &post_key,
+            &checker_actor,
+            &yc_approve_facts_disabled(),
+            &prepared.id,
+            "post",
+            &yc_decision(1, POST_REASON),
+        )
+        .await;
+        assert_eq!(
+            error_code(failed.as_ref().err().unwrap()),
+            "FINANCE_YEAR_CLOSING_COMMAND_UNAVAILABLE"
+        );
+        assert_eq!(closing_row(&pool, &prepared.id).await, before_failure);
+        assert_eq!(fiscal_journal_count(&pool).await, 0);
+        assert_eq!(money_snapshot_count(&pool, &prepared.id).await, 0);
+        assert_eq!(
+            ledger_counts(&pool, FAIL_POST_KEY, &prepared.id).await,
+            (0, 0, 0, 1)
+        );
+        drop_outbox_failure(&pool).await;
+        let posted = yc_decide_once(
+            &pool,
+            &post_key,
+            &checker_actor,
+            &yc_approve_facts_disabled(),
+            &prepared.id,
+            "post",
+            &yc_decision(1, POST_REASON),
+        )
+        .await
+        .unwrap();
+        assert_eq!(posted.status, "posted");
+        assert_eq!(posted.version, 2);
+        assert_eq!(posted.profit_minor, 5000);
+        assert_eq!(fiscal_journal_count(&pool).await, 1);
+        assert_eq!(money_snapshot_count(&pool, &prepared.id).await, 1);
+        assert_eq!(
+            ledger_counts(&pool, FAIL_POST_KEY, &prepared.id).await,
+            (1, 1, 1, 2)
+        );
+        let replayed = yc_decide_once(
+            &pool,
+            &post_key,
+            &checker_actor,
+            &yc_approve_facts_disabled(),
+            &prepared.id,
+            "post",
+            &yc_decision(1, POST_REASON),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.id, posted.id);
+        assert_eq!(replayed.status, posted.status);
+        assert_eq!(replayed.version, posted.version);
+        assert_eq!(replayed.profit_minor, posted.profit_minor);
+        assert_eq!(replayed.journal_id, posted.journal_id);
+        assert_eq!(fiscal_journal_count(&pool).await, 1);
+        assert_eq!(money_snapshot_count(&pool, &prepared.id).await, 1);
     })
     .await;
 }

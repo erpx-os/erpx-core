@@ -1120,4 +1120,104 @@ mod tests {
             assert!(payload["data"].is_null());
         }
     }
+
+    #[tokio::test]
+    async fn purchase_and_optional_sites_resolve_actor_and_reject_invalid() {
+        let state = plan_state();
+        let cases = [
+            (
+                r#"{"kind":"projects_rd_purchase_target_milestone","values":["company-2","milestone-1"]}"#,
+                serde_json::json!(["company-1", "milestone-1"]),
+            ),
+            (
+                r#"{"kind":"projects_rd_purchase_target_work_date","values":["company-2","project-1","2027-01-01","user-2"]}"#,
+                serde_json::json!(["company-1", "project-1", "2027-01-01", "user-1"]),
+            ),
+            (
+                r#"{"kind":"projects_rd_command_receipt_operation","values":["key-1","user-2","company-2"]}"#,
+                serde_json::json!(["key-1", "user-1", "company-1"]),
+            ),
+            (
+                r#"{"kind":"projects_rd_optional_project_reference","values":["company-2"]}"#,
+                serde_json::json!(["company-1"]),
+            ),
+        ];
+        for (body, expected) in cases {
+            let (status, payload) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(payload["data"]["branch"], "read", "{body}");
+            assert_eq!(payload["data"]["statements"][0]["values"], expected, "{body}");
+            assert!(payload["data"].get("rows").is_none(), "{body}");
+        }
+        let source_body = r#"{"kind":"projects_rd_purchase_source","values":["project-1","company-2",true,"user-2","user-3"]}"#;
+        let (status, payload) =
+            planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", source_body)).await;
+        assert_eq!(status, 200);
+        assert_eq!(payload["data"]["statements"][0]["values"][0], "project-1");
+        assert_eq!(payload["data"]["statements"][0]["values"][1], "company-1");
+        assert_eq!(payload["data"]["statements"][0]["values"][3], "user-1");
+        assert_eq!(payload["data"]["statements"][0]["values"][4], "user-1");
+        let authority_body = r#"{"kind":"projects_rd_purchase_assignment_authority","values":["assignment-2","user-2","role-2","projects.purchase.read","company-2","branch-1","department-1"]}"#;
+        let authority_request = Request::builder()
+            .method("POST")
+            .header(header::HOST, "acme.jesadakorn.com")
+            .header(CONTEXT_COMPANY, "company-1")
+            .header(CONTEXT_USER, "user-1")
+            .header(CONTEXT_ASSIGNMENT, "assignment-1")
+            .header(CONTEXT_ROLE, "role-1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(authority_body.to_owned()))
+            .unwrap();
+        let (status, payload) = planned_with(state.clone(), "acme", authority_request).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            payload["data"]["statements"][0]["values"],
+            serde_json::json!(["assignment-1", "user-1", "role-1", "projects.purchase.read", "company-1", "branch-1", "department-1"])
+        );
+        for body in [
+            r#"{"kind":"projects_rd_purchase_target_milestone","values":["company-1","milestone-1"]}"#,
+            r#"{"kind":"projects_rd_purchase_source","values":["project-1","company-1",true,"user-1","user-1"]}"#,
+            r#"{"kind":"projects_rd_command_receipt_operation","values":["key-1","user-1","company-1"]}"#,
+            r#"{"kind":"projects_rd_optional_project_reference","values":["company-1"]}"#,
+            r#"{"kind":"projects_rd_purchase_assignment_authority","values":["assignment-1","user-1","role-1","projects.purchase.read","company-1","branch-1","department-1"]}"#,
+        ] {
+            let mut request = post_plan("acme.jesadakorn.com", body);
+            request.headers_mut().remove(CONTEXT_USER);
+            let (status, payload) =
+                planned_with(state.clone(), "acme", request).await;
+            assert_eq!(status, 401, "{body}");
+            assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED", "{body}");
+            assert!(payload["data"].is_null(), "{body}");
+            let mut request = post_plan("acme.jesadakorn.com", body);
+            request.headers_mut().remove(CONTEXT_COMPANY);
+            let (status, payload) =
+                planned_with(state.clone(), "acme", request).await;
+            assert_eq!(status, 401, "{body}");
+            assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED", "{body}");
+            assert!(payload["data"].is_null(), "{body}");
+        }
+        let mut malformed = post_plan(
+            "acme.jesadakorn.com",
+            r#"{"kind":"projects_rd_command_receipt_operation","values":["key-1","user-1","company-1"]}"#,
+        );
+        malformed
+            .headers_mut()
+            .insert(CONTEXT_ASSIGNMENT, HeaderValue::from_static("not a valid id"));
+        let (status, payload) = planned_with(state.clone(), "acme", malformed).await;
+        assert_eq!(status, 401);
+        assert_eq!(payload["error"]["code"], "SIGN_IN_REQUIRED");
+        for body in [
+            r#"{"kind":"projects_rd_purchase_target_milestone","values":["company-1"]}"#,
+            r#"{"kind":"projects_rd_purchase_source","values":["project-1","company-1",true,"user-1"]}"#,
+            r#"{"kind":"projects_rd_command_receipt_operation","values":["key-1","user-1"]}"#,
+            r#"{"kind":"projects_rd_optional_project_reference","values":[]}"#,
+            r#"{"kind":"projects_rd_purchase_assignment_authority","values":["assignment-1","user-1","role-1","projects.purchase.read","company-1","branch-1"]}"#,
+        ] {
+            let (status, payload) =
+                planned_with(state.clone(), "acme", post_plan("acme.jesadakorn.com", body)).await;
+            assert_eq!(status, 422, "{body}");
+            assert!(payload["data"].is_null(), "{body}");
+        }
+    }
 }
