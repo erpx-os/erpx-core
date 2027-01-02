@@ -19,15 +19,12 @@
 //! serializable Holding transaction, cross-owner source reads and the release
 //! port. The product route merge and the TypeScript retirement remain lead
 //! integration steps.
-#[path = "workspace-read/mod.rs"]
 mod workspace_read;
 mod scenarios;
 mod capacity;
 mod resources;
 mod evidence;
-#[path = "package-obligations/mod.rs"]
 mod package_obligations;
-#[path = "read-source/mod.rs"]
 mod read_source;
 mod scenario_workspace_lists;
 pub mod public;
