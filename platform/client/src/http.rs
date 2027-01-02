@@ -1401,8 +1401,11 @@ impl<T: Transport> HttpInbox<T> {
             return Err(HttpError::Invalid("holding slug is required".into()));
         }
         let suffix = match cursor {
-            Some(cursor) => format!("/notifications?limit=100&cursor={}", escape(cursor)),
-            None => "/notifications?limit=100".to_owned(),
+            Some(cursor) => format!(
+                "/notifications?limit=100&view=all&cursor={}",
+                escape(cursor)
+            ),
+            None => "/notifications?limit=100&view=all".to_owned(),
         };
         let url = self.url(&suffix);
         let response = self
@@ -3535,7 +3538,7 @@ mod tests {
         assert_eq!(inbox.items().len(), 1);
         assert_eq!(inbox.items()[0].title, "B row");
         assert_eq!(calls.borrow().len(), 9);
-        assert!(calls.borrow()[8].ends_with("/notifications?limit=100"));
+        assert!(calls.borrow()[8].ends_with("/notifications?limit=100&view=all"));
     }
 
     #[test]
@@ -3561,7 +3564,7 @@ mod tests {
         assert_eq!(inbox.items()[0].title, "B row");
         assert_eq!(inbox.held_stamp(), Some(("co-b".to_owned(), "as-b".to_owned())));
         assert!(!calls.borrow().iter().any(|url| url.contains("cursor=c1")));
-        assert!(calls.borrow()[5].ends_with("/notifications?limit=100"));
+        assert!(calls.borrow()[5].ends_with("/notifications?limit=100&view=all"));
     }
 
     #[test]
@@ -4025,11 +4028,56 @@ mod tests {
         assert_eq!(inbox.load_more().unwrap(), 1);
         assert_eq!(
             calls.borrow()[1],
-            "https://acme.example.test/api/v1/holdings/a%2Fb%3Fx%3D1%23y%25%2B/inbox/notifications?limit=100"
+            "https://acme.example.test/api/v1/holdings/a%2Fb%3Fx%3D1%23y%25%2B/inbox/notifications?limit=100&view=all"
         );
         assert_eq!(
             calls.borrow()[3],
-            "https://acme.example.test/api/v1/holdings/a%2Fb%3Fx%3D1%23y%25%2B/inbox/notifications?limit=100&cursor=c%2Fd%3Fe%26f%25%2B%20%E0%B8%81"
+            "https://acme.example.test/api/v1/holdings/a%2Fb%3Fx%3D1%23y%25%2B/inbox/notifications?limit=100&view=all&cursor=c%2Fd%3Fe%26f%25%2B%20%E0%B8%81"
+        );
+    }
+
+    #[test]
+    fn fetch_view_all_loads_read_rows_across_cursor_pages() {
+        const OPEN_READ: &str = r#"{"data":{"items":[{"id":"n-open","category":"work","message":"Open row","createdAt":2,"readAt":null,"archivedAt":null,"sourceType":"t","sourceId":"n-open"},{"id":"n-read","category":"work","message":"Read row","createdAt":1,"readAt":1710000100,"archivedAt":null,"sourceType":"t","sourceId":"n-read"}],"nextCursor":"c-read","hasMore":true}}"#;
+        const READ_MORE: &str = r#"{"data":{"items":[{"id":"n-read-2","category":"work","message":"Read later","createdAt":3,"readAt":1710000200,"archivedAt":null,"sourceType":"t","sourceId":"n-read-2"}],"nextCursor":null,"hasMore":false}}"#;
+        let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(OPEN_READ), ok(HEALTH), ok(READ_MORE)]);
+        let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+        inbox.refresh().unwrap();
+        assert_eq!(inbox.items().len(), 2);
+        assert!(!inbox.items()[0].done);
+        assert!(inbox.items()[1].done);
+        assert_eq!(
+            inbox.counts(),
+            Counts {
+                loaded: 2,
+                open: 1,
+                done: 1,
+                total_known: None,
+            }
+        );
+        assert!(inbox.has_more());
+        assert_eq!(
+            calls.borrow()[1],
+            "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all"
+        );
+        assert_eq!(inbox.load_more().unwrap(), 1);
+        assert_eq!(inbox.items().len(), 3);
+        assert!(!inbox.items()[0].done);
+        assert!(inbox.items()[1].done);
+        assert!(inbox.items()[2].done);
+        assert_eq!(
+            inbox.counts(),
+            Counts {
+                loaded: 3,
+                open: 1,
+                done: 2,
+                total_known: Some(3),
+            }
+        );
+        assert!(!inbox.has_more());
+        assert_eq!(
+            calls.borrow()[3],
+            "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all&cursor=c-read"
         );
     }
 
@@ -4725,7 +4773,7 @@ mod tests {
             header_values(&first_a[probe_a].1, "x-erpx-context-company"),
             vec!["co-a"]
         );
-        let fetch_a = seen_at(&first_a, "/notifications?limit=100");
+        let fetch_a = seen_at(&first_a, "/notifications?limit=100&view=all");
         assert_eq!(
             header_values(&first_a[fetch_a].1, "x-erpx-context-company"),
             vec!["co-a"]
@@ -4747,7 +4795,7 @@ mod tests {
             vec!["hq"]
         );
         assert!(header_values(&first_a[fetch_a].1, "x-erpx-requested-company").is_empty());
-        let fetch_b = seen_at(&first_b, "/notifications?limit=100");
+        let fetch_b = seen_at(&first_b, "/notifications?limit=100&view=all");
         assert_eq!(
             header_values(&first_b[fetch_b].1, "x-erpx-context-company"),
             vec!["co-b"]
@@ -4869,7 +4917,7 @@ mod tests {
             .with_context(Context::new("co-a", "as-a", 7, 3, None, None).unwrap());
         held.refresh().unwrap();
         let seen = seen.borrow();
-        let fetch = seen_at(&seen, "/notifications?limit=100");
+        let fetch = seen_at(&seen, "/notifications?limit=100&view=all");
         assert_eq!(
             header_values(&seen[fetch].1, "x-erpx-context-company"),
             vec!["co-a"]
@@ -4886,7 +4934,7 @@ mod tests {
             .with_requested_company(Some("beacon-co".to_owned()));
         bare.refresh().unwrap();
         let seen = seen.borrow();
-        let fetch = seen_at(&seen, "/notifications?limit=100");
+        let fetch = seen_at(&seen, "/notifications?limit=100&view=all");
         assert!(header_values(&seen[fetch].1, "x-erpx-context-company").is_empty());
         assert!(header_values(&seen[fetch].1, "x-erpx-context-assignment").is_empty());
         assert_eq!(

@@ -296,7 +296,7 @@ fn refresh_maps_wire_items_and_derives_counts() {
     assert_eq!(calls[0].method, "GET");
     assert_eq!(
         calls[0].url,
-        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all"
     );
     assert_eq!(
         calls[0].headers,
@@ -643,7 +643,7 @@ fn load_more_appends_pages_with_stable_ids_and_escaped_cursor() {
     assert_eq!(inbox.counts().total_known, None);
     assert_eq!(
         inbox.transport().calls.borrow()[1].url,
-        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&cursor=cur%202%26x"
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all&cursor=cur%202%26x"
     );
 
     assert_eq!(inbox.load_more(), Ok(1));
@@ -665,6 +665,10 @@ fn load_more_appends_pages_with_stable_ids_and_escaped_cursor() {
         }
     );
     assert!(inbox.counts().complete());
+    assert_eq!(
+        inbox.transport().calls.borrow()[2].url,
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all&cursor=cur-3"
+    );
 }
 
 #[test]
@@ -870,7 +874,7 @@ fn refresh_after_load_more_replaces_loaded_pages_with_the_first_page() {
     assert_eq!(inbox.counts().total_known, None);
     assert_eq!(
         inbox.transport().calls.borrow()[2].url,
-        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all"
     );
 }
 
@@ -1240,7 +1244,7 @@ fn refresh_read_retries_under_changed_permission_and_never_returns_previous_wind
     );
     assert_eq!(
         calls[3].url,
-        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all"
     );
     assert_eq!(
         context_headers(&calls[3])
@@ -1472,7 +1476,7 @@ fn fetch_valid_context_parses_presentation_and_stamps_following_reads() {
     assert_eq!(calls.len(), 2);
     assert_eq!(
         calls[1].url,
-        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all"
     );
     assert_eq!(context_headers(&calls[1]), stamped());
 }
@@ -1593,7 +1597,7 @@ fn refresh_context_fetch_sends_no_stale_stamp_and_held_updates() {
     assert_eq!(calls.len(), 2);
     assert_eq!(
         calls[1].url,
-        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100"
+        "https://acme.example.test/api/v1/holdings/acme/inbox/notifications?limit=100&view=all"
     );
     let sent = context_headers(&calls[1]);
     assert_eq!(
@@ -2824,12 +2828,13 @@ fn loopback_refund_without_source_version_loads_for_allowed_holding_only() {
     assert_eq!(mutations(&seen), 0, "{seen:?}");
     assert!(
         seen.iter()
-            .any(|line| line == "GET /api/v1/holdings/acme/inbox/notifications?limit=100"),
+            .any(|line| line == "GET /api/v1/holdings/acme/inbox/notifications?limit=100&view=all"),
         "{seen:?}"
     );
     assert!(
         seen.iter()
-            .any(|line| line == "GET /api/v1/holdings/northstar/inbox/notifications?limit=100"),
+            .any(|line| line
+                == "GET /api/v1/holdings/northstar/inbox/notifications?limit=100&view=all"),
         "{seen:?}"
     );
 
