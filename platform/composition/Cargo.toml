@@ -1155,3 +1155,8 @@ required-features = ["existing-business"]
 name = "billing_split_plane_postgres"
 path = "../../tests/integration/billing/rust-billing-split-plane-postgres.test.rs"
 required-features = ["existing-business"]
+
+[[test]]
+name = "rust_inventory_attachment_read_postgres"
+path = "../../tests/integration/files/rust-inventory-attachment-read-postgres.test.rs"
+required-features = ["existing-business"]
