@@ -7,7 +7,7 @@ Auth session token lifecycle (create, list active, renew-if-due, revoke, revoke-
 `modules/sessions/` only. No UI, no Holding/company concept, no product assembly.
 
 ## Feature map
-Single feature in `modules/sessions/server/src/domain/session.rs`, `modules/sessions/server/src/application/session.rs`, adapters `postgres.rs`/`memory.rs` under `modules/sessions/server/src/adapters/`; use-case tests in `modules/sessions/server/tests/session_use_cases.rs`.
+Single feature in `modules/sessions/server/src/session/domain.rs`, `modules/sessions/server/src/session/application.rs`, adapters `postgres.rs`/`memory.rs` under `modules/sessions/server/src/session/`; use-case tests in `modules/sessions/server/tests/session_use_cases.rs`.
 
 ## Public interfaces
 Only `pub mod public` in `modules/sessions/server/src/lib.rs`. `modules/sessions/server/src/public/session.rs` re-exports commands `create_session`, `list_sessions`, `renew_session_if_due`, `revoke_session`, `revoke_other_sessions`, port `SessionRepository`, domain plans/views, `PgSessions`/`MemorySessions`, SQL constants, and platform pool types. Scoped grep found no Cargo/Rust caller outside this crate, so callers must be confirmed before any contract change.
@@ -22,7 +22,7 @@ Only digests are stored: `plan_create` sets `id = digest_token(token)` (32-byte 
 Application layer opens no transaction. `PgSessions` runs each repository call in one `PgUnitOfWork` transaction: insert, list, load, revoke, renew. Revoke/renew take a `SessionLock` on the session id and CAS on `version`; `save_revoke_others` applies all plans in one transaction, so partial revoke-others does not commit. `MemorySessions` mirrors this with a mutex for tests.
 
 ## Relevant tests
-`modules/sessions/server/tests/session_use_cases.rs` (use cases incl. ownership, renewal, revoke-others), `modules/sessions/server/tests/session_postgres.rs` (Postgres adapter/schema), inline domain tests in `modules/sessions/server/src/domain/session.rs` (digest known-answer, token redaction).
+`modules/sessions/server/tests/session_use_cases.rs` (use cases incl. ownership, renewal, revoke-others), `modules/sessions/server/tests/session_postgres.rs` (Postgres adapter/schema), inline domain tests in `modules/sessions/server/src/session/domain.rs` (digest known-answer, token redaction).
 
 ## How to extend
-Add the rule as a pure plan in `domain/session.rs`, orchestrate it in `application/session.rs` behind `SessionRepository`, implement memory + Postgres together, re-export via `public/session.rs`, and cover ownership failure (other user's session returns `SESSION_NOT_FOUND`) in `session_use_cases.rs`. Never store or log plaintext tokens.
+Add the rule as a pure plan in `session/domain.rs`, orchestrate it in `session/application.rs` behind `SessionRepository`, implement memory + Postgres together, re-export via `public/session.rs`, and cover ownership failure (other user's session returns `SESSION_NOT_FOUND`) in `session_use_cases.rs`. Never store or log plaintext tokens.

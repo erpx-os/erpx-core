@@ -1,4 +1,2 @@
-mod adapters;
-mod application;
-mod domain;
+mod session;
 pub mod public;
