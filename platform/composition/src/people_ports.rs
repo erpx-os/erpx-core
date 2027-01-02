@@ -149,7 +149,7 @@ impl erpx_people_payroll_server::public::native_r3_people_lifecycle_cases::Notif
 // Distinct from collaboration `calendar_http::CalendarTaskPort`.
 // WAIVER: real bind = Calendar `task.complete` forwarder on the
 // caller connection (cf. `PeoplePayrollRosterShiftRescheduler`
-// adapter shape in native_lane_mounts.rs). Draft fails closed.
+// adapter shape in holding_route_mounts.rs). Draft fails closed.
 // ---------------------------------------------------------------------
 
 pub struct FailClosedCalendarTaskCases;

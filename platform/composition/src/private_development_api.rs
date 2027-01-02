@@ -13978,7 +13978,7 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::pos_owner_writes::PosOwnerWriteBackendImpl::new(
-                            Arc::new(crate::native_lane_mounts::PosReconciliationGuardExecutor::new(
+                            Arc::new(crate::holding_route_mounts::PosReconciliationGuardExecutor::new(
                                 Arc::new(
                                     crate::pos_owner_writes::PosOwnerWriteCompanyExecutor::new(
                                         pos_pool.clone(),
@@ -23783,12 +23783,12 @@ if !finance_payment_export_targets.is_empty() {
             }
             let pos_actor: Arc<
                 dyn erpx_pos_server::public::actor_context::PosActorContextPort,
-            > = if crate::native_lane_mounts::pos_development_actor_enabled(
+            > = if crate::holding_route_mounts::pos_development_actor_enabled(
                 matches!(config.profile, Profile::Test),
                 std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
             ) {
                 let mut port =
-                    crate::native_lane_mounts::DevelopmentPosActorContextPort::new(
+                    crate::holding_route_mounts::DevelopmentPosActorContextPort::new(
                         pos_company_holdings,
                     );
                 if let Some(index) = config.holdings.iter().position(|holding| {
@@ -23820,7 +23820,7 @@ if !finance_payment_export_targets.is_empty() {
                 };
                 router = router.merge(
                     crate::pos_owner_writes::pos_owner_write_company_backend_router_with_default(
-                        Arc::new(crate::native_lane_mounts::PosReconciliationGuardExecutor::new(
+                        Arc::new(crate::holding_route_mounts::PosReconciliationGuardExecutor::new(
                             Arc::new(
                                 crate::pos_owner_writes::PosOwnerWriteCompanyExecutor::new(
                                     pos_default_pool,
@@ -26892,7 +26892,7 @@ if !finance_payment_export_targets.is_empty() {
                         files_features: service_initial_count
                             .as_ref()
                             .map(|(_, files)| files.clone()),
-                        seeded_actor: crate::native_lane_mounts::pos_development_actor_enabled(
+                        seeded_actor: crate::holding_route_mounts::pos_development_actor_enabled(
                             matches!(config.profile, Profile::Test),
                             std::env::var("ERPX_BROWSER_SIMULATION_RUN_ID").is_ok_and(|v| !v.is_empty()),
                         ),
@@ -28990,7 +28990,7 @@ if !finance_payment_export_targets.is_empty() {
             .map_err(|_| "PRIVATE_API_INVENTORY_TRANSIT_CONFIGURATION_INVALID")?,
         )
     } else {
-        crate::native_lane_mounts::mount(router, config, pools, holding_product_pools)?
+        crate::holding_route_mounts::mount(router, config, pools, holding_product_pools)?
     };
     let pms_night_worker = pms_night_jobs::register(pms_night_targets);
     let router = gate_inside_boundary(router, state, schema_gate);

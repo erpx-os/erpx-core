@@ -11,7 +11,7 @@
 //! precedent) and runs `load_aging`. Binding this router requires
 //! the lead's aging pin decision (r18 prep §5): pin + bind
 //! `finance_aging_http` together, delete route.ts:244 in the same
-//! commit; the lane-2 private mount (`native_lane_mounts.rs:1058`)
+//! commit; the lane-2 private mount (`holding_route_mounts.rs:1058`)
 //! stays for its other routes.
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_finance_server::public::native_lane_2::{AgingRequest, InvoiceReadQuery, load_aging};

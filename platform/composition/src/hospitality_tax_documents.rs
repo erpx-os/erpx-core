@@ -11,7 +11,7 @@
 //! while the shim is in place.
 //!
 //! Session proof mirrors the PMS hospitality-setup resolver in
-//! `native_lane_mounts` (Account inbound proof -> sealed work context)
+//! `holding_route_mounts` (Account inbound proof -> sealed work context)
 //! adapted to the Finance `HospitalityTaxDocumentsSessionPort`:
 //! `CapturedHoldingMutation::resolve_read` supplies the complete-CAS-or
 //! none selection semantics, `SelectedAssignment` leaves the TS view
@@ -225,7 +225,7 @@ impl HospitalityTaxDocumentsHttpBackend for GetOnlyHospitalityTaxBackend {
 
 /// Merge the hospitality tax-document router into the private API
 /// router. `pools[0]` is the Control pool; `pools[i + 1]` is the pool
-/// for `config.holdings[i]` (the caller in `native_lane_mounts::mount`
+/// for `config.holdings[i]` (the caller in `holding_route_mounts::mount`
 /// has already enforced the pool-count precondition). Holdings with
 /// no registered Company are skipped, mirroring the hospitality-setup
 /// mount; with no targets the router is returned unchanged.

@@ -625,7 +625,7 @@ pub fn mount(
     let authority = AssistantAuthority::new(targets);
     if full_coverage {
         // Exact full coverage: hand the already-assembled view targets to
-        // `media_r3` (mounted later in `native_lane_mounts`, after this
+        // `media_r3` (mounted later in `holding_route_mounts`, after this
         // mount) and mount only the ask POST here, so the assistant GET is
         // registered exactly once. Partial coverage (a Holding without a
         // Company scope) keeps the GET+POST routers below, because

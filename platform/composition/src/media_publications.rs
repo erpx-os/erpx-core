@@ -9,7 +9,7 @@
 //!
 //! Lead integration lines:
 //! `lib.rs`: `#[cfg(feature = "private-field-api")] pub mod media_r3;`
-//! `native_lane_mounts.rs`: `router = crate::media_publications::mount(router, config, pools)?;`
+//! `holding_route_mounts.rs`: `router = crate::media_publications::mount(router, config, pools)?;`
 //! `assistant.rs`: `crate::assistant::mount` registers its already-assembled
 //! `AssistantViewHttpTarget` vector via
 //! `crate::media_publications::register_assistant_targets(targets)?` (full Holding

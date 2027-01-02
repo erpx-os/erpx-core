@@ -5,7 +5,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use erpx_platform_composition::native_lane_mounts::PosInitialStockDetailAuthority;
+use erpx_platform_composition::holding_route_mounts::PosInitialStockDetailAuthority;
 use std::sync::Arc;
 use tower::ServiceExt;
 

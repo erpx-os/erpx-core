@@ -71,7 +71,7 @@ pub mod business_http;
 pub mod http_scope;
 
 #[cfg(feature = "private-field-api")]
-pub mod native_lane_mounts;
+pub mod holding_route_mounts;
 #[cfg(feature = "private-field-api")]
 pub mod hospitality_tax_documents;
 #[cfg(feature = "private-field-api")]

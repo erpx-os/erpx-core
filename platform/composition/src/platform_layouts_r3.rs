@@ -15,7 +15,7 @@
 //!
 //! `#[cfg(feature = "private-field-api")] pub mod platform_layouts_r3;` in lib.rs.
 //! `router = crate::platform_layouts_r3::mount(router, config, pools)?;` in
-//! `native_lane_mounts::mount`, and register the assembled authority before it.
+//! `holding_route_mounts::mount`, and register the assembled authority before it.
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;
