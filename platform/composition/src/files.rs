@@ -5588,7 +5588,7 @@ pub(crate) struct GenericUploadContext<C> {
     slug: String,
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
-    worker: crate::files_scan_native::NativeFilesScanWorker<C>,
+    worker: crate::attachment_scan_worker::NativeFilesScanWorker<C>,
     frozen: bool,
 }
 
@@ -5601,7 +5601,7 @@ impl<C: Clock + Send + Sync + 'static> GenericUploadContext<C> {
         slug: String,
         policy: Arc<AccountPolicy>,
         scopes: Arc<dyn BusinessScopeSlugs>,
-        worker: crate::files_scan_native::NativeFilesScanWorker<C>,
+        worker: crate::attachment_scan_worker::NativeFilesScanWorker<C>,
         frozen: bool,
     ) -> Self {
         Self {

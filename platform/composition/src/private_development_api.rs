@@ -3400,7 +3400,7 @@ struct CheckedAssembly {
     pms_night_worker: Option<pms_night_jobs::Handle>,
     #[cfg(feature = "files-scan-worker")]
     files_workers:
-        Arc<tokio::sync::Mutex<Vec<crate::files_scan_native::NativeFilesScanWorker<SharedClock>>>>,
+        Arc<tokio::sync::Mutex<Vec<crate::attachment_scan_worker::NativeFilesScanWorker<SharedClock>>>>,
 }
 /// The assembled private API runtime. Development and production share the
 /// same owner routers; only the database binding and environment label differ.
@@ -3412,7 +3412,7 @@ pub struct DevelopmentApiRuntime {
     pools: Vec<DatabasePool>,
     #[cfg(feature = "files-scan-worker")]
     files_workers:
-        Arc<tokio::sync::Mutex<Vec<crate::files_scan_native::NativeFilesScanWorker<SharedClock>>>>,
+        Arc<tokio::sync::Mutex<Vec<crate::attachment_scan_worker::NativeFilesScanWorker<SharedClock>>>>,
 }
 impl DevelopmentApiRuntime {
     pub fn router(&self) -> Router {
@@ -9853,7 +9853,7 @@ fn crm_fallback_pool<T: Clone>(holding_pools: &BTreeMap<HoldingId, T>, control: 
 
 #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
 fn generic_reserve_intake(
-    providers: &crate::files_scan_native::NativeFilesScanConfiguration,
+    providers: &crate::attachment_scan_worker::NativeFilesScanConfiguration,
     clock: std::sync::Arc<SharedClock>,
 ) -> Option<
     std::sync::Arc<dyn erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort>,
@@ -10850,7 +10850,7 @@ async fn assemble_checked(
                 let backend = Arc::new(crate::people_payroll::HoldingPeopleReadBackend {
                     inspector: inspector.clone(),
                     preferences:
-                        crate::native_account_preferences::NativeAccountPreferenceService {
+                        crate::workspace_preferences::NativeAccountPreferenceService {
                             control: pools[0].clone(),
                             inspector,
                             policy: config.policy.clone(),
@@ -11035,7 +11035,7 @@ async fn assemble_checked(
         HoldingId,
         (
             std::path::PathBuf,
-            crate::files_scan_native::NativeFilesScanConfiguration,
+            crate::attachment_scan_worker::NativeFilesScanConfiguration,
         ),
     > = match config
         .field_files_providers
@@ -24181,7 +24181,7 @@ if !finance_payment_export_targets.is_empty() {
                 })
                 .collect::<Result<Vec<_>, &'static str>>()?;
             router = router.merge(
-                crate::native_session_context::session_context_router_for_holdings(
+                crate::session_context::session_context_router_for_holdings(
                     entries.clone(),
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
@@ -24192,7 +24192,7 @@ if !finance_payment_export_targets.is_empty() {
             let identity_targets = entries
                 .iter()
                 .map(|(host, slug, holding_id, inspector)| {
-                    let lease = crate::native_session_context::session_context_lease_for_holdings(
+                    let lease = crate::session_context::session_context_lease_for_holdings(
                         vec![(host.clone(), slug.clone(), holding_id.clone(), inspector.clone())],
                         config.policy.clone(),
                         Arc::new(FinanceJournalReadScopeHeaders),
@@ -27323,7 +27323,7 @@ if !finance_payment_export_targets.is_empty() {
     let mut work_roles = Vec::new();
     for (i, holding) in config.holdings.iter().enumerate() {
         service_read_targets.insert((holding.host.clone(), holding.registration.slug.clone()));
-        work_roles.push(crate::native_work_roles_http::NativeWorkRoleTarget {
+        work_roles.push(crate::work_roles_http::NativeWorkRoleTarget {
             control: pools[0].clone(),
             host: holding.host.clone(),
             holding_slug: holding.registration.slug.clone(),
@@ -27354,7 +27354,7 @@ if !finance_payment_export_targets.is_empty() {
             let target = work_roles
                 .iter()
                 .find(|target| target.host == holding.host)?;
-            Some(crate::native_work_roles_http::NativeWorkRoleTarget {
+            Some(crate::work_roles_http::NativeWorkRoleTarget {
                 control: target.control.clone(),
                 host: product.host.clone(),
                 holding_slug: target.holding_slug.clone(),
@@ -27369,7 +27369,7 @@ if !finance_payment_export_targets.is_empty() {
         .collect();
     if !work_roles.is_empty() {
         router = router.merge(
-            crate::native_work_roles_http::native_work_roles_router_with_selection(
+            crate::work_roles_http::native_work_roles_router_with_selection(
                 config.policy.clone(),
                 config.holdings_registry.clone(),
                 Arc::new(FieldServiceReadScopeHeaders),
@@ -27500,12 +27500,12 @@ if !finance_payment_export_targets.is_empty() {
                         .find(|registered| registered.host == holding.host)
                         .map(|registered| registered.origin.clone())
                         .unwrap_or_else(|| format!("https://{}", holding.host)),
-                    backend: Arc::new(crate::native_work_snapshot::NativeWorkSnapshotBackend::new(
+                    backend: Arc::new(crate::work_snapshot::NativeWorkSnapshotBackend::new(
                         config.policy.clone(),
                         Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::native_work_snapshot::NativeWorkSnapshotService::new(
+                        Arc::new(crate::work_snapshot::NativeWorkSnapshotService::new(
                             work_authorizer,
-                            crate::native_work_snapshot::NativeWorkSnapshotConfiguration::new(
+                            crate::work_snapshot::NativeWorkSnapshotConfiguration::new(
                                 holding.registration.holding_id.clone(),
                                 pools[i + 1].clone(),
                                 finance_composition_environment(config),
@@ -27526,12 +27526,12 @@ if !finance_payment_export_targets.is_empty() {
                         .find(|registered| registered.host == holding.host)
                         .map(|registered| registered.origin.clone())
                         .unwrap_or_else(|| format!("https://{}", holding.host)),
-                    backend: Arc::new(crate::native_work_summary::NativeWorkSummaryHttpBackend::new(
+                    backend: Arc::new(crate::work_summary::NativeWorkSummaryHttpBackend::new(
                         config.policy.clone(),
                         Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::native_work_summary::NativeWorkSummaryService::new(
+                        Arc::new(crate::work_summary::NativeWorkSummaryService::new(
                             summary_authorizer,
-                            crate::native_work_summary::NativeWorkSummaryConfiguration::new(
+                            crate::work_summary::NativeWorkSummaryConfiguration::new(
                                 holding.registration.holding_id.clone(),
                                 pools[i + 1].clone(),
                                 finance_composition_environment(config),
@@ -27557,13 +27557,13 @@ if !finance_payment_export_targets.is_empty() {
                         .map(|registered| registered.origin.clone())
                         .unwrap_or_else(|| format!("https://{}", holding.host)),
                     backend: Arc::new(
-                        crate::native_work_snapshot::NativeWorkHomeUnreadBackend::new(
+                        crate::work_snapshot::NativeWorkHomeUnreadBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
                             Arc::new(
-                                crate::native_work_snapshot::NativeWorkHomeUnreadService::new(
+                                crate::work_snapshot::NativeWorkHomeUnreadService::new(
                                     unread_authorizer,
-                                    crate::native_work_snapshot::NativeWorkHomeUnreadConfiguration::new(
+                                    crate::work_snapshot::NativeWorkHomeUnreadConfiguration::new(
                                         holding.registration.holding_id.clone(),
                                         holding.registration.slug.clone(),
                                     ),
@@ -27609,12 +27609,12 @@ if !finance_payment_export_targets.is_empty() {
                         .find(|registered| registered.host == holding.host)
                         .map(|registered| registered.origin.clone())
                         .unwrap_or_else(|| format!("https://{}", holding.host)),
-                    backend: Arc::new(crate::native_work_report::NativeWorkReportBackend::new(
+                    backend: Arc::new(crate::work_report::NativeWorkReportBackend::new(
                         config.policy.clone(),
                         Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(crate::native_work_report::NativeWorkReportService::new(
+                        Arc::new(crate::work_report::NativeWorkReportService::new(
                             report_authorizer,
-                            crate::native_work_report::NativeWorkReportConfiguration::new(
+                            crate::work_report::NativeWorkReportConfiguration::new(
                                 holding.registration.holding_id.clone(),
                             ),
                         )),

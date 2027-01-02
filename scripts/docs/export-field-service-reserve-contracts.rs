@@ -41,8 +41,8 @@ use erpx_platform_composition::field_service_workspace::{
     FieldServiceWorkResponse, FieldServiceWorkspace, FieldServiceWorkspaceResponse,
     FieldServiceWorkspaceScope,
 };
-use erpx_platform_composition::native_account_preferences::NativeAccountPreferences;
-use erpx_platform_composition::native_work_roles::{
+use erpx_platform_composition::workspace_preferences::NativeAccountPreferences;
+use erpx_platform_composition::work_roles::{
     NativeAccountCompanies, NativeIamPresentation, NativeSection, NativeWorkPresentation,
     NativeWorkRoleOption, NativeWorkRoleState,
 };

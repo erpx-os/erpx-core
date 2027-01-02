@@ -1,6 +1,6 @@
 //! Trusted, explicitly supplied development Files provider configuration.
 //! This parser grants no Account, Holding, database or filesystem authority.
-use crate::files_scan_native::{NativeFilesScanConfiguration, NativeFilesScannerConfig};
+use crate::attachment_scan_worker::{NativeFilesScanConfiguration, NativeFilesScannerConfig};
 use erpx_files_server::public::{
     malware_scanner::{ClamAvConfig, ClamAvScanner},
     preview::PreviewToolConfiguration,

@@ -8201,7 +8201,7 @@ async fn exercise_mounted_files_withdraw(finance_provider: bool) {
                     malware_scanner::ClamAvConfig, preview::PreviewToolConfiguration,
                 };
                 use erpx_platform_composition::{
-                    files_scan_native::{
+                    attachment_scan_worker::{
                         NativeFilesScanConfiguration, NativeFilesScannerConfig,
                         assemble_native_field_files_scan,
                     },

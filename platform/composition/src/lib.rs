@@ -113,11 +113,11 @@ mod approval_decision_policy;
 mod asset_command_wire;
 pub mod asset_http;
 #[cfg(feature = "existing-business")]
-pub mod native_work_snapshot;
+pub mod work_snapshot;
 #[cfg(feature = "existing-business")]
-pub mod native_work_summary;
+pub mod work_summary;
 #[cfg(feature = "existing-business")]
-pub mod native_work_report;
+pub mod work_report;
 #[cfg(feature = "existing-business")]
 pub mod work_reports;
 #[cfg(feature = "existing-business")]
@@ -537,7 +537,7 @@ pub mod directory_source_administration;
 pub mod files_system_scan;
 
 #[cfg(feature = "files-scan-worker")]
-pub mod files_scan_native;
+pub mod attachment_scan_worker;
 
 #[cfg(feature = "existing-business")]
 pub mod maintenance_transitions;
@@ -843,16 +843,16 @@ pub mod quality_count_notices;
 pub mod quality_count_origin;
 
 #[cfg(feature = "field-service")]
-pub mod native_work_roles;
+pub mod work_roles;
 
 #[cfg(feature = "field-service-http")]
-pub mod native_work_roles_http;
+pub mod work_roles_http;
 
 #[cfg(feature = "field-service")]
-pub mod native_account_preferences;
+pub mod workspace_preferences;
 
 #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-pub mod native_session_context;
+pub mod session_context;
 
 
 #[cfg(feature = "existing-business")]

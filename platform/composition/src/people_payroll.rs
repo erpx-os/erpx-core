@@ -1245,7 +1245,7 @@ fn _router(targets: Vec<PayrollReadHttpTarget>) -> Result<axum::Router, Business
 #[cfg(feature = "private-field-api")]
 pub(crate) struct HoldingPeopleReadBackend<C> {
     pub inspector: Arc<HoldingWorkContextInspector>,
-    pub preferences: crate::native_account_preferences::NativeAccountPreferenceService<C>,
+    pub preferences: crate::workspace_preferences::NativeAccountPreferenceService<C>,
     pub policy: Arc<AccountPolicy>,
     pub scopes: Arc<dyn BusinessScopeSlugs>,
     pub clock: Arc<dyn Clock + Send + Sync>,

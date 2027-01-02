@@ -12,7 +12,7 @@ use erpx_files_server::public::{
     preview::PreviewToolConfiguration,
 };
 use erpx_platform_composition::{
-    files_scan_native::*, files_system_scan::assemble_development_files_scan,
+    attachment_scan_worker::*, files_system_scan::assemble_development_files_scan,
 };
 use erpx_platform_shared_server::public::Clock;
 use sha2::{Digest, Sha256};

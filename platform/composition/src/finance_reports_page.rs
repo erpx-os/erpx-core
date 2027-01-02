@@ -11,7 +11,7 @@ use axum::{
 use erpx_finance_server::public::finance_report_http::{
     FinanceReportHttpBackend, FinanceReportHttpRequest, FinancialReportQuery,
 };
-use crate::native_work_roles::{self, WorkRoleAction};
+use crate::work_roles::{self, WorkRoleAction};
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
     account_holding_bindings::ConfiguredHoldingRegistry,
@@ -126,7 +126,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceReportsPageSelection
             }
             let proof = inbound.into_proof();
             let preferences =
-                crate::native_account_preferences::NativeAccountPreferenceService {
+                crate::workspace_preferences::NativeAccountPreferenceService {
                     control: target.control.clone(),
                     inspector: target.inspector.clone(),
                     policy: target.policy.clone(),
@@ -140,7 +140,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceReportsPageSelection
                 return Err(selection_required());
             };
             let company_id = company.company_id;
-            let state = native_work_roles::execute(
+            let state = work_roles::execute(
                 &target.inspector,
                 host,
                 proof,

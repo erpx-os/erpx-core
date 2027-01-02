@@ -37,7 +37,7 @@ use erpx_platform_composition::{
 #[cfg(not(feature = "private-field-api"))]
 use erpx_platform_composition::{
     http_scope::BusinessScopeSlugs,
-    native_work_roles_http::{NativeWorkRoleTarget, native_work_roles_router},
+    work_roles_http::{NativeWorkRoleTarget, native_work_roles_router},
 };
 #[cfg(feature = "private-field-api")]
 use erpx_platform_composition::private_development_api::{

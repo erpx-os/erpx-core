@@ -10,7 +10,7 @@ use crate::{
         FieldUploadTarget, IsolatedFieldUploadTarget, field_upload_router,
         field_upload_router_isolated,
     },
-    files_scan_native::{
+    attachment_scan_worker::{
         NativeFilesScanWorker, assemble_native_isolated_files_scan_with_pool,
         assemble_native_project_files_scan,
     },
@@ -775,7 +775,7 @@ pub(super) async fn run_workers(
                 })();
                 match cleanup_result {
                     Ok(cleanup) => {
-                        crate::files_scan_native::run_independent_field_files_workers(
+                        crate::attachment_scan_worker::run_independent_field_files_workers(
                             workers,
                             cleanup,
                             shutdown,
@@ -873,7 +873,7 @@ mod tests {
     use super::{cleanup_worker_idx, files_preflight, proof_key};
     use crate::field_attachment_intake_http::isolated_identity_matches;
     use crate::field_files_runtime_configuration::FieldFilesProviderTarget;
-    use crate::files_scan_native::{
+    use crate::attachment_scan_worker::{
         IndependentFieldFilesCleanupWorker, NativeFilesScanConfiguration,
         NativeFilesScannerConfig,
         assemble_independent_files_scan_with_proof_and_pool,
@@ -1735,7 +1735,7 @@ printf '{"kind":"rendered","source_checksum_sha256":"%s","checksum_sha256":"%s",
         );
         let mut hproviders = tgt("h001", "c001", FB, &hfroot, &htroot).providers;
         hproviders.preview_binary = htroot.join("preview-stub.sh");
-        let hworker = crate::files_scan_native::assemble_native_isolated_files_scan_with_pool(
+        let hworker = crate::attachment_scan_worker::assemble_native_isolated_files_scan_with_pool(
             &binding,
             proof.clone(),
             pool.clone(),

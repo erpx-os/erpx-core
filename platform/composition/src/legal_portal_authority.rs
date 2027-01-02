@@ -1,6 +1,6 @@
 //! Legal portal authority. The cookie session is parsed by Identity and
 //! verified inside one Control transaction (`verify_holding_account_control`,
-//! as in `native_account_preferences`); this adapter mints nothing and only
+//! as in `workspace_preferences`); this adapter mints nothing and only
 //! projects the verified user plus the Holding binding id (`context_key`).
 use erpx_commercial_server::public::purchases::PackageEnforcementMode;
 use erpx_identity_access_server::public::{

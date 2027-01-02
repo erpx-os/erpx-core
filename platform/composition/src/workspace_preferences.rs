@@ -43,7 +43,7 @@ fn view(
         company: p.company()?,
     })
 }
-fn has_eligible(state: &crate::native_work_roles::NativeWorkRoleState, company_id: &str) -> bool {
+fn has_eligible(state: &crate::work_roles::NativeWorkRoleState, company_id: &str) -> bool {
     state.options.iter().any(|option| {
         option.company_id == company_id
             && match option.scope_kind {
@@ -131,7 +131,7 @@ impl<C: Clock + Send + Sync + 'static> NativeAccountPreferenceService<C> {
                         "Reload the current Company workspace.",
                     )
                 })?;
-            let roles = crate::native_work_roles::execute(
+            let roles = crate::work_roles::execute(
                 &self.inspector,
                 &host,
                 proof.clone(),
@@ -145,7 +145,7 @@ impl<C: Clock + Send + Sync + 'static> NativeAccountPreferenceService<C> {
                     mutation: false,
                 },
                 self.clock.clone(),
-                crate::native_work_roles::WorkRoleAction::Inspect,
+                crate::work_roles::WorkRoleAction::Inspect,
             )
             .await?;
             if !has_eligible(&roles, &derived) {
@@ -419,8 +419,8 @@ mod tests {
         scope_kind: &'static str,
         company_id: &str,
         scope_node_id: Option<&str>,
-    ) -> crate::native_work_roles::NativeWorkRoleOption {
-        crate::native_work_roles::NativeWorkRoleOption {
+    ) -> crate::work_roles::NativeWorkRoleOption {
+        crate::work_roles::NativeWorkRoleOption {
             id: "a-1".into(),
             version: 0,
             role: "role".into(),
@@ -436,11 +436,11 @@ mod tests {
         }
     }
     fn state(
-        options: Vec<crate::native_work_roles::NativeWorkRoleOption>,
+        options: Vec<crate::work_roles::NativeWorkRoleOption>,
         branch_id: Option<&str>,
         department_id: Option<&str>,
-    ) -> crate::native_work_roles::NativeWorkRoleState {
-        crate::native_work_roles::NativeWorkRoleState {
+    ) -> crate::work_roles::NativeWorkRoleState {
+        crate::work_roles::NativeWorkRoleState {
             holding_name: String::new(),
             holding_id: "h001".into(),
             company_id: "c-1".into(),

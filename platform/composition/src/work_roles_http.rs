@@ -2,7 +2,7 @@
 //! for this bootstrap; current grants and CAS revision are resolved in Rust.
 use crate::{
     http_scope::BusinessScopeSlugs,
-    native_work_roles::{self, WorkRoleAction},
+    work_roles::{self, WorkRoleAction},
 };
 use axum::{
     Json, Router,
@@ -198,7 +198,7 @@ fn workspace_company(
 }
 type RoleResult<T> = Result<T, PgTransactionError<BusinessError>>;
 
-fn option_href(option: &native_work_roles::NativeWorkRoleOption) -> String {
+fn option_href(option: &work_roles::NativeWorkRoleOption) -> String {
     match (option.branch_slug.as_deref(), option.department_slug.as_deref()) {
         (Some(branch), Some(department)) => format!("/{branch}/{department}/sales"),
         (Some(branch), None) => format!("/{branch}/sales"),
@@ -210,7 +210,7 @@ fn option_href(option: &native_work_roles::NativeWorkRoleOption) -> String {
 
 fn holding_option_href(
     holding_slug: &str,
-    option: &native_work_roles::NativeWorkRoleOption,
+    option: &work_roles::NativeWorkRoleOption,
 ) -> Result<String, BusinessError> {
     let mut url = url::Url::parse("https://routes.invalid/holdings")
         .map_err(|_| input())?;
@@ -237,7 +237,7 @@ fn holding_option_href(
 
 fn assignment_option_href(
     holding_slug: &str,
-    option: &native_work_roles::NativeWorkRoleOption,
+    option: &work_roles::NativeWorkRoleOption,
 ) -> Result<String, BusinessError> {
     if holding_slug == "oasis-demo" {
         Ok(option_href(option))
@@ -247,7 +247,7 @@ fn assignment_option_href(
 }
 
 fn active_assignments(
-    state: native_work_roles::NativeWorkRoleState,
+    state: work_roles::NativeWorkRoleState,
     holding_slug: &str,
 ) -> RoleResult<serde_json::Value> {
     let options = state.options.iter().map(|option| {
@@ -268,7 +268,7 @@ fn active_assignments(
     }))
 }
 fn selected_assignment(
-    state: native_work_roles::NativeWorkRoleState,
+    state: work_roles::NativeWorkRoleState,
     holding_slug: &str,
 ) -> RoleResult<(serde_json::Value, String)> {
     let selected = state.selection.as_ref().ok_or_else(input)?;
@@ -294,8 +294,8 @@ async fn read<C: Clock + Send + Sync + 'static>(
 fn preference_service<C: Clock + Send + Sync + 'static>(
     s: &RoleState<C>,
     t: &NativeWorkRoleTarget,
-) -> crate::native_account_preferences::NativeAccountPreferenceService<C> {
-    crate::native_account_preferences::NativeAccountPreferenceService {
+) -> crate::workspace_preferences::NativeAccountPreferenceService<C> {
+    crate::workspace_preferences::NativeAccountPreferenceService {
         control: t.control.clone(),
         inspector: t.inspector.clone(),
         policy: s.policy.clone(),
@@ -500,7 +500,7 @@ struct ValidatedSection {
     deadline: i64,
 }
 fn section_granted(
-    state: &native_work_roles::NativeWorkRoleState,
+    state: &work_roles::NativeWorkRoleState,
     company_id: &str,
     section: &str,
     now: i64,
@@ -604,7 +604,7 @@ async fn section_company<C: Clock + Send + Sync + 'static>(
         return Ok(Some(CompanyId::new(company.company_id)?));
     }
     let companies =
-        native_work_roles::companies(&target.inspector, host, proof, s.clock.clone()).await?;
+        work_roles::companies(&target.inspector, host, proof, s.clock.clone()).await?;
     let [company] = companies.companies.as_slice() else {
         return Ok(None);
     };
@@ -619,11 +619,11 @@ async fn validate_section<C: Clock + Send + Sync + 'static>(
     company: Option<CompanyId>,
     section: &str,
 ) -> RoleResult<ValidatedSection> {
-    let state = native_work_roles::execute_workspace(
+    let state = work_roles::execute_workspace(
         &target.inspector,
         host,
         proof,
-        native_work_roles::WorkRoleWorkspace {
+        work_roles::WorkRoleWorkspace {
             company: company.clone(),
             front_company_slug: scope.front_company_slug.clone(),
             branch_slug: scope.branch_slug.clone(),
@@ -925,7 +925,7 @@ async fn select_company_state<C: Clock + Send + Sync + 'static>(
     s: Arc<RoleState<C>>,
     slug: String,
     request: Request,
-) -> Result<crate::native_account_preferences::NativeAccountPreferences, PgTransactionError<BusinessError>> {
+) -> Result<crate::workspace_preferences::NativeAccountPreferences, PgTransactionError<BusinessError>> {
     let (parts, body) = request.into_parts();
     let headers = parts.headers;
     async {
@@ -1008,7 +1008,7 @@ async fn read_companies<C: Clock + Send + Sync + 'static>(
             )
             .into());
         }
-        native_work_roles::companies(
+        work_roles::companies(
             &target.inspector,
             host,
             inbound.into_proof(),
@@ -1088,7 +1088,7 @@ async fn read_workspace<C: Clock + Send + Sync + 'static>(
             return Err(missing().into());
         }
         let company = workspace_company(held, &headers, binding.holding_id.as_str())?;
-        let input = native_work_roles::WorkRoleWorkspace {
+        let input = work_roles::WorkRoleWorkspace {
             company,
             front_company_slug,
             branch_slug,
@@ -1096,7 +1096,7 @@ async fn read_workspace<C: Clock + Send + Sync + 'static>(
             expected: captured.as_ref().and_then(|r| r.expected.clone()),
             captured_company: captured.map(|r| r.company_id),
         };
-        native_work_roles::execute_workspace(
+        work_roles::execute_workspace(
             &target.inspector,
             host,
             inbound.into_proof(),
@@ -1258,7 +1258,7 @@ async fn run<C: Clock + Send + Sync + 'static>(
             if let Some(company) = preferences.company {
                 CompanyId::new(company.company_id)?
             } else {
-                let companies = native_work_roles::companies(
+                let companies = work_roles::companies(
                     &target.inspector, host, proof.clone(), s.clock.clone(),
                 ).await?;
                 let [company] = companies.companies.as_slice() else {
@@ -1277,7 +1277,7 @@ async fn run<C: Clock + Send + Sync + 'static>(
             expected: None,
             mutation,
         };
-        native_work_roles::execute(
+        work_roles::execute(
             &target.inspector,
             host,
             proof,
@@ -1430,7 +1430,7 @@ fn launch_scope(next: &str) -> Option<(Option<String>, Option<String>)> {
     }
 }
 fn launch_assignment_granted(
-    state: &native_work_roles::NativeWorkRoleState,
+    state: &work_roles::NativeWorkRoleState,
     company_id: &str,
     assignment_id: &str,
     version: i64,
@@ -1596,7 +1596,7 @@ async fn launch_execute<C: Clock + Send + Sync + 'static>(
     action: WorkRoleAction,
     mutation: bool,
     check_origin: bool,
-) -> (Option<String>, Result<native_work_roles::NativeWorkRoleState, PgTransactionError<BusinessError>>) {
+) -> (Option<String>, Result<work_roles::NativeWorkRoleState, PgTransactionError<BusinessError>>) {
     let host = match unique_request_header(headers, "host") {
         Ok(Some(host)) => host.to_owned(),
         Ok(None) => return (None, Err(missing().into())),
@@ -1650,7 +1650,7 @@ async fn launch_execute<C: Clock + Send + Sync + 'static>(
             )
         }
     };
-    let state = native_work_roles::execute(
+    let state = work_roles::execute(
         &target.inspector,
         &host,
         inbound.into_proof(),
@@ -1881,7 +1881,7 @@ mod tests {
         CompanyId, HeaderMap, HeaderValue, section_body, section_granted, section_scope,
         section_shape, workspace_company,
     };
-    use super::native_work_roles::{
+    use super::work_roles::{
         NativeIamPresentation, NativeSection, NativeWorkPresentation, NativeWorkRoleOption,
         NativeWorkRoleState,
     };

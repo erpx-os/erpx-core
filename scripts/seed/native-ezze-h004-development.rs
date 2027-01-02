@@ -22,7 +22,7 @@ use erpx_identity_access_server::public::{
     work_context::{ExpectedWorkSelection, HoldingWorkContextInspector, HoldingWorkspaceRequest},
 };
 use erpx_platform_composition::{
-    native_work_roles::{self, WorkRoleAction},
+    work_roles::{self, WorkRoleAction},
     pos::{PosConfiguration, PosService},
 };
 use erpx_platform_runtime_server::public::postgres::{
@@ -297,7 +297,7 @@ impl SeedSession {
             expected: None,
             mutation: false,
         };
-        let selected = native_work_roles::execute(
+        let selected = work_roles::execute(
             &inspector,
             HOST,
             proof.clone(),

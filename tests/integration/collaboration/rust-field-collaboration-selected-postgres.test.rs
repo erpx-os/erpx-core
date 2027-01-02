@@ -643,7 +643,7 @@ async fn scheduled_field_reservation_alerts_keep_original_phase_identity_and_rol
 async fn native_account_role_selection_preserves_live_context_and_fences_atomic_preferences_audit()
 {
     use erpx_identity_access_server::public::work_context::HoldingWorkContextInspector;
-    use erpx_platform_composition::native_work_roles::{WorkRoleAction, execute};
+    use erpx_platform_composition::work_roles::{WorkRoleAction, execute};
     use erpx_platform_shared_server::public::AssignmentId;
     facts::account::with_system(|system| async move {
         let p = facts::review::setup_service_customer_without_finance_references(system).await;
@@ -1561,7 +1561,7 @@ mod service_invoice_posting_cases {
         };
         use erpx_identity_access_server::public::effective_authority::WorkAuthorizationRequest;
         use erpx_platform_composition::{
-            files_scan_native::*,
+            attachment_scan_worker::*,
             files_system_scan::DevelopmentFilesScanConfiguration,
             finance_service_receipt_files::{
                 FinancePaymentIntakeAuthority, FinancePaymentIntakeSources,
@@ -4255,7 +4255,7 @@ mod service_invoice_posting_cases {
             attachment_scan::*, malware_scanner::ClamAvConfig, preview::PreviewToolConfiguration,
         };
         use erpx_platform_composition::{
-            files_scan_native::*, files_system_scan::DevelopmentFilesScanConfiguration,
+            attachment_scan_worker::*, files_system_scan::DevelopmentFilesScanConfiguration,
         };
         use erpx_platform_runtime_server::public::postgres::LeasedDevelopmentDatabase;
         use erpx_platform_shared_server::public::{CompanyId, HoldingId};
@@ -4420,7 +4420,7 @@ mod service_invoice_posting_cases {
     >(
         p: &Parts,
         runtime: &erpx_platform_composition::private_development_api::DevelopmentApiRuntime,
-        worker: &erpx_platform_composition::files_scan_native::NativeFilesScanWorker<C>,
+        worker: &erpx_platform_composition::attachment_scan_worker::NativeFilesScanWorker<C>,
         cookie: &str,
     ) {
         use erpx_files_server::public::attachment_scan::AttachmentScanRunOutcome;

@@ -1,6 +1,6 @@
 //! Bounded runtime loop for explicitly configured, Field-only Files scanners.
 //! Each worker owns one reviewed Holding/Company scope; no request chooses it.
-use crate::files_scan_native::{
+use crate::attachment_scan_worker::{
     NativeFilesScanConfiguration, NativeFilesScanWorker, assemble_native_field_files_scan,
     assemble_native_project_files_scan,
 };

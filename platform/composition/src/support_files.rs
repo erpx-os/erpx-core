@@ -7,7 +7,7 @@
 //! ClamAV worker and never falls back to the retained TypeScript writer.
 use crate::business_http::BusinessScopeSlugs;
 use crate::files::FilesConfiguration;
-use crate::files_scan_native::NativeFilesScanWorker;
+use crate::attachment_scan_worker::NativeFilesScanWorker;
 use erpx_commercial_server::public::purchases::{
     CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
     PurchaseRequest, lock_commercial_authority_sources,

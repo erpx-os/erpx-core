@@ -109,7 +109,7 @@ pub struct PlatformAssignmentsActiveBackend {
     control: DatabasePool,
     holding: DatabasePool,
     inspector: Arc<HoldingWorkContextInspector>,
-    preferences: crate::native_account_preferences::NativeAccountPreferenceService<SharedClock>,
+    preferences: crate::workspace_preferences::NativeAccountPreferenceService<SharedClock>,
     clock: Arc<dyn Clock + Send + Sync>,
     is_admin_host: bool,
 }
@@ -124,7 +124,7 @@ impl PlatformAssignmentsActiveBackend {
         clock: Arc<dyn Clock + Send + Sync>,
         is_admin_host: bool,
     ) -> Self {
-        let preferences = crate::native_account_preferences::NativeAccountPreferenceService {
+        let preferences = crate::workspace_preferences::NativeAccountPreferenceService {
             control: control.clone(),
             inspector: inspector.clone(),
             policy: policy.clone(),
@@ -190,7 +190,7 @@ impl PlatformAssignmentsActiveBackend {
         if let Some(front) =
             header_value(headers, "x-erpx-front-company").filter(|value| !value.is_empty())
         {
-            let companies = crate::native_work_roles::companies(
+            let companies = crate::work_roles::companies(
                 &self.inspector,
                 host,
                 proof,
@@ -216,7 +216,7 @@ impl PlatformAssignmentsActiveBackend {
         if let Some(company) = preferences.company {
             return Ok(company.company_id);
         }
-        let companies = crate::native_work_roles::companies(
+        let companies = crate::work_roles::companies(
             &self.inspector,
             host,
             proof,

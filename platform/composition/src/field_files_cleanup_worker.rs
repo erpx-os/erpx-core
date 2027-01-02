@@ -233,7 +233,7 @@ impl<C: Clock + Send + Sync + 'static> FieldFilesCleanupWorker<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files_scan_native::{NativeFilesScanConfiguration, NativeFilesScannerConfig};
+    use crate::attachment_scan_worker::{NativeFilesScanConfiguration, NativeFilesScannerConfig};
     use erpx_files_server::public::{
         malware_scanner::ClamAvConfig, preview::PreviewToolConfiguration,
     };
