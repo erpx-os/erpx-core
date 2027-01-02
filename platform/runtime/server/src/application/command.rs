@@ -1,6 +1,6 @@
 //! Application use case for the native runtime command path.
-use crate::adapters::native_command_sql::{NativeStatement, statement};
-use crate::domain::native_command::{self, CommandPlan, NativeCommand};
+use crate::adapters::command_sql::{NativeStatement, statement};
+use crate::domain::command::{self, CommandPlan, NativeCommand};
 use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -27,7 +27,7 @@ pub trait NativeCommandRepository: Send {
 }
 
 pub fn admit(command: &NativeCommand) -> Result<&'static NativeStatement, BusinessError> {
-    statement(&command.kind).ok_or_else(native_command::invalid)
+    statement(&command.kind).ok_or_else(command::invalid)
 }
 pub fn plan<'a>(command: &'a NativeCommand) -> Result<CommandPlan<'a>, BusinessError> {
     command.plan(admit(command)?)

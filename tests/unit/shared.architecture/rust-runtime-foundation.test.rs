@@ -188,7 +188,7 @@ fn foundation_refuses_reserved_installed_or_public_listeners() {
 
 #[test]
 fn native_engineering_roster_matches_actual_typescript_on_json_values() {
-    use erpx_platform_runtime_server::public::native_engineering_roster::validate_native_engineering_roster;
+    use erpx_platform_runtime_server::public::engineering_roster::validate_native_engineering_roster;
     use std::io::Write;
     let bindings = [
         "CONTROL_DB",
@@ -299,7 +299,7 @@ fn native_engineering_roster_matches_actual_typescript_on_json_values() {
 // the Rust constants must stay 1:1 with the lead-owned pin file slice.
 #[test]
 fn gateway_native_templates_match_pin_slice_exactly() {
-    use erpx_platform_runtime_server::public::gateway_native_templates::*;
+    use erpx_platform_runtime_server::public::gateway_route_templates::*;
     fn fam(path: &str) -> Option<GwFamily> {
         if path.starts_with("iam/") {
             Some(GwFamily::Iam)
@@ -377,7 +377,7 @@ fn gateway_native_templates_match_pin_slice_exactly() {
 
 #[test]
 fn gateway_native_template_matching_mirrors_gateway_semantics() {
-    use erpx_platform_runtime_server::public::gateway_native_templates::*;
+    use erpx_platform_runtime_server::public::gateway_route_templates::*;
     assert!(gw_is_native("POST", "leave-requests/abc/approve"));
     assert!(gw_is_native("PATCH", "leave-requests/abc"));
     assert!(gw_is_native("GET", "commerce/orders/x1"));
@@ -430,7 +430,7 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
 // must stay absent from it.
 #[test]
 fn r3_templates_match_pin_subset_exactly() {
-    use erpx_platform_runtime_server::public::r3_templates::*;
+    use erpx_platform_runtime_server::public::read_route_templates::*;
     let pin: serde_json::Value =
         serde_json::from_str(include_str!("../../../scripts/local/native-api-paths.json")).unwrap();
     let rows: Vec<(&str, &str)> = pin["holdingPaths"]
@@ -460,7 +460,7 @@ fn r3_templates_match_pin_subset_exactly() {
 
 #[test]
 fn r3_template_matching_splits_pin_direct_transport() {
-    use erpx_platform_runtime_server::public::r3_templates::*;
+    use erpx_platform_runtime_server::public::read_route_templates::*;
     assert!(r3_pin_is_native("POST", "people/payroll/runs/r1/approve"));
     assert!(r3_pin_is_native("GET", "assistant"));
     assert!(r3_pin_is_native("POST", "agent/workspace-read"));

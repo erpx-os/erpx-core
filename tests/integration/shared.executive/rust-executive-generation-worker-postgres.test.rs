@@ -34,7 +34,7 @@ use erpx_platform_runtime_server::public::{
     executive_generation::{
         ExecutiveGenerationProposal, ExecutiveMetricBinding, ExecutiveMetricBreakdown,
     },
-    native_command::FeaturePredicateConfig,
+    command::FeaturePredicateConfig,
     postgres::{DatabasePool, PgWorkFuture},
 };
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, HoldingId};

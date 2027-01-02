@@ -1,8 +1,8 @@
 //! Owner Postgres adapter for native runtime commands. The only place in the
 //! migrated path that holds SQL text; it executes admitted statements on the
 //! caller-owned serializable connection and never opens a transaction.
-use crate::application::native_command::{NativeCommandFuture, NativeCommandRepository};
-use crate::domain::native_command;
+use crate::application::command::{NativeCommandFuture, NativeCommandRepository};
+use crate::domain::command;
 use serde_json::Value;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
@@ -67,13 +67,13 @@ impl NativeCommandRepository for PgNativeCommandRepository<'_> {
     ) -> NativeCommandFuture<'a, u64> {
         Box::pin(async move {
             if !self.connection.is_in_transaction() {
-                return Err(native_command::unavailable());
+                return Err(command::unavailable());
             }
             let query = bind_batch(sqlx::query(sql), values);
             let result = query
                 .execute(&mut *self.connection)
                 .await
-                .map_err(|_| native_command::unavailable())?;
+                .map_err(|_| command::unavailable())?;
             Ok(result.rows_affected())
         })
     }

@@ -70,7 +70,7 @@ use crate::adapters::native_guard_sql as grd;
 use crate::adapters::native_read_sql as rd;
 use crate::adapters::spending_users::SpendingScope;
 use crate::domain::expense::{command_incomplete, idempotency_conflict};
-use erpx_platform_runtime_server::public::native_r3_ready::{FRESH_MILLIS, READY_HEARTBEAT_SQL};
+use erpx_platform_runtime_server::public::readiness::{FRESH_MILLIS, READY_HEARTBEAT_SQL};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };

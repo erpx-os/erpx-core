@@ -11,7 +11,7 @@ use erpx_platform_runtime_server::public::executive_generation::{
     ExecutiveGenerationTerminal, PgExecutiveGeneration, QueuedExecutiveGeneration,
     drain_executive_generation,
 };
-use erpx_platform_runtime_server::public::native_command::FeaturePredicateConfig;
+use erpx_platform_runtime_server::public::command::FeaturePredicateConfig;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,

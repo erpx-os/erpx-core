@@ -1,5 +1,5 @@
 //! Public surface for the native runtime command HTTP ingress.
-pub use crate::adapters::native_command_http::{
+pub use crate::adapters::command_http::{
     NativeCommand, NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
     NativeCommandHttpTarget, native_command_router, native_company_command_router,
 };

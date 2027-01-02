@@ -24,7 +24,7 @@ use erpx_identity_access_server::public::{
     work_context::WorkScopeKind,
 };
 use erpx_platform_runtime_server::public::{
-    executive_connections::active_executive_engagement, native_command::statement,
+    executive_connections::active_executive_engagement, command::statement,
     postgres::PgTransactionError,
 };
 use erpx_platform_shared_server::public::{BusinessError, Clock, FailureKind};
@@ -109,7 +109,7 @@ fn metric_unavailable_error() -> BusinessError {
 
 // ---------------------------------------------------------------------------
 // Statement texts. Write texts resolve through the runtime registry
-// (`native_command::statement`) so applied SQL stays byte-identical to the
+// (`command::statement`) so applied SQL stays byte-identical to the
 // retained TypeScript adapter. Read/guard texts are `$n` copies of the
 // closed TS shapes (`read-tail-sources.json`, people/identity registries),
 // following the collaboration PG backend precedent.
@@ -1952,7 +1952,7 @@ pub async fn validate_share_candidate(
 // Shared write helpers.
 // ---------------------------------------------------------------------------
 
-fn write_stmt(kind: &str) -> Result<&'static erpx_platform_runtime_server::public::native_command::NativeStatement, Error> {
+fn write_stmt(kind: &str) -> Result<&'static erpx_platform_runtime_server::public::command::NativeStatement, Error> {
     statement(kind).ok_or_else(|| Error::Business(unavailable()))
 }
 

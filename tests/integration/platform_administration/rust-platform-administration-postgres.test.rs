@@ -1656,7 +1656,7 @@ async fn native_engineering_identity_requires_current_roster_or_legacy_database_
     use erpx_platform_administration_server::public::legal_release::EngineeringReadConfiguration;
     use erpx_platform_administration_server::public::native_engineering_database_identity::inspect_native_engineering_identity;
     use erpx_platform_administration_server::public::native_roster_snapshot::capture_attested_native_roster_snapshot;
-    use erpx_platform_runtime_server::public::native_engineering_roster::validate_native_engineering_roster;
+    use erpx_platform_runtime_server::public::engineering_roster::validate_native_engineering_roster;
     use sha2::Digest;
     use std::os::unix::fs::PermissionsExt;
     fixture::with_database(2, |pool| async move {

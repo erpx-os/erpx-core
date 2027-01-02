@@ -4,7 +4,7 @@ use super::ecommerce_read_tail_r32;
 use super::ecommerce_read_tail_r33;
 use crate::domain::command::request_invalid;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
-use erpx_platform_runtime_server::public::native_command::{
+use erpx_platform_runtime_server::public::command::{
     FeaturePredicateConfig, scheduled_predicate,
 };
 use erpx_platform_runtime_server::public::postgres::{

@@ -3372,13 +3372,13 @@ pub fn mount(
 
     // Runtime lane 33: holding-binding reads (Control database).
     router = router.merge(
-        erpx_platform_runtime_server::public::native_lane_33::router_for_holdings(
+        erpx_platform_runtime_server::public::holding_bindings::router_for_holdings(
             config
                 .holdings
                 .iter()
                 .map(|holding| {
                     (
-                        erpx_platform_runtime_server::public::native_lane_33::LaneTarget {
+                        erpx_platform_runtime_server::public::holding_bindings::LaneTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                         },

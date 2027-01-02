@@ -661,7 +661,7 @@ async fn signed_account_and_holding_time_preference_uses_one_control_row_and_rec
 async fn session_only_router_keeps_anonymous_null_and_closed_host_proxy_method_cookie_and_readiness_boundaries()
  {
     account::with_system(|system| async move {
-        use erpx_platform_runtime_server::public::native_r3_ready::OPERATOR_READINESS_PATH;
+        use erpx_platform_runtime_server::public::readiness::OPERATOR_READINESS_PATH;
         let doc = document(&system).await;
         let loopback = doc["listen"].as_str().unwrap();
         let config = DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();

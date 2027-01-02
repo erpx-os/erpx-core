@@ -224,7 +224,7 @@ async fn read_binding(
 mod tests {
     use super::super::application::{HoldingBindingRead, unavailable};
     use super::*;
-    use crate::adapters::native_lane_33::domain::HoldingBinding as Binding;
+    use crate::adapters::holding_bindings::domain::HoldingBinding as Binding;
     use tower::ServiceExt;
 
     struct Fake;
@@ -234,7 +234,7 @@ mod tests {
             &'a self,
             _scope: &'a [String],
             slug: &'a str,
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+        ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<
             'a,
             Option<Binding>,
         > {
@@ -250,7 +250,7 @@ mod tests {
         fn default_binding<'a>(
             &'a self,
             _scope: &'a [String],
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+        ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<
             'a,
             Option<Binding>,
         > {
@@ -259,7 +259,7 @@ mod tests {
         fn active<'a>(
             &'a self,
             _scope: &'a [String],
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Vec<Binding>>
+        ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<'a, Vec<Binding>>
         {
             Box::pin(async {
                 Ok(vec![Binding {
@@ -342,7 +342,7 @@ mod tests {
             &'a self,
             _scope: &'a [String],
             slug: &'a str,
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+        ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<
             'a,
             Option<Binding>,
         > {
@@ -360,7 +360,7 @@ mod tests {
         fn default_binding<'a>(
             &'a self,
             _scope: &'a [String],
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+        ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<
             'a,
             Option<Binding>,
         > {
@@ -377,7 +377,7 @@ mod tests {
         fn active<'a>(
             &'a self,
             _scope: &'a [String],
-        ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<'a, Vec<Binding>>
+        ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<'a, Vec<Binding>>
         {
             let id = self.id.to_owned();
             let name = self.name.to_owned();
@@ -512,7 +512,7 @@ mod tests {
                 &'a self,
                 _s: &'a [String],
                 _slug: &'a str,
-            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+            ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<
                 'a,
                 Option<Binding>,
             > {
@@ -521,7 +521,7 @@ mod tests {
             fn default_binding<'a>(
                 &'a self,
                 _s: &'a [String],
-            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+            ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<
                 'a,
                 Option<Binding>,
             > {
@@ -530,7 +530,7 @@ mod tests {
             fn active<'a>(
                 &'a self,
                 _s: &'a [String],
-            ) -> crate::adapters::native_lane_33::application::HoldingBindingReadFuture<
+            ) -> crate::adapters::holding_bindings::application::HoldingBindingReadFuture<
                 'a,
                 Vec<Binding>,
             > {

@@ -11321,7 +11321,7 @@ async fn assemble_checked(
         ),
     );
     if let Some(data_dir) = operator_data_dir {
-        use erpx_platform_runtime_server::public::native_r3_ready::{
+        use erpx_platform_runtime_server::public::readiness::{
             ControlReadySource, r3_ready_router,
         };
         router = router.merge(r3_ready_router(ControlReadySource::new(
@@ -13367,7 +13367,7 @@ async fn assemble_checked(
         // Private development assembly: scheduled predicates admit locally and
         // production rendering still fails closed because it is not enabled.
         let runtime_policy =
-            erpx_platform_runtime_server::public::native_command::FeaturePredicateConfig {
+            erpx_platform_runtime_server::public::command::FeaturePredicateConfig {
                 production: false,
                 rollout_active_sql: String::new(),
                 engineering_sql: None,
@@ -15559,7 +15559,7 @@ async fn assemble_checked(
                     );
                 }
                 runtime_native_targets.push(
-                    erpx_platform_runtime_server::public::native_command_http::NativeCommandHttpTarget {
+                    erpx_platform_runtime_server::public::command_http::NativeCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
@@ -24501,7 +24501,7 @@ if !finance_payment_export_targets.is_empty() {
         );
         if !runtime_native_targets.is_empty() {
             router = router.merge(
-                erpx_platform_runtime_server::public::native_command_http::native_command_router(
+                erpx_platform_runtime_server::public::command_http::native_command_router(
                     runtime_native_targets,
                 )
                 .map_err(|_| "PRIVATE_API_RUNTIME_NATIVE_CONFIGURATION_INVALID")?,
@@ -31029,7 +31029,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
     // cannot set Host from Node fetch. The Company-keyed native command route is
     // therefore reachable on the loopback listener, which is never public.
     let path = request.uri().path();
-    if path == erpx_platform_runtime_server::public::native_r3_ready::OPERATOR_READINESS_PATH {
+    if path == erpx_platform_runtime_server::public::readiness::OPERATOR_READINESS_PATH {
         return if host == state.loopback {
             Ok(())
         } else {

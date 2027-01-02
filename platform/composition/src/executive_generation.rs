@@ -36,7 +36,7 @@ use erpx_platform_runtime_server::public::{
         HeaderMap, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode, get,
         header, post, to_bytes,
     },
-    native_command::FeaturePredicateConfig,
+    command::FeaturePredicateConfig,
     postgres::{PgTransactionError, PgWorkFuture},
 };
 use erpx_platform_shared_server::public::{

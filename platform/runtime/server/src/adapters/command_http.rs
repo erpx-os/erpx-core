@@ -136,7 +136,7 @@ fn decode(raw: Value) -> Result<NativeCommand, BusinessError> {
         || c.kind.len() > 120
         || c.values.is_empty()
         || c.values.len() > 64
-        || !crate::adapters::native_command_sql::supported(&c.kind)
+        || !crate::adapters::command_sql::supported(&c.kind)
     {
         return Err(invalid());
     }

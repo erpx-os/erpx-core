@@ -35,7 +35,7 @@ use crate::adapters::legal_release::EngineeringReadConfiguration;
 use crate::adapters::native_roster_snapshot::capture_attested_native_roster_snapshot;
 use crate::adapters::native_service_child::capture_native_service_child_snapshot;
 use crate::adapters::release_predicate::{current_artifact_version, release_table_exists_sql};
-use erpx_platform_runtime_server::public::native_engineering_roster::NativeEngineeringRoster;
+use erpx_platform_runtime_server::public::engineering_roster::NativeEngineeringRoster;
 use std::path::{Component, Path, PathBuf};
 
 /// Same bounded attestation budget the composition engineering
@@ -420,7 +420,7 @@ fn hexadecimal(value: &str, length: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use erpx_platform_runtime_server::public::native_engineering_roster::validate_native_engineering_roster;
+    use erpx_platform_runtime_server::public::engineering_roster::validate_native_engineering_roster;
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
 

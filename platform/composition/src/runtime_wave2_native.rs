@@ -3,12 +3,12 @@
 //! serializable unit on the owning pool, executes the admitted owner statement
 //! and commits the receipt/audit/outbox ledger in that same unit.
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
-use erpx_platform_runtime_server::public::native_command::{
+use erpx_platform_runtime_server::public::command::{
     FeaturePredicateConfig, FeaturePredicatePort, NativeCommandOutcome, PgNativeCommandRepository,
     admit, execute_dynamic_command, execute_native_command, interruption_sql, is_dynamic_statement,
     lease_claim_sql,
 };
-use erpx_platform_runtime_server::public::native_command_http::{
+use erpx_platform_runtime_server::public::command_http::{
     NativeCommandHttpBackend, NativeCommandHttpFuture, NativeCommandHttpRequest,
     NativeCommandHttpTarget, native_command_router, native_company_command_router,
 };
@@ -171,7 +171,7 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for RuntimeNativ
     fn execute<'a>(&'a self, request: NativeCommandHttpRequest<'a>) -> NativeCommandHttpFuture<'a> {
         Box::pin(async move {
             let caller = caller(request.headers)?;
-            let command = erpx_platform_runtime_server::public::native_command::NativeCommand {
+            let command = erpx_platform_runtime_server::public::command::NativeCommand {
                 kind: request.command.kind.clone(),
                 values: request.command.values.clone(),
                 now: request.command.now,
@@ -241,7 +241,7 @@ impl<C: Clock + Send + Sync + 'static> NativeCommandHttpBackend for RuntimeNativ
                                 ));
                             }
                             if kind_name == "runtime_stmt_21" {
-                                use erpx_platform_runtime_server::public::native_command::NativeCommandRepository;
+                                use erpx_platform_runtime_server::public::command::NativeCommandRepository;
                                 let scoped = sql.replacen(
                                     "queued WHERE state='queued' AND",
                                     "queued WHERE state='queued' AND queued.company_id=$4 AND",

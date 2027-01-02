@@ -67,7 +67,7 @@ use erpx_platform_runtime_server::public::{
         ExecutiveGenerationLease, ExecutiveGenerationProposal, ExecutiveMetricBinding,
         ExecutiveMetricBreakdown, PgExecutiveGeneration,
     },
-    native_command::FeaturePredicateConfig,
+    command::FeaturePredicateConfig,
     postgres::{
         DatabaseBinding, DatabaseManifest, DatabasePool, PgTransactionError, PgUnitOfWork,
         PgWorkFuture, PoolLimits, TransactionOptions, connect_pool,

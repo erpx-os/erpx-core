@@ -1,5 +1,5 @@
 use erpx_platform_runtime_server::public::{
-    native_r3_ready::{ControlReadySource, r3_ready_router},
+    readiness::{ControlReadySource, r3_ready_router},
     postgres::{DatabaseBinding, DatabaseManifest, PoolLimits, connect_pool},
 };
 use std::{net::Ipv4Addr, path::PathBuf, process::ExitCode, time::Duration};

@@ -5,7 +5,7 @@ use crate::adapters::legal_release::{
     BoundedEngineeringAttestation, EngineeringReadConfiguration,
     capture_bounded_engineering_attestation,
 };
-use erpx_platform_runtime_server::public::native_engineering_roster::{
+use erpx_platform_runtime_server::public::engineering_roster::{
     NativeEngineeringRoster, validate_native_engineering_roster,
 };
 use sha2::{Digest, Sha256};

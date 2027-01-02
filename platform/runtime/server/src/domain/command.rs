@@ -53,7 +53,7 @@ impl NativeCommand {
     }
     pub fn plan<'a>(
         &'a self,
-        statement: &'a crate::adapters::native_command_sql::NativeStatement,
+        statement: &'a crate::adapters::command_sql::NativeStatement,
     ) -> Result<CommandPlan<'a>, BusinessError> {
         if statement.kind != self.kind || self.values.len() != statement.bind_count {
             return Err(invalid());

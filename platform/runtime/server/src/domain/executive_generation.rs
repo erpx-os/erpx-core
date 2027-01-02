@@ -4,7 +4,7 @@
 //! (`platform/runtime/server/src/application/executive/generation.ts:107`):
 //! operation `executive.generation.cancel`, input `{jobId}`, result
 //! `{id: jobId}`, and its single ownership-bound effect
-//! `runtime_stmt_13` (`crate::adapters::native_command_sql`). The native
+//! `runtime_stmt_13` (`crate::adapters::command_sql`). The native
 //! statement additionally binds `company_id`: the PostgreSQL holding
 //! database can hold several companies, and the actor's current company is
 //! part of the authority the composition ledger verifies before this effect

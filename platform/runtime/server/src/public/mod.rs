@@ -5,8 +5,8 @@ pub use crate::adapters::cli::{
 };
 pub mod control_plane_read_port;
 pub mod malware_scan;
-pub mod native_command;
-pub mod native_command_http;
+pub mod command;
+pub mod command_http;
 pub use crate::adapters::http::{
     BillingEvidence, ClientSchema, EnvHealthSource, HEALTH_FRESH_MILLIS, HealthSource, JobsHeartbeat,
     PoolSchemaTrack, PreviewRaw, ScannerRaw, foundation_router, foundation_router_with_health,
@@ -46,10 +46,10 @@ pub mod executive_generation;
 pub mod executive_mcp;
 pub mod executive_reads;
 
-pub mod gateway_native_templates;
-pub mod native_engineering_roster;
-pub mod native_lane_33;
-pub mod r3_templates;
-pub mod native_r3_ready {
-    pub use crate::adapters::native_r3_ready::*;
+pub mod gateway_route_templates;
+pub mod engineering_roster;
+pub mod holding_bindings;
+pub mod read_route_templates;
+pub mod readiness {
+    pub use crate::adapters::readiness::*;
 }

@@ -43,7 +43,7 @@ pub fn unavailable() -> BusinessError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_lane_33::domain::BindingQuery;
+    use crate::adapters::holding_bindings::domain::BindingQuery;
 
     struct Fake;
 
