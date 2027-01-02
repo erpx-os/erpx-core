@@ -10678,40 +10678,14 @@ async fn assemble_checked(
         );
     }
     if let Some(grants) = &config.commercial_package_grants {
-        let holdings: BTreeMap<HoldingId, DatabasePool> = config
-            .holdings
-            .iter()
-            .enumerate()
-            .map(|(index, holding)| {
-                (
-                    holding.registration.holding_id.clone(),
-                    pools[index + 1].clone(),
-                )
-            })
-            .collect();
-        let clock = Arc::new(crate::commercial::CommercialClock::new(clock.clone()));
         let mut targets = Vec::new();
-        for holding in &config.holdings {
-            targets.push(
-                erpx_commercial_server::public::purchases::PackageGrantsHttpTarget {
-                    host: holding.host.clone(),
-                    origin: format!("https://{}", holding.host),
-                    backend: Arc::new(crate::commercial::CommercialPackageGrantsBackend::new(
-                        crate::commercial::CommercialPackageGrantsConfiguration::new(
-                            holding.host.clone(),
-                            holding.registration.holding_id.clone(),
-                            holding.registration.slug.clone(),
-                            pools[0].clone(),
-                            config.policy.clone(),
-                            config.holdings_registry.clone(),
-                            holdings.clone(),
-                            grants.signer.clone(),
-                            clock.clone(),
-                        ),
-                    )),
-                },
-            );
-        }
+        assemble::build_commercial_package_grant_targets(
+            config,
+            pools,
+            &clock,
+            grants,
+            &mut targets,
+        );
         router = router.merge(
             erpx_commercial_server::public::purchases::package_grants_router(targets)
                 .map_err(|_| "PRIVATE_API_COMMERCIAL_PACKAGE_GRANTS_CONFIGURATION_INVALID")?,

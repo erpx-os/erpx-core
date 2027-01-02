@@ -265,3 +265,45 @@ pub(super) fn build_executive_connection_targets(
     }
     Ok(())
 }
+
+pub(super) fn build_commercial_package_grant_targets(
+    config: &DevelopmentApiConfiguration,
+    pools: &[DatabasePool],
+    clock: &Arc<dyn Clock + Send + Sync>,
+    grants: &CommercialPackageGrantsConfiguration,
+    targets: &mut Vec<erpx_commercial_server::public::purchases::PackageGrantsHttpTarget>,
+) {
+    let holdings: BTreeMap<HoldingId, DatabasePool> = config
+        .holdings
+        .iter()
+        .enumerate()
+        .map(|(index, holding)| {
+            (
+                holding.registration.holding_id.clone(),
+                pools[index + 1].clone(),
+            )
+        })
+        .collect();
+    let clock = Arc::new(crate::commercial::CommercialClock::new(clock.clone()));
+    for holding in &config.holdings {
+        targets.push(
+            erpx_commercial_server::public::purchases::PackageGrantsHttpTarget {
+                host: holding.host.clone(),
+                origin: format!("https://{}", holding.host),
+                backend: Arc::new(crate::commercial::CommercialPackageGrantsBackend::new(
+                    crate::commercial::CommercialPackageGrantsConfiguration::new(
+                        holding.host.clone(),
+                        holding.registration.holding_id.clone(),
+                        holding.registration.slug.clone(),
+                        pools[0].clone(),
+                        config.policy.clone(),
+                        config.holdings_registry.clone(),
+                        holdings.clone(),
+                        grants.signer.clone(),
+                        clock.clone(),
+                    ),
+                )),
+            },
+        );
+    }
+}
