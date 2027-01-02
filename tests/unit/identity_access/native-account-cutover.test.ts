@@ -37,11 +37,11 @@ it('selects only the exact public Device Accounts, Invitation, Security, Launch 
 });
 
 it('gates only exact browser returns behind ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS=1 in the gateway selector', () => {
-  const enabled = { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '1' };
-  const disabled = [{}, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '0' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'true' },
-    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'TRUE' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'yes' },
-    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: ' 1' },
-    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '1 ' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '01' }];
+  const enabled: NodeJS.ProcessEnv = { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '1', NODE_ENV: 'test' };
+  const disabled: NodeJS.ProcessEnv[] = [{ NODE_ENV: 'test' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '0', NODE_ENV: 'test' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'true', NODE_ENV: 'test' },
+    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'TRUE', NODE_ENV: 'test' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: 'yes', NODE_ENV: 'test' },
+    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '', NODE_ENV: 'test' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: ' 1', NODE_ENV: 'test' },
+    { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '1 ', NODE_ENV: 'test' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '01', NODE_ENV: 'test' }];
   for (const [path, route] of [['/account/device-return?app=finance&next=%2F', 'device-return'],
     ['/account/device-return', 'device-return'], ['/account/launch?next=%2Fsecurity', 'account-launch'],
     ['/account/launch', 'account-launch']] as const) {
@@ -54,7 +54,8 @@ it('gates only exact browser returns behind ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS=
     ['/api/auth/sign-out', 'auth-write'], ['/api/auth/get-session', 'auth-read'],
     ['/sso/authorize?transaction=t', 'sso-authorize'], ['/sso/start?next=%2F', 'sso-client'],
     ['/sso/callback?code=x&state=y', 'sso-client']] as const;
-  for (const environment of [enabled, {}, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '0' }]) {
+  const environments: NodeJS.ProcessEnv[] = [enabled, { NODE_ENV: 'test' }, { ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS: '0', NODE_ENV: 'test' }];
+  for (const environment of environments) {
     for (const [path, route] of other) expect(accountGatewayRoute(path, environment)).toBe(route);
   }
   for (const path of ['/account/launch/', '/account/launch/extra?next=%2F', '/account/device-return/',
@@ -64,7 +65,7 @@ it('gates only exact browser returns behind ERPX_NATIVE_ACCOUNT_BROWSER_RETURNS=
     '/account/launch#frag', '/account/device-return#frag', devices + '/unknown', invitations + '/',
     security + '/', '/sso/authorize/', '/sso/callback/extra', '', '/']) {
     expect(accountGatewayRoute(path, enabled)).toBeUndefined();
-    expect(accountGatewayRoute(path, {})).toBeUndefined();
+    expect(accountGatewayRoute(path, { NODE_ENV: 'test' })).toBeUndefined();
   }
 });
 
