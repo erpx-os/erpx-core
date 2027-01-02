@@ -893,7 +893,7 @@ pub mod agent {
     #[cfg(feature = "existing-business")]
     pub use super::agent_menu_generation as menu_generation;
     pub use super::agent_supplementary_menu as supplementary_menu;
-    pub use super::agent_wave2 as wave2;
+    pub use super::agent_quota_commands as wave2;
 }
 
 pub mod assets {
@@ -917,7 +917,7 @@ pub mod brand {
 
 pub mod collaboration_group {
     #[cfg(feature = "existing-business")]
-    pub use super::collaboration_wf1a7 as wf1a7;
+    pub use super::collaboration_owner_writes as wf1a7;
 }
 
 pub mod commerce_group {
@@ -935,7 +935,7 @@ pub mod commerce_group {
     pub use super::commerce_request_linkage as request_linkage;
     #[cfg(feature = "existing-business")]
     pub use super::commerce_sales_service_products as sales_service_products;
-    pub use super::commerce_wave2 as wave2;
+    pub use super::commerce_warehouse_save as wave2;
 }
 
 pub mod commercial_group {
@@ -945,7 +945,7 @@ pub mod commercial_group {
     pub use super::commercial_owner_write as owner_write;
     #[cfg(feature = "existing-business")]
     pub use super::commercial_package_settlement as package_settlement;
-    pub use super::commercial_wave2 as wave2;
+    pub use super::commercial_grant_save as wave2;
 }
 
 pub mod crm_group {
@@ -965,7 +965,7 @@ pub mod crm_group {
     pub use super::crm_recipient_eligibility as recipient_eligibility;
     #[cfg(feature = "existing-business")]
     pub use super::crm_sales_projection as sales_projection;
-    pub use super::crm_wave2_native as wave2_native;
+    pub use super::crm_owner_commands as wave2_native;
     #[cfg(feature = "existing-business")]
     pub use super::crm_work as work;
 }
@@ -978,7 +978,7 @@ pub mod customer {
     #[cfg(feature = "existing-business")]
     pub use super::customer_authority as authority;
     #[cfg(feature = "existing-business")]
-    pub use super::customer_authority_wave3 as authority_wave3;
+    pub use super::customer_authority_owner_writes as authority_wave3;
     #[cfg(feature = "existing-business")]
     pub use super::customer_portal as portal;
     #[cfg(feature = "existing-business")]
@@ -1010,13 +1010,13 @@ pub mod ecommerce_group {
     #[cfg(feature = "existing-business")]
     pub use super::ecommerce_route as route;
     #[cfg(feature = "existing-business")]
-    pub use super::ecommerce_wave2 as wave2;
+    pub use super::ecommerce_checkout_commands as wave2;
 }
 
 pub mod executive {
     #[cfg(feature = "existing-business")]
     pub use super::executive_connections as connections;
-    pub use super::executive_evidence_wave2 as evidence_wave2;
+    pub use super::executive_evidence_commands as evidence_wave2;
     #[cfg(feature = "existing-business")]
     pub use super::executive_generation as generation;
     #[cfg(feature = "existing-business")]
@@ -1107,7 +1107,7 @@ pub mod files_group {
     pub use super::files_scan_worker as scan_worker;
     #[cfg(feature = "field-service")]
     pub use super::files_system_scan as system_scan;
-    pub use super::files_wave1b as wave1b;
+    pub use super::files_owner_commands as wave1b;
 }
 
 pub mod graph {
@@ -1179,7 +1179,7 @@ pub mod inventory {
     pub use super::inventory_transit_commands as transit_commands;
     #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
     pub use super::inventory_transit_http as transit_http;
-    pub use super::inventory_wave2 as wave2;
+    pub use super::inventory_owner_commands as wave2;
 }
 
 pub mod legal_group {
@@ -1244,7 +1244,7 @@ pub mod manufacturing_group {
     #[cfg(feature = "existing-business")]
     pub use super::manufacturing_read as read;
     #[cfg(feature = "existing-business")]
-    pub use super::manufacturing_wave3 as wave3;
+    pub use super::manufacturing_owner_writes as wave3;
 }
 
 pub mod marketing_group {
@@ -1253,7 +1253,7 @@ pub mod marketing_group {
     #[cfg(feature = "existing-business")]
     pub use super::marketing_wave2 as wave2;
     #[cfg(feature = "existing-business")]
-    pub use super::marketing_wave2_native as wave2_native;
+    pub use super::marketing_owner_commands as wave2_native;
 }
 
 pub mod messaging {
@@ -1265,21 +1265,21 @@ pub mod messaging {
 
 pub mod native {
     #[cfg(feature = "field-service")]
-    pub use super::native_account_preferences as account_preferences;
+    pub use super::workspace_preferences as account_preferences;
     #[cfg(feature = "private-field-api")]
-    pub use super::native_lane_mounts as lane_mounts;
+    pub use super::holding_route_mounts as lane_mounts;
     #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
-    pub use super::native_session_context as session_context;
+    pub use super::session_context as session_context;
     #[cfg(feature = "existing-business")]
-    pub use super::native_work_report as work_report;
+    pub use super::work_report as work_report;
     #[cfg(feature = "field-service")]
-    pub use super::native_work_roles as work_roles;
+    pub use super::work_roles as work_roles;
     #[cfg(feature = "field-service-http")]
-    pub use super::native_work_roles_http as work_roles_http;
+    pub use super::work_roles_http as work_roles_http;
     #[cfg(feature = "existing-business")]
-    pub use super::native_work_snapshot as work_snapshot;
+    pub use super::work_snapshot as work_snapshot;
     #[cfg(feature = "existing-business")]
-    pub use super::native_work_summary as work_summary;
+    pub use super::work_summary as work_summary;
 }
 
 pub mod organization {
@@ -1327,7 +1327,7 @@ pub mod people {
     pub use super::people_mounts as mounts;
     #[cfg(feature = "existing-business")]
     pub use super::people_payroll as payroll;
-    pub use super::people_payroll_axum_wave4 as payroll_axum_wave4;
+    pub use super::people_payroll_owner_commands as payroll_axum_wave4;
     pub use super::people_ports as ports;
     #[cfg(feature = "existing-business")]
     pub use super::people_workforce as workforce;
@@ -1337,7 +1337,7 @@ pub mod people {
 pub mod platform {
     #[cfg(feature = "existing-business")]
     pub use super::platform_administration as administration;
-    pub use super::platform_administration_wave2 as administration_wave2;
+    pub use super::platform_engineering_verification as administration_wave2;
     #[cfg(feature = "existing-business")]
     pub use super::platform_assignments_active_http as assignments_active_http;
     #[cfg(feature = "existing-business")]
@@ -1375,7 +1375,7 @@ pub mod pos_group {
 pub mod procurement_group {
     #[cfg(any(feature = "existing-business", feature = "private-field-api"))]
     pub use super::procurement_request_progress as request_progress;
-    pub use super::procurement_wave2 as wave2;
+    pub use super::procurement_owner_commands as wave2;
 }
 
 pub mod projects_group {
@@ -1414,7 +1414,7 @@ pub mod records_group {
     pub use super::records_request_ai_provider as request_ai_provider;
     #[cfg(any(feature = "existing-business", feature = "records-command"))]
     pub use super::records_requests_http as requests_http;
-    pub use super::records_wave2 as wave2;
+    pub use super::records_owner_commands as wave2;
 }
 
 pub mod sales_group {
