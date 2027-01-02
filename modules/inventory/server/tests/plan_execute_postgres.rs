@@ -19,6 +19,104 @@ use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::str::FromStr;
 use std::time::Duration;
 
+fn url_password_nonempty(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest
+        .split(|c| c == '/' || c == '?' || c == '#')
+        .next()
+        .unwrap_or_default();
+    let Some((userinfo, _)) = authority.rsplit_once('@') else {
+        return false;
+    };
+    userinfo
+        .split_once(':')
+        .is_some_and(|(_, password)| !password.is_empty())
+}
+
+fn approved_admin_options(url: &str) -> Option<(PgConnectOptions, bool)> {
+    if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
+        return None;
+    }
+    if url.contains('?') || url.contains('#') {
+        return None;
+    }
+    let options = PgConnectOptions::from_str(url).ok()?;
+    let forwarded = match options.get_port() {
+        5432 => false,
+        49152 => true,
+        _ => return None,
+    };
+    if options.get_host() != "127.0.0.1"
+        || options.get_socket().is_some()
+        || options.get_options().is_some()
+        || !url_password_nonempty(url)
+        || options.get_username() != "erpx_test_admin"
+        || options.get_database() != Some("postgres")
+    {
+        return None;
+    }
+    Some((
+        options.ssl_mode(sqlx::postgres::PgSslMode::Disable),
+        forwarded,
+    ))
+}
+
+fn identity_port_approved(port: &str) -> bool {
+    port == "5432"
+}
+
+#[test]
+fn approved_admin_options_accepts_exact_loopback_endpoints() {
+    for port in [5432, 49152] {
+        let url = format!("postgres://erpx_test_admin:fixture@127.0.0.1:{port}/postgres");
+        let (_, forwarded) = approved_admin_options(&url).unwrap();
+        assert_eq!(forwarded, port == 49152);
+    }
+    assert!(
+        approved_admin_options("postgresql://erpx_test_admin:fixture@127.0.0.1:49152/postgres")
+            .is_some()
+    );
+    assert!(
+        approved_admin_options("postgres://erpx_test_admin:fixture@127.0.0.1/postgres").is_some()
+    );
+}
+
+#[test]
+fn approved_admin_options_rejects_malformed_and_permuted_urls() {
+    for url in [
+        "",
+        "postgres://",
+        "mysql://erpx_test_admin:fixture@127.0.0.1:5432/postgres",
+        "host=127.0.0.1 port=5432 user=erpx_test_admin dbname=postgres password=fixture",
+        "postgres://erpx_test_admin:fixture@127.0.0.1:49153/postgres",
+        "postgres://erpx_test_admin:fixture@localhost:49152/postgres",
+        "postgres://erpx_test_admin:fixture@[::1]:49152/postgres",
+        "postgres://erpx_test_admin:fixture@127.0.0.2:49152/postgres",
+        "postgres://erpx_test_admin:fixture@192.0.2.1:5432/postgres",
+        "postgres://erpx_test_admin:fixture@127.0.0.1:5432/erpx_dev_control",
+        "postgres://other:fixture@127.0.0.1:5432/postgres",
+        "postgres://erpx_test_admin@127.0.0.1:5432/postgres",
+        "postgres://erpx_test_admin:@127.0.0.1:5432/postgres",
+        "postgres://erpx_test_admin:fixture@127.0.0.1:5432/postgres?host=127.0.0.1",
+        "postgres://erpx_test_admin:fixture@127.0.0.1:49152/postgres?port=5433",
+        "postgres://erpx_test_admin:fixture@127.0.0.1:49152/postgres?sslmode=require",
+        "postgres://erpx_test_admin:fixture@127.0.0.1:49152/postgres?options=-c%20a%3Db",
+        "postgres://erpx_test_admin:fixture@127.0.0.1:49152/postgres#fragment",
+    ] {
+        assert!(approved_admin_options(url).is_none(), "{url}");
+    }
+}
+
+#[test]
+fn identity_port_approved_rejects_wrong_server_port() {
+    assert!(identity_port_approved("5432"));
+    assert!(!identity_port_approved("49152"));
+    assert!(!identity_port_approved("5433"));
+    assert!(!identity_port_approved(""));
+}
+
 #[tokio::test]
 async fn plan_executor_reads_guards_locks_and_writes_on_postgres() {
     let Ok(admin_url) = std::env::var("ERPX_TEST_ADMIN_URL") else {
@@ -29,12 +127,23 @@ async fn plan_executor_reads_guards_locks_and_writes_on_postgres() {
         eprintln!("skipping plan_execute_postgres: ERPX_TEST_ADMIN_URL empty");
         return;
     }
-    let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid admin URL");
-    assert_eq!(admin_options.get_port(), 5432);
-    assert_eq!(admin_options.get_database(), Some("postgres"));
-    assert_eq!(admin_options.get_username(), "erpx_test_admin");
+    let (admin_options, forwarded) =
+        approved_admin_options(&admin_url).expect("admin endpoint not approved");
     let mut admin =
         PgConnection::connect_with(&admin_options).await.expect("admin unavailable");
+    if forwarded {
+        let identity = sqlx::query(
+            "SELECT current_user::text AS identity_user, current_database() AS identity_db, current_setting('port') AS identity_port",
+        )
+        .fetch_one(&mut admin)
+        .await
+        .expect("admin identity unavailable");
+        assert_eq!(identity.get::<String, _>("identity_user"), "erpx_test_admin");
+        assert_eq!(identity.get::<String, _>("identity_db"), "postgres");
+        assert!(identity_port_approved(
+            &identity.get::<String, _>("identity_port")
+        ));
+    }
     let token = uuid::Uuid::new_v4().simple().to_string();
     let name = format!("erpx_dev_rust_{token}");
     let lease = format!("erpx-rust-test:{token}");
