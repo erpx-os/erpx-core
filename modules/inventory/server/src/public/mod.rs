@@ -62,6 +62,7 @@ pub mod quality_stock_source;
 pub mod field_journal_consumption_marker;
 pub mod pos_consumption;
 
+pub mod attachment_read;
 pub mod count_attachment_command_boundary;
 pub mod count_attachment_purchase;
 pub mod counts;

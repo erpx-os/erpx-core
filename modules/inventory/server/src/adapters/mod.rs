@@ -52,6 +52,7 @@ pub(crate) mod quality_stock_source;
 pub(crate) mod field_journal_consumption_marker;
 pub mod pos_consumption;
 
+pub(crate) mod attachment_read;
 pub(crate) mod count_attachment_command_boundary;
 pub(crate) mod count_attachment_purchase;
 pub(crate) mod counts;
