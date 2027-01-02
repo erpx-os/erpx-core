@@ -1,6 +1,6 @@
 //! Asset-owned port for Maintenance's retained retire-request predicate.
 //! This port does not authorize an actor or select an Asset.
-use crate::application::asset::AssetFuture;
+use crate::register::application::AssetFuture;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::PgConnection;

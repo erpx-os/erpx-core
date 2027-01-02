@@ -1,9 +1,9 @@
-use crate::adapters::native_read_http::{
+use crate::read::http::{
     AssetsPlanExecuteFuture, AssetsPlanExecutePort, AssetsPlanExecuteRequest,
     NativeReadActorPort, NativeReadPlanBackend, NativeReadPlanFuture, NativeReadPlanRequest,
     NativeReadPlanTarget, native_assets_read_router_with_plan_executor, plan,
 };
-use crate::adapters::plan_execute::{
+use crate::read::execute::{
     PgAssetsPlanExecutor, execute_plan_statement, resolve_plan, unavailable,
 };
 use crate::public::native_read::{invalid, is_owner_guard, is_owner_lock, is_owner_read, plan as registry_plan};
@@ -148,7 +148,7 @@ pub fn assets_read_postgres_all_router(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_read_http::{
+    use crate::read::http::{
         NativeReadActorFuture, NativeReadActorPort, NativeReadPlanScope, ValidatedActor,
     };
     use crate::public::native_read as kinds;

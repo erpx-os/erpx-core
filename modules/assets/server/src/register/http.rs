@@ -4,7 +4,7 @@
 //! bounded JSON and error mapping. Normal Account session resolution, current
 //! Company/branch/department scope and the serializable owner unit are supplied
 //! by the composition backend, which must implement `AssetHttpBackend`.
-use crate::application::asset::{AssetDetail, AssetRegisterFilter, AssetWorkspace};
+use crate::register::application::{AssetDetail, AssetRegisterFilter, AssetWorkspace};
 use axum::{
     Json, Router,
     body::to_bytes,

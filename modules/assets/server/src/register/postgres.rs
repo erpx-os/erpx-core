@@ -5,16 +5,16 @@
 //! scoped row, the late expected version and the immutable event history in
 //! that same unit. It never opens a transaction or mints a Workflow receipt.
 use crate::{
-    application::asset::{
+    maintenance::domain::MaintenanceAssetLifecycle,
+    maintenance::retirement::{AssetRetirementWorkEffect, AssetRetirementWorkSource, prepare_asset_retirement_work},
+    register::application::{
         AcquisitionCostPort, Asset, AssetChangeResult, AssetEvent, AssetFuture, AssetRegisterFilter,
         AssetRepository, AssetWorkspaceData, FinanceAsset, FinanceCandidate, MaintenanceReference,
         NodeOption, PersonOption,
     },
-    adapters::retirement_work::{AssetRetirementWorkEffect, AssetRetirementWorkSource, prepare_asset_retirement_work},
-    domain::asset::{
+    register::domain::{
         AssetChange, AssetTransition, MAX_SAFE_INTEGER, NewAsset, require_expected_version,
     },
-    domain::maintenance::MaintenanceAssetLifecycle,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{
@@ -156,7 +156,7 @@ impl AssetChangeReceipt {
 
 pub struct PgAssetRegister<'c, 's> {
     connection: &'c mut PgConnection,
-    actor: crate::application::asset::AssetActor,
+    actor: crate::register::application::AssetActor,
     filter: AssetRegisterFilter,
     cost: Option<Arc<dyn AcquisitionCostProvider>>,
     retained_cost_provider: Option<Arc<dyn RetainedAcquisitionCostProvider>>,
@@ -167,7 +167,7 @@ pub struct PgAssetRegister<'c, 's> {
 impl<'c, 's> PgAssetRegister<'c, 's> {
     pub fn new(
         connection: &'c mut PgConnection,
-        actor: crate::application::asset::AssetActor,
+        actor: crate::register::application::AssetActor,
     ) -> Self {
         Self {
             connection,
@@ -344,7 +344,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
     async fn apply_transition(
         &mut self,
         id: &str,
-        change: &crate::domain::asset::AssetChange,
+        change: &crate::register::domain::AssetChange,
         transition: &AssetTransition,
     ) -> Result<(AssetChangeResult, AssetChangeReceipt), Error> {
         let current = self.current_row(id).await?.ok_or_else(|| {
@@ -360,7 +360,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
             return Err(changed().into());
         }
         match &change.action {
-            crate::domain::asset::AssetAction::Place {
+            crate::register::domain::AssetAction::Place {
                 placement: _,
                 custodian_id,
             } => {
@@ -401,7 +401,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                     .into());
                 }
             }
-            crate::domain::asset::AssetAction::LinkFinance {
+            crate::register::domain::AssetAction::LinkFinance {
                 finance_asset_id,
                 finance_asset_version,
             } => {
@@ -438,7 +438,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                     .into());
                 }
             }
-            crate::domain::asset::AssetAction::RetireRequest => {
+            crate::register::domain::AssetAction::RetireRequest => {
                 if state.lifecycle == MaintenanceAssetLifecycle::RetirementPending {
                     let requester = self.latest_requester(id).await?;
                     if requester.as_ref() != Some(&change.actor_id) {
@@ -457,7 +457,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                 let effect = prepare_asset_retirement_work(source, &mut *self.connection, id).await?;
                 self.retirement_effect = Some(effect);
             }
-            crate::domain::asset::AssetAction::RetireApprove => {
+            crate::register::domain::AssetAction::RetireApprove => {
                 self.require_independent_request(id, &change.actor_id)
                     .await?;
                 if state.cost_minor > 0
@@ -476,7 +476,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                 let effect = prepare_asset_retirement_work(source, &mut *self.connection, id).await?;
                 self.retirement_effect = Some(effect);
             }
-            crate::domain::asset::AssetAction::Condition { .. } => {}
+            crate::register::domain::AssetAction::Condition { .. } => {}
         }
         let event_id = format!("asset-event-{}", change.command_key);
         let expected_asset = sqlx::query_scalar::<_, String>(
@@ -542,7 +542,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
         .await?;
         if matches!(
             change.action,
-            crate::domain::asset::AssetAction::LinkFinance { .. }
+            crate::register::domain::AssetAction::LinkFinance { .. }
         ) && let (Some(finance_asset_id), Some(finance_asset_version)) = (
             transition.finance_asset_id.as_deref(),
             transition.finance_asset_version,
@@ -902,7 +902,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
     fn apply_change<'a>(
         &'a mut self,
         id: &'a str,
-        change: &'a crate::domain::asset::AssetChange,
+        change: &'a crate::register::domain::AssetChange,
         transition: &'a AssetTransition,
     ) -> AssetFuture<'a, (AssetChangeResult, AssetChangeReceipt), Error> {
         Box::pin(async move { self.apply_transition(id, change, transition).await })

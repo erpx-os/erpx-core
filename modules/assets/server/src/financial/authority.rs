@@ -14,9 +14,9 @@
 //! [`PgFinancialAssetsAuthority`] enforces company binding and assembles
 //! the actor, failing closed at every step. [`AuthorizingFinancialAssetsBackend`]
 //! resolves the actor on every request and binds a fresh
-//! [`super::financial_assets_http::PgFinancialAssetsBackend`] from it, so no
+//! [super::http::PgFinancialAssetsBackend] from it, so no
 //! user id, scope node or capability flag is ever static per target.
-use super::financial_assets_http::{
+use super::http::{
     FinancialAssetsBackend, FinancialAssetsFuture, FinancialAssetsReadRequest,
     PgFinancialAssetsBackend, PgFinancialAssetsCapabilities,
 };

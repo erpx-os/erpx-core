@@ -11,7 +11,7 @@
 //! schema validation and the serializable Finance owner unit are supplied by
 //! the composition backend implementing [`AssetAccountingBackend`]. A request
 //! can never supply SQL, another Company or another Holding.
-use super::native_asset_read::domain;
+use crate::read::native::domain;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, IntoResponse, Json, Path, Request, Response, Router,
     State, StatusCode, header, json, routing::post, serde_json,
@@ -189,7 +189,7 @@ impl AssetAccountingTarget {
             holding_slug,
             company_id,
             origin,
-            Arc::new(super::asset_accounting_unavailable::UnavailableAssetAccountingBackend),
+            Arc::new(super::accounting_unavailable::UnavailableAssetAccountingBackend),
         )
     }
 }

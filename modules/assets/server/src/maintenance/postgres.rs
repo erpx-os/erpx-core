@@ -1,17 +1,16 @@
-use crate::domain::maintenance::MaintenanceAssetFacts;
+use crate::maintenance::domain::MaintenanceAssetFacts;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId, RecordId};
 use sqlx::{Connection, PgConnection, Row};
-type Error = PgTransactionError<BusinessError>;
-type Transaction = (String, i32, String, String);
-mod effects;
-pub use effects::{
+pub(crate) type Error = PgTransactionError<BusinessError>;
+pub(crate) type Transaction = (String, i32, String, String);
+pub use crate::maintenance::effects::{
     MaintenancePhysicalChange, MaintenancePhysicalReceipt, PreparedMaintenancePhysicalChange,
 };
 /// Same-unit physical-source descriptor; never a Person/Work/purchase grant.
 pub struct CurrentMaintenanceAsset {
-    facts: MaintenanceAssetFacts,
-    transaction: Transaction,
+    pub(crate) facts: MaintenanceAssetFacts,
+    pub(crate) transaction: Transaction,
 }
 impl CurrentMaintenanceAsset {
     pub fn facts(&self) -> &MaintenanceAssetFacts {
@@ -195,7 +194,7 @@ pub async fn read_current_maintenance_asset(
     }
     Ok(Some(CurrentMaintenanceAsset { facts, transaction }))
 }
-async fn transaction(c: &mut PgConnection) -> Result<Transaction, Error> {
+pub(crate) async fn transaction(c: &mut PgConnection) -> Result<Transaction, Error> {
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("ASSET_MAINTENANCE_TRANSACTION_REQUIRED").into());
     }
@@ -208,23 +207,23 @@ async fn transaction(c: &mut PgConnection) -> Result<Transaction, Error> {
     }
     Ok(sqlx::query_as("SELECT current_database(),pg_backend_pid(),pg_current_xact_id()::text,pg_postmaster_start_time()::text").fetch_one(c).await?)
 }
-fn changed() -> BusinessError {
+pub(crate) fn changed() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
         "ASSET_MAINTENANCE_SOURCE_CHANGED",
         "The actual physical Asset source changed.",
     )
 }
-fn invalid() -> PersistenceError {
+pub(crate) fn invalid() -> PersistenceError {
     PersistenceError::new("ASSET_MAINTENANCE_SOURCE_INVALID")
 }
 
 /// Full owned Asset image, not a commercial grant or an intentional mutation
 /// protocol. Hashing stays inside PostgreSQL; names/costs never leave this port.
 pub struct RetainedMaintenanceAssetImage {
-    facts: MaintenanceAssetFacts,
-    transaction: Transaction,
-    digest: String,
+    pub(crate) facts: MaintenanceAssetFacts,
+    pub(crate) transaction: Transaction,
+    pub(crate) digest: String,
 }
 impl RetainedMaintenanceAssetImage {
     pub async fn require_current(&self, c: &mut PgConnection) -> Result<(), Error> {
@@ -247,7 +246,7 @@ impl RetainedMaintenanceAssetImage {
         Ok(())
     }
 }
-async fn image_digest(
+pub(crate) async fn image_digest(
     c: &mut PgConnection,
     f: &MaintenanceAssetFacts,
 ) -> Result<Option<String>, Error> {

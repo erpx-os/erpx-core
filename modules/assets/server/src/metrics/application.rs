@@ -9,7 +9,7 @@
 //! composition facts from the Identity and Commercial owners; the
 //! assignment permission probe and statement execution stay in the
 //! Postgres adapter behind [`AssetMetricFacts`].
-use crate::domain::asset_metric::{
+use crate::metrics::domain::{
     AssetMetricId, EnforcementMode, MetricDefinition, exec_kind, history_granted,
     invalid_request, metric_source_unavailable, metric_unsupported, read_plan_invalid,
     source_kind,
@@ -232,7 +232,7 @@ impl AssetMetricHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::asset_metric::AssetMetricId;
+    use crate::metrics::domain::AssetMetricId;
     use crate::public::native_read::{
         RD_EXEC_METRIC_RETIREMENTS_ENFORCED_DEFAULT, RD_EXEC_METRIC_RETIREMENTS_OPEN_BRANCH,
         RD_METRIC_SOURCE_ENFORCED_WORK, RD_METRIC_SOURCE_OPEN_ASSETS,

@@ -5,7 +5,7 @@
 //! Commercial purchase admission, Workflow replay/audit and Money snapshots
 //! are supplied by the enclosing composition; nothing here mints authority or
 //! commits a transaction.
-use crate::domain::maintenance::{MaintenanceAssetCondition, MaintenanceAssetLifecycle};
+use crate::maintenance::domain::{MaintenanceAssetCondition, MaintenanceAssetLifecycle};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, UserId};
 
 pub const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;

@@ -4,7 +4,7 @@
 //! authority and one owner PostgreSQL reader per Holding. The router executes
 //! the owner's Asset repository on that Holding pool and returns the complete
 //! `{"data": ...}` payload; it never falls back to a TypeScript reader.
-pub use crate::adapters::native_asset_read::{
+pub use crate::read::native::{
     application::{
         AssetRead, AssetReadActorFuture, AssetReadActorRequest, AssetReadActorSource,
         AssetReadFuture,

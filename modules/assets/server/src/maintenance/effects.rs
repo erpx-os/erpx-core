@@ -1,12 +1,14 @@
 //! Owner-local physical effects. These opaque receipts prove facts only: the
 //! Service must retain actual Work/IAM/People/purchase authority independently.
-use super::*;
-use crate::domain::maintenance::{
+use super::postgres::*;
+use crate::maintenance::domain::{
     MaintenanceAssetCondition as Condition, MaintenanceAssetLifecycle as Lifecycle,
-    MaintenanceAssetState, MaintenancePhysicalAction, maintenance_asset_after,
+    MaintenanceAssetFacts, MaintenanceAssetState, MaintenancePhysicalAction, maintenance_asset_after,
     require_maintenance_start_source,
 };
+use erpx_platform_runtime_server::public::postgres::PersistenceError;
 use erpx_platform_shared_server::public::{CommandKey, UserId};
+use sqlx::{PgConnection, Row};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MaintenancePhysicalChange {

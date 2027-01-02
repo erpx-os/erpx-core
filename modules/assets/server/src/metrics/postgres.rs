@@ -6,11 +6,11 @@
 //! cast. The permission probe runs on the bound Holding pool. Purchased
 //! history and enforcement mode are Commercial-owner facts supplied by
 //! composition in [`PgAssetMetricFacts`]; they are never derived here.
-use crate::adapters::native_read::{BoundPlan, ReadScope, bind};
-use crate::application::asset_metric::{
+use crate::read::bind::{BoundPlan, ReadScope, bind};
+use crate::metrics::application::{
     AssetMetricActor, AssetMetricFacts, AssetMetricFuture, ExecMetricPlan, MetricSource,
 };
-use crate::domain::asset_metric::EnforcementMode;
+use crate::metrics::domain::EnforcementMode;
 use crate::public::native_read::{BindField, RD_METRIC_PERMISSION};
 use erpx_platform_runtime_server::public::postgres::DatabasePool;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -87,7 +87,7 @@ fn read_scope<'a>(
 }
 
 fn bounded(sql: String) -> String {
-    format!("{sql} LIMIT {}", crate::adapters::plan_execute::MAX_ROWS + 1)
+    format!("{sql} LIMIT {}", crate::read::execute::MAX_ROWS + 1)
 }
 
 async fn fetch_bound(
@@ -109,7 +109,7 @@ async fn fetch_bound(
         .fetch_all(pool.raw())
         .await
         .map_err(|_| unavailable())?;
-    if rows.len() > crate::adapters::plan_execute::MAX_ROWS {
+    if rows.len() > crate::read::execute::MAX_ROWS {
         return Err(unavailable());
     }
     Ok(rows)
@@ -192,7 +192,7 @@ impl PgAssetMetricExec {
         let bound = Self::planned_source(actor, source)?;
         let rows = fetch_bound(&self.pool, &bound).await?;
         rows.iter()
-            .map(crate::adapters::plan_execute::row_to_json)
+            .map(crate::read::execute::row_to_json)
             .collect()
     }
 
@@ -223,7 +223,7 @@ impl PgAssetMetricExec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::asset_metric::AssetMetricId;
+    use crate::metrics::domain::AssetMetricId;
     use crate::public::native_read::{
         RD_EXEC_METRIC_RETIREMENTS_ENFORCED_BRANCH, RD_METRIC_PERMISSION,
         RD_METRIC_SOURCE_ENFORCED_ASSETS, RD_METRIC_SOURCE_OPEN_ASSETS,
@@ -263,7 +263,7 @@ mod tests {
             bounded("SELECT * FROM operational_assets WHERE company_id=$1".into()),
             format!(
                 "SELECT * FROM operational_assets WHERE company_id=$1 LIMIT {}",
-                crate::adapters::plan_execute::MAX_ROWS + 1
+                crate::read::execute::MAX_ROWS + 1
             )
         );
     }

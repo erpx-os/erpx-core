@@ -1,5 +1,5 @@
-use crate::adapters::native_read::{BoundPlan, ReadScope, bind};
-use crate::adapters::native_read_http::{
+use crate::read::bind::{BoundPlan, ReadScope, bind};
+use crate::read::http::{
     AssetsPlanExecuteFuture, AssetsPlanExecutePort, AssetsPlanExecuteRequest,
 };
 use crate::public::native_read::{

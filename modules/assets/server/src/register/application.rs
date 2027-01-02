@@ -5,13 +5,13 @@
 //! layer owns the retained command order: current permission, exact replay,
 //! current source, action policy, then the late expected-version guard. It
 //! never mints Commercial purchase, IAM, Money or Workflow authority.
-use crate::domain::asset::{
+use crate::register::domain::{
     AssetAction, AssetChange, AssetChangeInput, AssetCostInput, AssetPurchaseDisposition,
     AssetPurchaseRequirements, AssetState, AssetTransition, NewAsset,
     asset_action_purchase_from_validated, asset_after, asset_create_purchase_from_validated,
     parse_asset_cost, require_independent_retirement_review, validate_currency, validate_reason,
 };
-use crate::domain::maintenance::{MaintenanceAssetCondition, MaintenanceAssetLifecycle};
+use crate::maintenance::domain::{MaintenanceAssetCondition, MaintenanceAssetLifecycle};
 use erpx_platform_shared_server::public::{
     BusinessError, CompanyId, DecimalAmount, FailureKind, RecordId, UserId,
 };
@@ -674,7 +674,7 @@ async fn registration_cost<R: AssetRepository>(
             })?;
             i64::try_from(amount.units())
                 .ok()
-                .filter(|value| *value <= crate::domain::asset::MAX_SAFE_INTEGER)
+                .filter(|value| *value <= crate::register::domain::MAX_SAFE_INTEGER)
                 .ok_or_else(|| {
                     BusinessError::new(
                         FailureKind::InvalidInput,

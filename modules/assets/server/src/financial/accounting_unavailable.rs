@@ -1,16 +1,16 @@
 //! Fail-closed default for the Assets accounting command backend.
 //!
-//! The router in [`super::asset_accounting_http`] owns transport only;
+//! The router in [super::accounting_http] owns transport only;
 //! the nine POST command kinds are Finance-owned writes. The real owner
 //! backend lives in the Finance crate
 //! (`FinanceAssetAccountingBackend` over `PgAssetAccountingPorts`, serializable
 //! owner unit with the `command_receipts` idempotency ledger, re-exported at
 //! `erpx_finance_server::public::asset_accounting`); this crate cannot
 //! depend on it without a cycle, so composition mounts it on
-//! [`super::asset_accounting_http::AssetAccountingTarget`]. Until then this
+//! [super::accounting_http::AssetAccountingTarget]. Until then this
 //! backend returns `503` for every command and never touches a pool, a
 //! body, or caller-supplied SQL.
-use super::asset_accounting_http::{
+use super::accounting_http::{
     AssetAccountingBackend, AssetAccountingCommandRequest, AssetAccountingFuture,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -46,7 +46,7 @@ impl AssetAccountingBackend for UnavailableAssetAccountingBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::asset_accounting_http::{
+    use crate::financial::accounting_http::{
         AccountingCommand, AssetAccountingTarget, DisposalDecision, asset_accounting_router,
     };
     use erpx_platform_runtime_server::public::http_support::{

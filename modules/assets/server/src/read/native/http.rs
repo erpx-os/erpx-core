@@ -173,7 +173,7 @@ async fn read(
 mod tests {
     use super::*;
     use crate::{
-        adapters::native_asset_read::application::{AssetReadActorFuture, AssetReadFuture},
+        read::native::application::{AssetReadActorFuture, AssetReadFuture},
         public::asset_register::{AssetActor, AssetDetail, AssetWorkspace},
     };
     use erpx_platform_runtime_server::public::http_support::body::to_bytes;

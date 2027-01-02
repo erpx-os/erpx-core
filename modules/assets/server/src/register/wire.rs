@@ -3,7 +3,7 @@
 //! The route selects create or change from the body's optional `id`. All
 //! business defaults and bounds stay in the owner domain/application; this
 //! module only rejects an ambiguous transport shape before authorization.
-use crate::domain::asset::{
+use crate::register::domain::{
     AssetAction, AssetChangeInput, AssetCostInput, NewAsset, parse_asset_cost, validate_reason,
 };
 use erpx_platform_shared_server::public::BusinessError;
