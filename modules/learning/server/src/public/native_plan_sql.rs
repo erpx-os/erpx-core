@@ -1,7 +1,7 @@
 //! Public owner-plan registry facade. The Learning plan kinds resolve fixed
 //! reads, guards, locks and version steps; the TypeScript bridge sends only the
 //! kind and its positional values.
-pub use crate::adapters::native_plan_sql::{
+pub use crate::plan::native_plan_sql::{
     LEARNING_GUARD_ATTACHMENT_PURCHASE_ASSIGNMENT_SOURCE,
     LEARNING_GUARD_ATTACHMENT_PURCHASE_ASSIGNMENT_SOURCE_OWNED,
     LEARNING_GUARD_ATTACHMENT_PURCHASE_COURSE_SOURCE,

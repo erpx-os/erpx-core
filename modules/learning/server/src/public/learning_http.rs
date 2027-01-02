@@ -1,5 +1,5 @@
 //! Owner-local Learning HTTP router.
-pub use crate::adapters::learning_http::{
+pub use crate::http::learning_http::{
     LearningHttpBackend, LearningHttpCommand, LearningHttpFuture, LearningHttpMetricSource,
     LearningHttpRequest, LearningHttpResponse, LearningHttpTarget, LearningPlanExecuteFuture,
     LearningPlanExecutePort, LearningPlanExecuteRequest, LearningPlanScopeRequest,

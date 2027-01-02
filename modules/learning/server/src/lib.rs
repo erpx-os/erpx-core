@@ -13,7 +13,12 @@
 //! consumption receipt writer/read model, and Files/Records evidence binding
 //! for completion/waiver certificates.
 //!
-mod adapters;
-mod application;
-mod domain;
+mod catalogue;
+mod eligibility;
+mod executive;
+mod http;
+mod plan;
+mod purchases;
+mod records;
+mod work;
 pub mod public;

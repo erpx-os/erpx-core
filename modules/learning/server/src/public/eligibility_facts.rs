@@ -1,12 +1,12 @@
 //! Portable native Learning eligibility handoff facts and benefit consumption.
-pub use crate::adapters::eligibility_facts::lock_learning_benefit_sources;
-pub use crate::application::eligibility_facts::{
+pub use crate::eligibility::sources::lock_learning_benefit_sources;
+pub use crate::eligibility::application::{
     BenefitCommandEnvelope, BenefitConsumptionRepository, EligibilityFuture,
     EligibilityReadRepository, consume_benefit, finalize_benefit_consumption,
     learning_eligibility_consumer_facts, learning_eligibility_facts,
     prepare_benefit_consumption, validate_benefit_consumption,
 };
-pub use crate::domain::eligibility_facts::{
+pub use crate::eligibility::domain::{
     BENEFIT_CONSUMPTION_PURPOSE, BENEFIT_CONSUME_OPERATION, BenefitConsumptionActor,
     BenefitConsumptionCommand, BenefitConsumptionPlan, BenefitConsumptionReceipt,
     BenefitConsumptionRequest, BenefitContinuation, EligibilityCertificateRow,

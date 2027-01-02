@@ -685,6 +685,7 @@ fn learner_completion_issues_versioned_handoff_and_certificate() {
     assert_eq!(certificate.valid_from, "2026-11-04");
 
     let mut bad_dates = complete_change();
+    bad_dates.certificate_valid_from = None;
     bad_dates.certificate_expires_on = Some("2025-01-01".into());
     let bad_dates = bad_dates.validate().unwrap();
     assert_eq!(
