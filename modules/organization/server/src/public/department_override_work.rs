@@ -9,7 +9,7 @@
 //! and maps each row through [`department_override_work_item`]. The
 //! retained WP job carries no beta skip and no owner-side beta/module
 //! denial; applicability stays with the WP job construction.
-pub use crate::adapters::department_override_work::{
+pub use crate::department_work::override_work::{
     APPOINTED_AUTHORITY_KIND, APPROVAL_INSTANCE_CURRENT_KIND, APPROVAL_STEPS_APPROVER_KIND,
     DEPARTMENT_APPROVAL_QUEUE_KIND, DepartmentOverrideApprovalWorkRow, DepartmentOverridePersonFact,
     DepartmentOverrideRequestFact, DepartmentOverrideRequestWorkRow, DepartmentOverrideWorkActor,

@@ -1,5 +1,5 @@
 //! Public surface for the native Organization authority write commands.
-pub use crate::adapters::authority_writes::{
+pub use crate::authority::writes::{
     AppointmentInput, AuthorityWriteActor, AuthorityWriteStore, ChangeFacts, ChangeFuture,
     ChangePlan, CommitFuture, FlowInput, PublishFacts, PublishFuture, PublishPlan, ReplayFuture,
     StaffCheck, PgAuthorityWrites, SQL_APPOINTMENT_INSERT, SQL_APPOINTMENT_VERSION_GUARD,

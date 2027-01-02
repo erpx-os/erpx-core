@@ -8,7 +8,7 @@
 //! [`company_business_acceptance_work_item`]. Beta/module applicability
 //! stays with the WP job construction (the owner read also denies beta
 //! actors itself).
-pub use crate::adapters::company_business_acceptance_work::{
+pub use crate::business_acceptance::company_work::{
     COMPANY_BUSINESS_ACCEPTANCE_WORK_TYPE, CompanyBusinessAcceptanceWorkActor,
     CompanyBusinessAcceptanceWorkItem, CompanyBusinessAcceptanceWorkQueue,
     CompanyBusinessAcceptanceWorkRow, company_business_acceptance_work_item,

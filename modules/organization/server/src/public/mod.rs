@@ -1,20 +1,20 @@
 //! Organization structural facts are not authorization evidence.
-pub use crate::adapters::business_acceptance::{
+pub use crate::business_acceptance::adapter::{
     CompanyBusinessAcceptance, PgCompanyBusinessAcceptanceReader, lock_business_acceptance_sources,
 };
-pub use crate::adapters::postgres_authority_seats::{
+pub use crate::authority::seats_postgres::{
     CurrentOrganizationSalesAuthorityBoundary, PgOrganizationAuthorityReader,
     inspect_organization_sales_authority_boundary, lock_organization_authority_sources,
     require_organization_authority_sources_held,
 };
-pub use crate::adapters::postgres_hierarchy::PgOrganizationReader;
-pub use crate::adapters::postgres_hierarchy::lock_hierarchy_sources;
-pub use crate::application::hierarchy::{
+pub use crate::hierarchy::postgres::PgOrganizationReader;
+pub use crate::hierarchy::postgres::lock_hierarchy_sources;
+pub use crate::hierarchy::application::{
     OrganizationReadFuture, OrganizationReadPort, read_company_context, resolve_holding_address,
     resolve_workspace,
 };
-pub use crate::domain::authority_seats::HrAuthoritySeat;
-pub use crate::domain::hierarchy::{
+pub use crate::authority::seats_domain::HrAuthoritySeat;
+pub use crate::hierarchy::domain::{
     CompanyContext, HierarchyLineage, HoldingAddressQuery, NodeKind, NodeStatus, OrganizationNode,
     WorkspaceRouteQuery, company_context,
 };
@@ -44,7 +44,7 @@ pub mod organization_owner_write;
 pub mod organization_plan_execute;
 /// Legacy lease composition planners: the org lock/read kinds the legacy
 /// lease freezes and reads, with their internal plan accessors.
-pub use crate::adapters::organization_owner_write::{
+pub use crate::organization_owner_write::adapter::{
     ORG_LOCK_LEGACY_AUTHORITY, ORG_READ_HR_TRANSITION_DEADLINE,
     ORG_READ_SYSTEM_COMMERCIAL_COMPANIES, sql_for, unbound_read_supported,
     unbound_statement_supported,
@@ -61,7 +61,7 @@ pub mod staff_settings_org;
 
 /// Minimal Organization picker facts for the native routine editor.
 pub mod routine_editor_staff {
-    pub use crate::adapters::routine_editor_staff::{
+    pub use crate::people_ports::routine_editor::{
         RoutineEditorDepartmentFact, RoutineEditorLevelFact, routine_editor_departments,
         routine_editor_levels,
     };
@@ -69,7 +69,7 @@ pub mod routine_editor_staff {
 
 /// Organization Pg facts mirrored for the People Core composition ports.
 pub mod people_core_facts {
-    pub use crate::adapters::people_core_facts::{
+    pub use crate::people_ports::core_facts::{
         leave_defaults, organization_overview, organization_overview_windowed,
     };
 }
@@ -77,7 +77,7 @@ pub mod people_core_facts {
 /// Organization Pg ports for people-payroll HR settings
 /// (`leave_defaults`, `organization`, `directory_options`).
 pub mod hr_settings_ports {
-    pub use crate::adapters::hr_settings_ports::{
+    pub use crate::people_ports::hr_settings::{
         PgHrSettingsDirectoryOptions, PgHrSettingsLeaveDefaults, PgHrSettingsOrganization,
         SQL_PEOPLE_DIRECTORY_NODES_PG,
     };
@@ -85,7 +85,7 @@ pub mod hr_settings_ports {
 
 /// Organization-owned placement port composed into native People commands.
 pub mod people_staff_placement {
-    pub use crate::adapters::people_staff_placement::{
+    pub use crate::people_ports::staff_placement::{
         StaffPlacementRequest, apply_staff_placement, into_business,
     };
 }
@@ -93,10 +93,10 @@ pub mod people_staff_placement {
 pub mod front_company_facts;
 /// Workspace choices (`workspaceChoices` / `workspaceChoicesForAssignment`).
 pub mod workspace_choices {
-    pub use crate::adapters::workspace_choices::{
+    pub use crate::workspace_choices::adapter::{
         FrontActiveCompanyRow, FrontCompanyBrandRow, PgWorkspaceChoices,
     };
-    pub use crate::domain::workspace_choices::{
+    pub use crate::workspace_choices::domain::{
         AssignmentRow, BrandFact, ChoiceAssignment, HoldingIdentity, NodeRow, filter_assignments,
         workspace_choice,
     };
@@ -108,7 +108,7 @@ pub mod native_lane_23;
 pub mod native_lane_24;
 pub mod native_spending_template;
 
-pub use crate::adapters::native_holding_address_http::{
+pub use crate::hierarchy::holding_address_http::{
     HoldingAddressTarget, holding_address_router,
 };
 pub mod authority_flow_preview;

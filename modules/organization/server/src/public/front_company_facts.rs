@@ -3,6 +3,6 @@
 //! slug resolution over the Organization owner statements. Composition
 //! binds one [`PgFrontCompanyFacts`] over the registered Holding pools.
 
-pub use crate::adapters::front_company_facts::{
+pub use crate::front_company_facts::adapter::{
     FrontBranchDepartmentSlug, FrontCompanyBrandFact, PgFrontCompanyFacts,
 };

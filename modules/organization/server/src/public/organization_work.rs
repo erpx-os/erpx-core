@@ -7,12 +7,12 @@
 //! [`organization_change_notification_target`], or
 //! [`organization_change_work`] on a [`PgOrganizationWork`] bound to
 //! the caller's Holding transaction.
-pub use crate::adapters::postgres_organization_work::PgOrganizationWork;
-pub use crate::application::organization_work::{
+pub use crate::organization_work::postgres::PgOrganizationWork;
+pub use crate::organization_work::application::{
     OrganizationWorkActor, OrganizationWorkRepository, can_read_organization_changes,
     organization_change_notification_target, organization_change_work,
 };
-pub use crate::domain::organization_work::{
+pub use crate::organization_work::domain::{
     OrganizationChangeWorkItem, OrganizationChangeWorkQueue, OrganizationChangeWorkRow,
     can_read_organization_change_scope, organization_change_href, organization_change_work_items,
 };

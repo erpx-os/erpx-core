@@ -1,15 +1,15 @@
 //! Native Organization node/tree, sharing, lifecycle and business-unit
 //! contract. Consumers use these named exports; no SQL relation or private
 //! adapter type escapes the crate.
-pub use crate::adapters::postgres_organization_nodes::{
+pub use crate::organization_nodes::postgres::{
     messaging_room_organization_sql, messaging_team_organization_sql,
     organization_messaging_member_ids,
 };
-pub use crate::adapters::postgres_organization_nodes::{
+pub use crate::organization_nodes::postgres::{
     OrganizationChannelEnsureSummary, PgOrganizationNodes, ensure_organization_channels,
     social_audience_branches, social_department_name,
 };
-pub use crate::application::organization_nodes::{
+pub use crate::organization_nodes::application::{
     CancelChangeCommand, ChangeQueue, ChangeRow, ClockSource, NodeTarget, OrganizationCommand,
     OrganizationCommandActor, OrganizationFuture, OrganizationNodeRepository,
     OrganizationWorkspace, PreviewResult, ReviewChangeCommand, SaveChangeCommand, SaveTargetFacts,
@@ -20,7 +20,7 @@ pub use crate::application::organization_nodes::{
     assert_node_scope, cancel_change, preview_change, project_workspace_people, read_workspace,
     review_change, save_change,
 };
-pub use crate::domain::organization_nodes::{
+pub use crate::organization_nodes::domain::{
     ChangeFilters, ChangeStateFilter, ChannelAudience, MAX_NODES, NodeChangeAction,
     NodeChangeInput, NodeChangeState, NodeDecisionInput, NodeFacts, NodeImpact, NodeLifecycleKind,
     NodeReviewDecision, NodeStatus, OrganizationActor, OrganizationAuthority,
