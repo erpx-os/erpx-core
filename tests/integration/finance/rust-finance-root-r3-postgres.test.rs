@@ -16,7 +16,7 @@ use erpx_identity_access_server::public::account_holding_bindings::{
 };
 use erpx_platform_composition::{
     finance_journal_detail_http::FinanceJournalReadScopeHeaders,
-    finance_root_r3::{
+    finance_root_aggregate::{
         FinanceRootConfiguration, FinanceRootService, FinanceRootTarget, finance_root_router,
     },
 };

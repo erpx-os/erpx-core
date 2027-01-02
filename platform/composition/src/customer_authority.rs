@@ -1997,7 +1997,7 @@ fn wave3_unavailable() -> BusinessError {
     )
 }
 
-impl crate::customer_authority_wave3::CustomerAuthorityWave3Executor
+impl crate::customer_authority_owner_writes::CustomerAuthorityWave3Executor
     for CustomerAuthorityWave3PgExecutor
 {
     fn execute<'a>(
@@ -2094,7 +2094,7 @@ mod tests {
             "acme".to_owned(),
             pool(),
         )]));
-        let error = crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute(
+        let error = crate::customer_authority_owner_writes::CustomerAuthorityWave3Executor::execute(
             &executor,
             "acme",
             "bogus.kind",
@@ -2111,7 +2111,7 @@ mod tests {
     #[tokio::test]
     async fn wave3_execute_plans_without_pool() {
         let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
-        let statement = crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute(
+        let statement = crate::customer_authority_owner_writes::CustomerAuthorityWave3Executor::execute(
             &executor,
             "unknown-tenant",
             "portal_evidence_event",
@@ -2135,7 +2135,7 @@ mod tests {
     async fn wave3_execute_plan_rejects_unknown_kind_before_pool() {
         let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
         let error =
-            crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute_plan(
+            crate::customer_authority_owner_writes::CustomerAuthorityWave3Executor::execute_plan(
                 &executor,
                 "unknown-tenant",
                 "bogus.kind",
@@ -2153,7 +2153,7 @@ mod tests {
     async fn wave3_execute_plan_fails_closed_for_unknown_scope() {
         let executor = CustomerAuthorityWave3PgExecutor::new(BTreeMap::new());
         let error =
-            crate::customer_authority_wave3::CustomerAuthorityWave3Executor::execute_plan(
+            crate::customer_authority_owner_writes::CustomerAuthorityWave3Executor::execute_plan(
                 &executor,
                 "unknown-tenant",
                 "portal_evidence_event",

@@ -11516,11 +11516,11 @@ async fn assemble_checked(
             .collect();
         workflow_companies.sort();
         workflow_companies.dedup();
-        let planner: Arc<dyn crate::workflow_wave3::WorkflowWave3Executor> =
-            Arc::new(crate::workflow_wave3::WorkflowWave3Planner);
+        let planner: Arc<dyn crate::workflow_owner_writes::WorkflowWave3Executor> =
+            Arc::new(crate::workflow_owner_writes::WorkflowWave3Planner);
         if !workflow_companies.is_empty() {
             router = router.merge(
-                crate::workflow_wave3::workflow_wave3_company_with_default(
+                crate::workflow_owner_writes::workflow_wave3_company_with_default(
                     planner.clone(),
                     workflow_companies,
                     matches!(config.profile, Profile::Test | Profile::Development),
@@ -11530,7 +11530,7 @@ async fn assemble_checked(
         }
         if !config.holdings.is_empty() {
             router = router.merge(
-                crate::workflow_wave3::workflow_wave3_holding(
+                crate::workflow_owner_writes::workflow_wave3_holding(
                     planner.clone(),
                     config
                         .holdings
@@ -11541,7 +11541,7 @@ async fn assemble_checked(
                 .map_err(|_| "PRIVATE_API_WORKFLOW_WAVE3_HOLDING_CONFIGURATION_INVALID")?,
             );
             router = router.merge(
-                crate::workflow_wave3::workflow_wave3_execute_pools(
+                crate::workflow_owner_writes::workflow_wave3_execute_pools(
                     config
                         .holdings
                         .iter()
@@ -14595,7 +14595,7 @@ async fn assemble_checked(
                     command: manufacturing_order_command.clone(),
                 });
                 let wave3_backend = Arc::new(
-                    crate::manufacturing_wave3::ManufacturingProfileBackend::new(
+                    crate::manufacturing_owner_writes::ManufacturingProfileBackend::new(
                         pools[i + 1].clone(),
                         Arc::new(SharedClock(clock.clone())),
                     ),
@@ -14677,7 +14677,7 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(
-                            crate::manufacturing_wave3::ManufacturingOwnerWriteBackend::new(
+                            crate::manufacturing_owner_writes::ManufacturingOwnerWriteBackend::new(
                                 pools[i + 1].clone(),
                                 Arc::new(SharedClock(clock.clone())),
                             ),
@@ -17017,12 +17017,12 @@ async fn assemble_checked(
                         ),
                     ),
                 });
-                finance_root_targets.push(crate::finance_root_r3::FinanceRootTarget {
+                finance_root_targets.push(crate::finance_root_aggregate::FinanceRootTarget {
                     host: holding.host.clone(),
                     holding_slug: holding.registration.slug.clone(),
-                    service: Arc::new(crate::finance_root_r3::FinanceRootService::new(
+                    service: Arc::new(crate::finance_root_aggregate::FinanceRootService::new(
                         authorizer.clone(),
-                        crate::finance_root_r3::FinanceRootConfiguration::new(
+                        crate::finance_root_aggregate::FinanceRootConfiguration::new(
                             holding.registration.holding_id.clone(),
                             company.clone(),
                             catalogue.clone(),
@@ -21303,7 +21303,7 @@ if !finance_payment_export_targets.is_empty() {
         }
         if !finance_root_targets.is_empty() {
             router = router.merge(
-                crate::finance_root_r3::finance_root_router(
+                crate::finance_root_aggregate::finance_root_router(
                     config.policy.clone(),
                     config.holdings_registry.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
@@ -22555,8 +22555,8 @@ if !finance_payment_export_targets.is_empty() {
             // route returns the fixed statement and the caller's unit executes
             // it. Mount it for every registered Holding and every configured
             // operations Company.
-            let planner: Arc<dyn crate::customer_authority_wave3::CustomerAuthorityWave3Executor> =
-                Arc::new(crate::customer_authority_wave3::CustomerAuthorityWave3Planner);
+            let planner: Arc<dyn crate::customer_authority_owner_writes::CustomerAuthorityWave3Executor> =
+                Arc::new(crate::customer_authority_owner_writes::CustomerAuthorityWave3Planner);
             let wave3_targets = config
                 .holdings
                 .iter()
@@ -22578,7 +22578,7 @@ if !finance_payment_export_targets.is_empty() {
                 .collect::<Vec<_>>();
             if !wave3_targets.is_empty() {
                 router = router.merge(
-                    crate::customer_authority_wave3::customer_authority_wave3_browser(
+                    crate::customer_authority_owner_writes::customer_authority_wave3_browser(
                         planner.clone(),
                         wave3_targets,
                     )
@@ -22587,7 +22587,7 @@ if !finance_payment_export_targets.is_empty() {
             }
             if !wave3_companies.is_empty() {
                 router = router.merge(
-                    crate::customer_authority_wave3::customer_authority_wave3_company(
+                    crate::customer_authority_owner_writes::customer_authority_wave3_company(
                         planner,
                         wave3_companies,
                     )

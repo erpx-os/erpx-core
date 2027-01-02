@@ -33,7 +33,7 @@
 //!
 //! Lead integration line:
 //!
-//! `router = crate::expenses_r3::mount(router, config, pools)?;`
+//! `router = crate::expenses_owner_commands::mount(router, config, pools)?;`
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::{

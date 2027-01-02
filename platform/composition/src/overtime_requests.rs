@@ -22,7 +22,7 @@
 //!
 //! Lead integration line:
 //!
-//! `router = crate::overtime_r3::mount(router, config, pools)?;`
+//! `router = crate::overtime_requests::mount(router, config, pools)?;`
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;

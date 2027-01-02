@@ -1019,7 +1019,7 @@ pub type ManufacturingPlanningBackend<C> = ManufacturingBackend<C>;
 pub struct ProductionRootBackendImpl<C> {
     manufacturing: Arc<ManufacturingBackend<C>>,
     order_router: axum::Router,
-    wave3: Arc<crate::manufacturing_wave3::ManufacturingProfileBackend<C>>,
+    wave3: Arc<crate::manufacturing_owner_writes::ManufacturingProfileBackend<C>>,
     orders: Arc<erpx_manufacturing_server::public::production_order_command::PgProductionOrderBackend>,
 }
 
@@ -1027,7 +1027,7 @@ impl<C> ProductionRootBackendImpl<C> {
     pub fn new(
         manufacturing: Arc<ManufacturingBackend<C>>,
         order_router: axum::Router,
-        wave3: Arc<crate::manufacturing_wave3::ManufacturingProfileBackend<C>>,
+        wave3: Arc<crate::manufacturing_owner_writes::ManufacturingProfileBackend<C>>,
         orders: Arc<erpx_manufacturing_server::public::production_order_command::PgProductionOrderBackend>,
     ) -> Self {
         Self {

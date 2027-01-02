@@ -9,10 +9,10 @@
 //!
 //! Lead integration lines:
 //! `lib.rs`: `#[cfg(feature = "private-field-api")] pub mod media_r3;`
-//! `native_lane_mounts.rs`: `router = crate::media_r3::mount(router, config, pools)?;`
+//! `native_lane_mounts.rs`: `router = crate::media_publications::mount(router, config, pools)?;`
 //! `assistant.rs`: `crate::assistant::mount` registers its already-assembled
 //! `AssistantViewHttpTarget` vector via
-//! `crate::media_r3::register_assistant_targets(targets)?` (full Holding
+//! `crate::media_publications::register_assistant_targets(targets)?` (full Holding
 //! coverage only) before this `mount` runs; partial coverage leaves the
 //! assistant GET in `assistant::mount`. Until a backend is registered the
 //! assistant GET stays unmounted here; the media commands and profile-media

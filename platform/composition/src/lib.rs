@@ -8,7 +8,7 @@ pub mod legal_document_worker;
 #[cfg(any(feature = "legal-pdf-worker", feature = "legal-document-worker"))]
 mod legal_owner_bridge;
 #[cfg(feature = "existing-business")]
-mod legal_wave3;
+mod legal_owner_writes;
 #[cfg(any(
     feature = "legal-queue",
     feature = "legal-pdf-worker",
@@ -81,11 +81,11 @@ pub mod assets_page;
 #[cfg(all(feature = "private-field-api", feature = "existing-business"))]
 pub mod projects_page;
 #[cfg(feature = "private-field-api")]
-pub mod leave_r3;
+pub mod leave_requests;
 #[cfg(feature = "private-field-api")]
-pub mod expenses_r3;
+pub mod expenses_owner_commands;
 #[cfg(feature = "private-field-api")]
-pub mod overtime_r3;
+pub mod overtime_requests;
 #[cfg(feature = "private-field-api")]
 pub mod platform_layouts_r3;
 #[cfg(feature = "private-field-api")]
@@ -147,13 +147,13 @@ pub mod billing_stripe;
 #[cfg(feature = "existing-business")]
 pub mod beta_webhook;
 #[cfg(feature = "private-field-api")]
-pub mod billing_r3;
+pub mod billing_forecast;
 #[cfg(feature = "private-field-api")]
-pub mod attestation_r3;
+pub mod files_sanitization_attestation;
 #[cfg(feature = "private-field-api")]
-pub mod media_r3;
+pub mod media_publications;
 #[cfg(feature = "private-field-api")]
-pub mod account_r3;
+pub mod account_preferences;
 #[cfg(feature = "existing-business")]
 pub mod attachment_dispatcher_ports;
 #[cfg(feature = "existing-business")]
@@ -257,7 +257,7 @@ pub mod customer_portal_mode;
 #[cfg(feature = "existing-business")]
 pub mod customer_authority;
 #[cfg(feature = "existing-business")]
-pub mod customer_authority_wave3;
+pub mod customer_authority_owner_writes;
 #[cfg(feature = "existing-business")]
 pub mod customer_portal_invitation_worker;
 #[cfg(feature = "position-gpo-connector")]
@@ -314,11 +314,11 @@ pub mod manage_erpx;
 pub mod manufacturing;
 #[cfg(feature = "existing-business")]
 pub mod manufacturing_read;
-pub mod workflow_wave3;
+pub mod workflow_owner_writes;
 #[cfg(feature = "existing-business")]
 pub mod workflow_install;
 #[cfg(feature = "existing-business")]
-pub mod manufacturing_wave3;
+pub mod manufacturing_owner_writes;
 #[cfg(feature = "existing-business")]
 pub mod marketing;
 #[cfg(feature = "existing-business")]

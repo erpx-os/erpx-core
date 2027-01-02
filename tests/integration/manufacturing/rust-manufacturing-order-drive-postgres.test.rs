@@ -22,7 +22,7 @@ use erpx_platform_composition::manufacturing_order_commands::{
 use erpx_platform_composition::manufacturing_order_http::{
     ManufacturingOrderHttpTarget, manufacturing_order_http_router,
 };
-use erpx_platform_composition::manufacturing_wave3::ManufacturingProfileBackend;
+use erpx_platform_composition::manufacturing_owner_writes::ManufacturingProfileBackend;
 use erpx_planning_server::public::planning_command_http::{PlanningCommandHttpTarget, planning_command_router};
 use std::io::{Read, Write};
 use std::net::TcpStream;

@@ -32,7 +32,7 @@
 //!
 //! Lead integration line:
 //!
-//! `router = crate::leave_r3::mount(router, config, pools)?;`
+//! `router = crate::leave_requests::mount(router, config, pools)?;`
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;

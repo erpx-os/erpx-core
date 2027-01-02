@@ -630,7 +630,7 @@ pub fn mount(
         // registered exactly once. Partial coverage (a Holding without a
         // Company scope) keeps the GET+POST routers below, because
         // `media_r3::mount` requires exact coverage of every Holding.
-        crate::media_r3::register_assistant_targets(authority.view_targets())?;
+        crate::media_publications::register_assistant_targets(authority.view_targets())?;
         let routers =
             assistant_ask_router_for_holdings(authority.ask_targets()).map_err(|_| ERROR)?;
         Ok(router.merge(routers))

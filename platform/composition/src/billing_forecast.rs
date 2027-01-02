@@ -7,7 +7,7 @@
 //! already assembled Billing backend, so no owner SQL or session policy is
 //! duplicated here. Lead integration line:
 //!
-//! `router = crate::billing_r3::mount(router, config, pools)?;`
+//! `router = crate::billing_forecast::mount(router, config, pools)?;`
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;

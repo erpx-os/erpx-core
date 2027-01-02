@@ -5328,8 +5328,8 @@ pub fn mount(
     // Legal wf3a13 system planner: holdings/companies are only route keys; the
     // caller executes the returned statement on its own Holding unit.
     router = router.merge(
-        crate::legal_wave3::legal_wave3_system(
-            Arc::new(crate::legal_wave3::LegalWave3Planner),
+        crate::legal_owner_writes::legal_wave3_system(
+            Arc::new(crate::legal_owner_writes::LegalWave3Planner),
             config
                 .holdings
                 .iter()
@@ -5796,18 +5796,18 @@ pub fn mount(
     );
 
     // Billing R3: platform target + Holding forecast (authority-preserving slice).
-    router = crate::billing_r3::mount(router, config, pools)?;
+    router = crate::billing_forecast::mount(router, config, pools)?;
 
     // People & Payroll L02: leave summary + leave-request owner routes.
-    router = crate::leave_r3::mount(router, config, pools)?;
+    router = crate::leave_requests::mount(router, config, pools)?;
 
     // People & Payroll: native expenses owner routes (OC596 bridges).
-    router = crate::expenses_r3::mount(router, config, pools)?;
+    router = crate::expenses_owner_commands::mount(router, config, pools)?;
 
     // People & Payroll: native overtime reads (real Pg) + commands
     // (root create bound to Pg, gateway-pinned; command/eligibility arms
     // fail-closed until slices C/D land; see overtime_r3).
-    router = crate::overtime_r3::mount(router, config, pools)?;
+    router = crate::overtime_requests::mount(router, config, pools)?;
 
     // People & Payroll: people-core reads, DORMANT (no gateway pins).
     // pg_ports wires the same-owner subset; leave_administration stays None
@@ -5896,25 +5896,25 @@ pub fn mount(
     );
 
     // Files R3: sanitization attestation (authority-hardened per attestation-w25.md §6).
-    router = crate::attestation_r3::mount(router, config, pools)?;
+    router = crate::files_sanitization_attestation::mount(router, config, pools)?;
 
     // Files: media-publications GET/POST root (per-Holding publishers;
     // fails closed unmounted when MinIO env is unavailable).
-    router = crate::media_r3::mount_publications(router, config, pools)?;
+    router = crate::media_publications::mount_publications(router, config, pools)?;
 
     // Files: public publication content bytes (N491 prep; fails closed
     // unmounted when MinIO env is unavailable).
-    router = crate::media_r3::mount_public_content(router, config, pools)?;
+    router = crate::media_publications::mount_public_content(router, config, pools)?;
 
     // Files R3: media commands + profile-media byte read + assistant GET.
     // Full-coverage assistant backends are registered in `assistant::mount`
     // (run above); without registration only the assistant GET stays
     // unmounted here and every mount error fails boot. Partial coverage
     // keeps the assistant GET in `assistant::mount`; TS serves the rest.
-    router = crate::media_r3::mount(router, config, pools)?;
+    router = crate::media_publications::mount(router, config, pools)?;
 
     // Account R3: Holding-host account preferences read+write (Control pool).
-    router = crate::account_r3::mount(router, config, pools)?;
+    router = crate::account_preferences::mount(router, config, pools)?;
 
     // PMS night audit: day-close command (`night.start`/`night.resume`/
     // `night.step`; the owner application keeps `night.step` worker-only).

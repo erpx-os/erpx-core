@@ -13,7 +13,7 @@
 //!
 //! Lead integration lines:
 //! `lib.rs`: `#[cfg(feature = "private-field-api")] pub mod attestation_r3;`
-//! `native_lane_mounts.rs`: `router = crate::attestation_r3::mount(router, config, pools)?;`
+//! `native_lane_mounts.rs`: `router = crate::files_sanitization_attestation::mount(router, config, pools)?;`
 
 use crate::private_development_api::DevelopmentApiConfiguration;
 use axum::Router;

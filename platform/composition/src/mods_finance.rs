@@ -155,8 +155,8 @@ pub mod finance_zero_usage_bill_command;
 pub mod finance_journal_review;
 
 #[cfg(feature = "private-field-api")]
-#[path = "finance_root_r3.rs"]
-pub mod finance_root_r3;
+#[path = "finance_root_aggregate.rs"]
+pub mod finance_root_aggregate;
 
 #[cfg(feature = "existing-business")]
 #[path = "finance_owner_write.rs"]
