@@ -124,6 +124,14 @@ pub(super) async fn shared_brand_content(
     shared_private_content(state, slug, link_id, request, PrivateContentOwner::Brand).await
 }
 
+pub(super) async fn shared_inventory_content(
+    State(state): State<Arc<AttachmentReadHttpState>>,
+    Path((slug, link_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    shared_private_content(state, slug, link_id, request, PrivateContentOwner::Inventory).await
+}
+
 pub(super) async fn shared_generic_content(
     State(state): State<Arc<AttachmentReadHttpState>>,
     Path((slug, link_id)): Path<(String, String)>,
@@ -139,6 +147,7 @@ enum PrivateContentOwner {
     Incident,
     Ticket,
     Brand,
+    Inventory,
     Generic,
 }
 
@@ -191,6 +200,9 @@ async fn shared_private_content(
             PrivateContentOwner::Incident => target.backend.shared_incident_content(request).await,
             PrivateContentOwner::Ticket => target.backend.shared_ticket_content(request).await,
             PrivateContentOwner::Brand => target.backend.shared_brand_content(request).await,
+            PrivateContentOwner::Inventory => {
+                target.backend.shared_inventory_content(request).await
+            }
             PrivateContentOwner::Generic => target.backend.shared_generic_content(request).await,
         };
         reply?

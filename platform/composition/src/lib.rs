@@ -784,6 +784,8 @@ mod support_ticket_attachment_content;
 #[cfg(feature = "existing-business")]
 mod brand_attachment_content;
 #[cfg(feature = "existing-business")]
+mod inventory_attachment_content;
+#[cfg(feature = "existing-business")]
 pub mod staff_task_record_project_policy;
 #[cfg(feature = "existing-business")]
 pub mod staff_task_record_work_policy;

@@ -315,6 +315,7 @@ struct ContentByAttachmentSources {
     messaging_scheduled_release: Option<bool>,
     supplier_bill_scheduled_release: Option<bool>,
     talent_scheduled_release: Option<bool>,
+    inventory_scheduled_release: Option<bool>,
 }
 
 #[cfg(feature = "existing-business")]
@@ -351,6 +352,11 @@ impl HoldingWorkSourcePreparation for ContentByAttachmentSources {
                     connection, scheduled_release,
                 ).await?;
             }
+            if let Some(scheduled_release) = self.inventory_scheduled_release {
+                crate::inventory_attachment_content::lock_inventory_content_sources(
+                    connection, scheduled_release,
+                ).await?;
+            }
             crate::field_attachment_link_routing::lock_withdraw_link_routing_sources(connection).await
         })
     }
@@ -367,6 +373,25 @@ impl HoldingWorkSourcePreparation for BrandContentSources {
     fn prepare<'a>(&'a self, connection: &'a mut PgConnection) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
             crate::brand_attachment_content::lock_brand_content_sources(
+                connection,
+                self.scheduled_release,
+            ).await?;
+            crate::field_attachment_link_routing::lock_withdraw_link_routing_sources(connection).await
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+#[derive(Clone, Copy)]
+struct InventoryContentSources {
+    scheduled_release: bool,
+}
+
+#[cfg(feature = "existing-business")]
+impl HoldingWorkSourcePreparation for InventoryContentSources {
+    fn prepare<'a>(&'a self, connection: &'a mut PgConnection) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            crate::inventory_attachment_content::lock_inventory_content_sources(
                 connection,
                 self.scheduled_release,
             ).await?;
@@ -830,6 +855,8 @@ pub struct FilesService<C> {
     #[cfg(feature = "existing-business")]
     brand_content: Option<crate::brand_attachment_content::BrandAttachmentContentConfiguration>,
     #[cfg(feature = "existing-business")]
+    inventory_content: Option<crate::inventory_attachment_content::InventoryAttachmentContentConfiguration>,
+    #[cfg(feature = "existing-business")]
     support_ticket_content: Option<crate::support_ticket_attachment_content::SupportTicketAttachmentContentConfiguration>,
     #[cfg(feature = "existing-business")]
     generic_content_store: Option<Arc<crate::files_object_store::HoldingOriginalStore>>,
@@ -887,6 +914,8 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
             support_ticket_content: None,
             #[cfg(feature = "existing-business")]
             brand_content: None,
+            #[cfg(feature = "existing-business")]
+            inventory_content: None,
             #[cfg(feature = "existing-business")]
             generic_content_store: None,
             #[cfg(feature = "existing-business")]
@@ -967,6 +996,15 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         configuration: crate::brand_attachment_content::BrandAttachmentContentConfiguration,
     ) -> Self {
         self.brand_content = Some(configuration);
+        self
+    }
+
+    #[cfg(all(feature = "existing-business", feature = "private-field-api"))]
+    pub(crate) fn with_inventory_content(
+        mut self,
+        configuration: crate::inventory_attachment_content::InventoryAttachmentContentConfiguration,
+    ) -> Self {
+        self.inventory_content = Some(configuration);
         self
     }
 
@@ -3141,6 +3179,13 @@ fn generic_content_target(target_type: &str) -> bool {
                 | "expense_payment"
                 | "talent_candidate"
                 | "talent_offer"
+                | "stock_count"
+                | "inventory_stock_count"
+                | "stock_transfer"
+                | "inventory_transfer"
+                | "inventory_transit"
+                | "landed_cost"
+                | "inventory_lot"
         )
 }
 
@@ -3666,6 +3711,9 @@ struct ByAttachmentArgs<'a, C: Clock> {
     supplier_bill_config: Option<
         &'a crate::supplier_bill_attachment_content::SupplierBillAttachmentContentConfiguration,
     >,
+    inventory_config: Option<
+        &'a crate::inventory_attachment_content::InventoryAttachmentContentConfiguration,
+    >,
     project_company: Option<&'a CompanyId>,
     project_store: Option<&'a LocalOriginalStore>,
     project_context_missing: bool,
@@ -3707,6 +3755,7 @@ async fn read_attachment_content_by_attachment<C: Clock + Send + Sync>(
         messaging_config,
         talent_config,
         supplier_bill_config,
+        inventory_config,
         project_company,
         project_store,
         project_context_missing,
@@ -3873,6 +3922,33 @@ async fn read_attachment_content_by_attachment<C: Clock + Send + Sync>(
                 Some(config) => {
                     match crate::supplier_bill_attachment_content::read_supplier_bill_link_content(
                         crate::supplier_bill_attachment_content::SupplierBillLinkRead {
+                            connection: &mut *connection,
+                            current,
+                            company,
+                            config,
+                            clock,
+                            link_id: &link_id,
+                            variant,
+                            expected_attachment: Some(&expected),
+                        },
+                    )
+                    .await?
+                    {
+                        Ok(Some(reply)) => return Ok(Ok(reply)),
+                        Ok(None) => {}
+                        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                            return Ok(Err(error));
+                        }
+                        Err(error) => denial = Some(error),
+                    }
+                }
+                None => denial = Some(unavailable()),
+            },
+            "stock_count" | "inventory_stock_count" | "stock_transfer" | "inventory_transfer"
+            | "inventory_transit" | "landed_cost" | "inventory_lot" => match inventory_config {
+                Some(config) => {
+                    match crate::inventory_attachment_content::read_inventory_link_content(
+                        crate::inventory_attachment_content::InventoryLinkRead {
                             connection: &mut *connection,
                             current,
                             company,
@@ -4279,6 +4355,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             let holding = self.service.configuration.holding.clone();
             let link_id = request.link_id.to_owned();
             let brand_content_enabled = self.service.brand_content.is_some();
+            let inventory_content_enabled = self.service.inventory_content.is_some();
             self.service.authorizer.execute_with_sources_deferred(
                 request.host,
                 inbound.into_proof(),
@@ -4321,6 +4398,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                                     Some("support_incident") => "support-incident",
                                     Some("support_ticket") => "support-ticket",
                                     Some("holding_brand" | "branch_brand" | "company_storefront_brand") if brand_content_enabled => "brand",
+                                    Some("stock_count" | "inventory_stock_count" | "stock_transfer" | "inventory_transfer" | "inventory_transit" | "landed_cost" | "inventory_lot") if inventory_content_enabled => "inventory",
                                     _ => "generic",
                                 }
                             }
@@ -4825,6 +4903,71 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
     }
 
     #[cfg(feature = "existing-business")]
+    fn shared_inventory_content<'a>(
+        &'a self,
+        request: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        Box::pin(async move {
+            use erpx_files_server::public::attachment_content::ContentVariant;
+            use erpx_identity_access_server::public::{
+                account_inbound_http::CapturedHoldingMutation,
+                effective_authority::WorkPermissionRequirement,
+            };
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
+            let config = self.service.inventory_content.clone().ok_or_else(unavailable)?;
+            let holding = self.service.configuration.holding.clone();
+            let clock = self.service.clock.clone();
+            let link_id = request.link_id.to_owned();
+            let expected_attachment = unique_request_header(
+                request.headers, "x-erpx-inventory-attachment-id",
+            )?.map(crate::supplier_bill_attachment_content::decode_attachment_id).transpose()?;
+            let variant = ContentVariant::parse(request.variant)?;
+            self.service.authorizer.execute_with_sources_deferred(
+                request.host,
+                inbound.into_proof(),
+                move || selection.resolve_rendered_read(),
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "files".into(),
+                    api: true,
+                },
+                InventoryContentSources { scheduled_release: config.scheduled_release },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let config = config.clone();
+                    let clock = clock.clone();
+                    let link_id = link_id.clone();
+                    let expected_attachment = expected_attachment.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding {
+                            return Err(scope().into());
+                        }
+                        let company = &current.selection().workspace().company_id;
+                        crate::inventory_attachment_content::read_inventory_link_content(
+                            crate::inventory_attachment_content::InventoryLinkRead {
+                                connection,
+                                current,
+                                company,
+                                config: &config,
+                                clock: clock.as_ref(),
+                                link_id: &link_id,
+                                variant,
+                                expected_attachment: expected_attachment.as_ref(),
+                            },
+                        ).await
+                    })
+                },
+            ).await.map_err(business)?
+        })
+    }
+
+    #[cfg(feature = "existing-business")]
     fn shared_generic_content<'a>(
         &'a self,
         request: AttachmentContentHttpByLinkRequest<'a>,
@@ -4988,6 +5131,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
             let messaging_config = self.service.messaging_content.clone();
             let talent_config = self.service.talent_content.clone();
             let supplier_bill_config = self.service.supplier_bill_content.clone();
+            let inventory_config = self.service.inventory_content.clone();
             let project_company = self
                 .service
                 .project_bind
@@ -5006,6 +5150,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                 && messaging_config.is_none()
                 && talent_config.is_none()
                 && supplier_bill_config.is_none()
+                && inventory_config.is_none()
                 && project_company.is_none()
                 && generic_store.is_none()
             {
@@ -5034,6 +5179,9 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                 supplier_bill_scheduled_release: supplier_bill_config
                     .as_ref()
                     .map(|config| config.scheduled_release),
+                inventory_scheduled_release: inventory_config
+                    .as_ref()
+                    .map(|config| config.scheduled_release),
             };
             let variant = ContentVariant::parse(request.variant)?;
 
@@ -5057,6 +5205,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                     let messaging_config = messaging_config.clone();
                     let talent_config = talent_config.clone();
                     let supplier_bill_config = supplier_bill_config.clone();
+                    let inventory_config = inventory_config.clone();
                     let project_company = project_company.clone();
                     let project_store = project_store.clone();
                     let generic_store = generic_store.clone();
@@ -5078,6 +5227,7 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                             messaging_config: messaging_config.as_ref(),
                             talent_config: talent_config.as_ref(),
                             supplier_bill_config: supplier_bill_config.as_ref(),
+                            inventory_config: inventory_config.as_ref(),
                             project_company: project_company.as_ref(),
                             project_store: project_store.as_deref(),
                             project_context_missing,

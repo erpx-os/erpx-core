@@ -5034,6 +5034,356 @@ async fn mounted_shared_brand_content_reads_verified_bytes_and_audits() {
 
 #[cfg(feature = "files-scan-worker")]
 #[tokio::test]
+async fn mounted_shared_inventory_content_reads_verified_bytes_and_audits() {
+    use erpx_files_server::public::malware_scanner::{ClamAvConfig, ClamAvScanner, MalwareVerdict};
+    use erpx_platform_shared_server::public::Clock;
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::{os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
+
+    const ORIGINAL: &[u8] = include_bytes!("../../../fixtures/files/preview/png-alpha.input");
+    const PREVIEW: &[u8] = include_bytes!("../../../fixtures/files/preview/png-alpha.webp");
+    const VERSION: &str = "00000000-0000-0000-0000-000000000001";
+    const ORIGINAL_KEY: &str = "mounted-inv-original";
+    const PREVIEW_KEY: &str = "mounted-inv-preview";
+
+    account::with_system(|system| async move {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        system.scenario.clock.0.store(now, std::sync::atomic::Ordering::SeqCst);
+        let prepared = finance_facts::setup_with_finance(system, false).await;
+        let db = prepared.system.holdings[0].raw();
+        let clock = &prepared.system.scenario.clock;
+        let root = tempfile::tempdir().unwrap();
+        let objects = root.path().join("objects");
+        let compute = root.path().join("compute");
+        std::fs::DirBuilder::new().mode(0o700).create(&objects).unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(&compute).unwrap();
+        let required = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} required"));
+        let socket = required("ERPX_CLAMD_SOCKET");
+        let definitions = required("ERPX_CLAMAV_DATABASE_DIR");
+        let scanner = ClamAvScanner::new(ClamAvConfig {
+            socket: PathBuf::from(&socket),
+            database_directory: PathBuf::from(&definitions),
+            maximum_definition_age: Duration::from_secs(7 * 86400),
+            command_timeout: Duration::from_secs(5),
+            scan_timeout: Duration::from_secs(30),
+            concurrent_scans: 1,
+        }).unwrap();
+        let put = |key: &str, bytes: &[u8]| {
+            let directory = objects.join(hex::encode(Sha256::digest(key.as_bytes())));
+            std::fs::DirBuilder::new().mode(0o700).create(&directory).unwrap();
+            let path = directory.join(VERSION);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::write(
+                directory.join("current.json"),
+                serde_json::to_vec(&json!({
+                    "key":key, "version":VERSION, "size":bytes.len(),
+                    "etag":hex::encode(Sha256::digest(bytes)),
+                })).unwrap(),
+            ).unwrap();
+            path
+        };
+        let original_scan = scanner.scan(ORIGINAL, clock.as_ref()).await.unwrap();
+        let preview_scan = scanner.scan(PREVIEW, clock.as_ref()).await.unwrap();
+        assert_eq!(original_scan.verdict, MalwareVerdict::Clean);
+        assert_eq!(preview_scan.verdict, MalwareVerdict::Clean);
+        put(ORIGINAL_KEY, ORIGINAL);
+        put(PREVIEW_KEY, PREVIEW);
+
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,status) \
+                 VALUES('mounted-inv-branch','branch','mounted-inv-branch','Inventory branch','company','company','active'), \
+                       ('mounted-inv-other-branch','branch','mounted-inv-other-branch','Other branch','company','company','active'); \
+               INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) \
+                 VALUES('*','mounted_inventory_reviewer','Inventory reviewer',false,1,'active'); \
+               INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+                 VALUES('*','mounted_inventory_reviewer',1,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"inventory.read\",\"module.inventory.read\"]','[]','[\"holding\"]','fixture',0); \
+               UPDATE assignments SET role='mounted_inventory_reviewer' WHERE id='finance-fixture-b'; \
+               INSERT INTO commerce_products(id,company_id,sku,name,status,default_uom,category_id,created_at,updated_at) \
+                 VALUES('mounted-inv-widget','company','SKU-INV','Widget','active','unit','cat-general',0,0) ON CONFLICT DO NOTHING; \
+               INSERT INTO warehouses(id,company_id,code,name,product_id,branch_id,kind,status,created_at,updated_at) VALUES \
+                 ('mounted-inv-wh1','company','WH-INV-1','Inventory Warehouse 1','mounted-inv-widget','mounted-inv-branch','owned','active',0,0), \
+                 ('mounted-inv-wh2','company','WH-INV-2','Inventory Warehouse 2','mounted-inv-widget','mounted-inv-branch','owned','active',0,0) ON CONFLICT DO NOTHING; \
+               INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,status,expected_total_qty,counted_total_qty,variance_total_qty,created_by,created_at,updated_at,transfer_contact_id,quality_holds_snapshot) VALUES \
+                 ('mounted-inv-count-1','company','mounted-inv-branch','mounted-inv-wh1','counted',10,10,0,'fixture-a',0,0,'contact-1','[]'), \
+                 ('mounted-inv-count-2','company','mounted-inv-branch','mounted-inv-wh1','counted',10,10,0,'fixture-a',0,0,'contact-1','[]'); \
+               INSERT INTO inventory_count_lines(id,company_id,count_id,product_id,expected_qty,counted_qty,variance_qty,unit_cost_cents,created_at,updated_at) VALUES \
+                 ('mounted-inv-count-line-1','company','mounted-inv-count-1','mounted-inv-widget',10,10,0,500,0,0), \
+                 ('mounted-inv-count-line-2','company','mounted-inv-count-2','mounted-inv-widget',10,10,0,500,0,0); \
+               INSERT INTO inventory_count_lot_lines(id,company_id,count_id,count_line_id,product_id,batch_no,expected_qty,counted_qty,variance_qty,created_at,updated_at) VALUES \
+                 ('mounted-inv-count-lot-1','company','mounted-inv-count-1','mounted-inv-count-line-1','mounted-inv-widget','BATCH-1',10,10,0,0,0), \
+                 ('mounted-inv-count-lot-2','company','mounted-inv-count-2','mounted-inv-count-line-2','mounted-inv-widget','BATCH-1',10,10,0,0,0); \
+               INSERT INTO inventory_stock(id,company_id,warehouse_id,product_id,batch_no,quantity_on_hand,unit_cost_cents,status,created_at,updated_at) \
+                 VALUES('mounted-inv-stock-1','company','mounted-inv-wh1','mounted-inv-widget','BATCH-1',100,500,'available',0,0); \
+               INSERT INTO inventory_transfers(id,company_id,type,status,source_kind,source_warehouse_id,destination_kind,destination_warehouse_id,contact_id,source_branch_id,destination_branch_id,expected_total_qty,created_by,created_at,updated_at,heading_version,posting_journal_id) \
+                 VALUES('mounted-inv-transfer-1','company','transfer','in_transit','warehouse','mounted-inv-wh1','warehouse','mounted-inv-wh2','contact-1','mounted-inv-branch','mounted-inv-branch',10,'fixture-a',0,0,3,NULL); \
+               INSERT INTO inventory_transfer_lines(id,company_id,transfer_id,product_id,stock_id,batch_no,quantity,unit_cost_cents,created_at,updated_at) \
+                 VALUES('mounted-inv-transfer-line-1','company','mounted-inv-transfer-1','mounted-inv-widget','mounted-inv-stock-1','BATCH-1',10,500,0,0); \
+               INSERT INTO inventory_lots(id,company_id,product_id,batch_no,expiry_date_ms,status,created_at,updated_at) \
+                 VALUES('mounted-inv-lot-1','company','mounted-inv-widget','BATCH-LOT',4102444800000,'available',0,0); \
+               INSERT INTO commerce_orders(id,company_id,customer_id,channel,status,subtotal_cents,tax_cents,total_cents,created_by,created_at,updated_at,branch_id,version) \
+                 VALUES('mounted-inv-order-1','company','customer-1','direct','fulfilling',2000,0,2000,'fixture-a',0,0,'mounted-inv-branch',1); \
+               INSERT INTO commerce_order_lines(id,company_id,order_id,line_no,product_id,quantity,unit_price_cents,tax_cents,total_cents,created_at,updated_at,branch_id) \
+                 VALUES('mounted-inv-order-line-1','company','mounted-inv-order-1',1,'mounted-inv-widget',2,1000,0,2000,0,0,'mounted-inv-branch'); \
+               INSERT INTO commerce_fulfillments(id,company_id,order_id,status,failure_count,created_at,updated_at,branch_id,ship_to_contact_id) \
+                 VALUES('mounted-inv-receipt-1','company','mounted-inv-order-1','shipped',0,0,0,'mounted-inv-branch','contact-1'); \
+               INSERT INTO commerce_fulfillment_lines(id,company_id,fulfillment_id,order_line_id,quantity,unit_price_cents,created_at,updated_at) \
+                 VALUES('mounted-inv-receipt-line-1','company','mounted-inv-receipt-1','mounted-inv-order-line-1',2,1000,0,0); \
+               INSERT INTO third_party_warehouses(id,company_id,code,name,kind,status,created_at,updated_at) \
+                 VALUES('mounted-inv-3pw-1','company','3PW-INV','External WH','third_party','active',0,0); \
+               INSERT INTO inventory_landed_costs(id,company_id,receipt_id,warehouse_id,credit_account_id,total_cost_cents,allocated_cents,status,created_by,created_at,updated_at,version) \
+                 VALUES('mounted-inv-cost-1','company','mounted-inv-receipt-1','mounted-inv-wh1','cash',2000,0,'draft','fixture-a',0,0,1); \
+               INSERT INTO inventory_landed_cost_lines(id,company_id,landed_cost_id,receipt_line_id,product_id,quantity,unit_cost_cents,line_cost_cents,created_at,updated_at) \
+                 VALUES('mounted-inv-cost-line-1','company','mounted-inv-cost-1','mounted-inv-receipt-line-1','mounted-inv-widget',1,100,100,0,0);",
+        ).execute(db).await.unwrap();
+        for (suffix, target, id, purpose, kind, reference, company) in [
+            ("stock-count", "stock_count", "mounted-inv-count-1", "evidence", "count_evidence", "count-lines", "company"),
+            ("inventory-stock-count", "inventory_stock_count", "mounted-inv-count-2", "evidence", "count_evidence", "count-lines", "company"),
+            ("stock-transfer", "stock_transfer", "mounted-inv-transfer-1", "evidence", "transfer_evidence", "transfer-lines", "company"),
+            ("inventory-transfer", "inventory_transfer", "mounted-inv-transfer-1", "evidence", "transfer_evidence", "transfer-lines", "company"),
+            ("inventory-transit", "inventory_transit", "mounted-inv-transfer-1", "evidence", "transfer_evidence", "transfer-lines", "company"),
+            ("landed-cost", "landed_cost", "mounted-inv-cost-1", "evidence", "landed_cost_evidence", "landed-cost-lines", "company"),
+            ("inventory-lot", "inventory_lot", "mounted-inv-lot-1", "evidence", "lot_evidence", "lot", "company"),
+            ("foreign", "inventory_transit", "mounted-inv-transfer-1", "evidence", "transfer_evidence", "transfer-lines", "foreign"),
+        ] {
+            let upload = format!("mounted-inv-upload-{suffix}");
+            let source = format!("mounted-inv-source-{suffix}");
+            let set = format!("mounted-inv-set-{suffix}");
+            let link = format!("mounted-inv-link-{suffix}");
+            let original = format!("{ORIGINAL_KEY}-{suffix}");
+            let preview = format!("{PREVIEW_KEY}-{suffix}");
+            put(&original, ORIGINAL);
+            put(&preview, PREVIEW);
+            sqlx::query(
+                "INSERT INTO upload_intents(id,company_id,owner_type,owner_id,purpose,original_name,media_type, \
+                  declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,'inventory proof.png','image/png',$6,$1,'ready','fixture-a',4102444800000,0,0)",
+            ).bind(&upload).bind(company).bind(target).bind(id).bind(purpose)
+                .bind(ORIGINAL.len() as i64).execute(db).await.unwrap();
+            sqlx::query(
+                "INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision, \
+                  original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type, \
+                  source_state,scanned_at,scanner_definition_at,preview_object_key,preview_bytes,preview_checksum_sha256,preview_media_type) \
+                 VALUES($1,$2,$3,$4,$5,$6,1,'inventory proof.png','image/png',$7,$8,'fixture-a',0,$9,'image/png', \
+                   'available',$10,$11,$12,$13,$14,'image/webp')",
+            ).bind(&source).bind(&upload).bind(target).bind(id).bind(purpose).bind(original)
+                .bind(ORIGINAL.len() as i64).bind(hex::encode(Sha256::digest(ORIGINAL))).bind(company)
+                .bind(clock.now().get()).bind(original_scan.readiness.definition_updated_at.get())
+                .bind(preview).bind(PREVIEW.len() as i64).bind(hex::encode(Sha256::digest(PREVIEW)))
+                .execute(db).await.unwrap();
+            sqlx::query(
+                "INSERT INTO attachment_sets(id,company_id,branch_id,target_type,target_id,component_kind,component_ref,purpose_key, \
+                  expected_target_version,policy_version,classification,audience_json,state,created_by,created_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,1,'internal','{}','draft','fixture-a',0,0)",
+            ).bind(&set).bind(company)
+                .bind((company == "company").then_some("mounted-inv-branch"))
+                .bind(target).bind(id).bind(kind).bind(reference).bind(purpose)
+                .execute(db).await.unwrap();
+            sqlx::query(
+                "INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at,bound_at,binding_type,binding_id) \
+                 VALUES($1,$2,$3,'bound','fixture-a',0,4102444800000,1,'publication',$1)",
+            ).bind(link).bind(set).bind(source).execute(db).await.unwrap();
+        }
+
+        let mut config = document(&prepared.system).await;
+        config["financeJournalReads"] = json!([{"holdingId":"h001","companyId":"company"}]);
+        config["fieldServiceReads"] = json!([{"holdingId":"h001","companyId":"company"}]);
+        config["fieldAttachmentLinks"] = json!([{"holdingId":"h001","mode":"enabled"}]);
+        config["fieldAttachmentBinds"] = json!([{"holdingId":"h001","mode":"enabled"}]);
+        config["fieldFilesPolicy"] = json!({"mode":"enabled","uploadsFrozen":false});
+        config["fieldFilesProviders"] = json!({"targets":[{
+            "holdingId":"h001", "companyId":"company", "filesBinding":"HOLDING_H001_FILES",
+            "filesRoot":objects, "temporaryRoot":compute, "previewBinary":required("ERPX_FILES_PREVIEW_BIN"),
+            "heifConvert":required("ERPX_HEIF_CONVERT"), "pdftoppm":required("ERPX_PDFTOPPM_BIN"),
+            "clamavSocket":socket, "clamavDatabaseDirectory":definitions,
+            "maximumDefinitionAgeMs":604800000, "commandTimeoutMs":5000, "scanTimeoutMs":30000,
+            "concurrentScans":1
+        }]});
+        let runtime = assemble_development_api(
+            DevelopmentApiConfiguration::parse(&config.to_string()).unwrap(),
+            clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        ).await.unwrap();
+        let router = runtime.router();
+        check_and_close(runtime, async {
+            const DIRECT: &str = "shared-inventory-content";
+            const SHARED: &str = "shared-link-content";
+            const OWNER_HEADER: &str = "x-erpx-link-content-owner";
+            let request = |route: &str, link: &str, variant: &str, signed: bool, public: bool| {
+                let mut request = Request::builder()
+                    .uri(format!("/api/v1/holdings/acme/attachment-links/mounted-inv-link-{link}/{route}?variant={variant}"))
+                    .header("host", "acme.example.test")
+                    .header("x-erpx-context-company", "company")
+                    .header("x-erpx-context-assignment", "finance-fixture-b")
+                    .header("x-erpx-context-revision", "7")
+                    .header("x-erpx-context-assignment-version", "3");
+                if signed {
+                    request = request.header("cookie", format!("__Host-erpx-product={}", prepared.reviewer_token.expose()));
+                }
+                if public {
+                    request = request.header("x-erpx-api-transport", "public");
+                }
+                request.body(Body::empty()).unwrap()
+            };
+            let read = |route, link, variant| request(route, link, variant, true, false);
+            let check_error = |response: axum::response::Response, expected, code: &'static str| async move {
+                let actual = response.status();
+                let body = to_bytes(response.into_body(), 65536).await.unwrap();
+                assert_eq!(actual, expected, "{}", String::from_utf8_lossy(&body));
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["error"]["code"], code, "{body}");
+            };
+            let enforced = std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").as_deref() == Ok("enforced");
+            if enforced {
+                let denied = router.clone().oneshot(read(DIRECT, "stock-count", "original")).await.unwrap();
+                check_error(denied, StatusCode::FORBIDDEN, "PACKAGE_REQUIRED").await;
+                let allowed: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-stock-count' AND outcome='allowed'")
+                    .fetch_one(db).await.unwrap();
+                assert_eq!(allowed, 0);
+                let denied_count: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-stock-count' AND outcome='denied'")
+                    .fetch_one(db).await.unwrap();
+                assert_eq!(denied_count, 1);
+            }
+            sqlx::query(
+                "INSERT INTO company_package_grants(company_id,package_id,state,version,starts_at,ends_at,updated_at) \
+                 VALUES('company','supply','active',1,0,NULL,$1),('company','supply-advanced','active',1,0,NULL,$1)",
+            ).bind(now).execute(db).await.unwrap();
+            sqlx::query(
+                "INSERT INTO company_package_grant_events(id,company_id,package_id,event_kind,from_state,to_state,reason,request_hash,actor_id,created_at) VALUES \
+                 ('mounted-inv-grant-event-supply','company','supply','granted',NULL,'active','test','mounted-inv-hash-supply','fixture-a',$1), \
+                 ('mounted-inv-grant-event-advanced','company','supply-advanced','granted',NULL,'active','test','mounted-inv-hash-advanced','fixture-a',$1)",
+            ).bind(now).execute(db).await.unwrap();
+            for suffix in ["stock-count", "inventory-stock-count", "stock-transfer", "inventory-transfer", "inventory-transit", "landed-cost", "inventory-lot"] {
+                let link_id = format!("mounted-inv-link-{suffix}");
+                for door in ["direct", "shared", "canonical"] {
+                    let variant = "original";
+                    let uri = if door == "canonical" {
+                        format!("/api/v1/holdings/acme/attachments/mounted-inv-source-{suffix}/content?variant={variant}")
+                    } else {
+                        let route = if door == "direct" { DIRECT } else { SHARED };
+                        format!("/api/v1/holdings/acme/attachment-links/{link_id}/{route}?variant={variant}")
+                    };
+                    let request = Request::builder()
+                        .uri(uri)
+                        .header("host", "acme.example.test")
+                        .header("x-erpx-context-company", "company")
+                        .header("x-erpx-context-assignment", "finance-fixture-b")
+                        .header("x-erpx-context-revision", "7")
+                        .header("x-erpx-context-assignment-version", "3")
+                        .header("cookie", format!("__Host-erpx-product={}", prepared.reviewer_token.expose()))
+                        .body(Body::empty()).unwrap();
+                    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id=$1 AND outcome='allowed'")
+                        .bind(&link_id).fetch_one(db).await.unwrap();
+                    let response = router.clone().oneshot(request).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::OK, "{door} {suffix}");
+                    assert_eq!(response.headers()["content-type"], "image/png");
+                    if door == "shared" {
+                        assert_eq!(response.headers()[OWNER_HEADER], "inventory");
+                    }
+                    let body = to_bytes(response.into_body(), 1048576).await.unwrap();
+                    assert_eq!(&body[..], ORIGINAL, "{door} {suffix}");
+                    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id=$1 AND outcome='allowed'")
+                        .bind(&link_id).fetch_one(db).await.unwrap();
+                    assert_eq!(after, before + 1, "{door} {suffix}");
+                }
+            }
+            for route in [DIRECT, SHARED] {
+                let response = router.clone().oneshot(read(route, "inventory-transit", "preview")).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK, "{route}");
+                assert_eq!(response.headers()["content-type"], "image/webp");
+                let body = to_bytes(response.into_body(), 1048576).await.unwrap();
+                assert_eq!(&body[..], PREVIEW, "{route}");
+            }
+            sqlx::query(
+                "UPDATE company_package_grants SET state='draining', version=version+1, updated_at=$1 \
+                 WHERE company_id='company' AND package_id IN ('supply','supply-advanced')",
+            ).bind(now).execute(db).await.unwrap();
+            let response = router.clone().oneshot(read(DIRECT, "inventory-transit", "original")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 1048576).await.unwrap();
+            assert_eq!(&body[..], ORIGINAL);
+            for route in [DIRECT, SHARED] {
+                for link in ["foreign", "missing"] {
+                    let response = router.clone().oneshot(read(route, link, "original")).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+                    assert!(response.headers().get(OWNER_HEADER).is_none());
+                }
+                for (signed, public, expected) in [
+                    (false, false, StatusCode::UNAUTHORIZED),
+                    (true, true, StatusCode::NOT_FOUND),
+                ] {
+                    let response = router.clone().oneshot(request(route, "inventory-transit", "original", signed, public)).await.unwrap();
+                    assert_eq!(response.status(), expected);
+                    assert!(response.headers().get(OWNER_HEADER).is_none());
+                }
+            }
+            let mut disabled = read(SHARED, "inventory-transit", "original");
+            disabled.headers_mut().insert("x-erpx-inventory-link-disabled",
+                axum::http::HeaderValue::from_static("1"));
+            let response = router.clone().oneshot(disabled).await.unwrap();
+            assert_eq!(response.headers()[OWNER_HEADER], "inventory");
+            check_error(response, StatusCode::NOT_FOUND, "ATTACHMENTS_DISABLED").await;
+            let mut drift = read(DIRECT, "inventory-transit", "original");
+            drift.headers_mut().insert("x-erpx-inventory-attachment-id",
+                axum::http::HeaderValue::from_static("different-source"));
+            let before: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-inventory-transit'")
+                .fetch_one(db).await.unwrap();
+            check_error(router.clone().oneshot(drift).await.unwrap(),
+                StatusCode::CONFLICT, "INVENTORY_FILE_READ_CHANGED").await;
+            let after: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-inventory-transit'")
+                .fetch_one(db).await.unwrap();
+            assert_eq!(after, before);
+            if enforced {
+            let mut scoped = read(DIRECT, "stock-count", "original");
+            scoped.headers_mut().insert("x-erpx-workspace-branch",
+                axum::http::HeaderValue::from_static("mounted-inv-other-branch"));
+            let denied_before: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-stock-count' AND outcome='denied'")
+                .fetch_one(db).await.unwrap();
+            check_error(router.clone().oneshot(scoped).await.unwrap(),
+                StatusCode::NOT_FOUND, "COUNT_NOT_FOUND").await;
+            let denied_after: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-stock-count' AND outcome='denied'")
+                .fetch_one(db).await.unwrap();
+            assert_eq!(denied_after, denied_before + 1);
+            }
+            sqlx::raw_sql(
+                "CREATE OR REPLACE FUNCTION mounted_inv_drift() RETURNS trigger AS $$ \
+                   BEGIN UPDATE warehouses SET name='mutated' WHERE id='mounted-inv-wh1'; RETURN NEW; END; \
+                 $$ LANGUAGE plpgsql; \
+                 CREATE CONSTRAINT TRIGGER mounted_inv_drift_trigger AFTER INSERT ON attachment_access_events \
+                   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW \
+                   WHEN (NEW.outcome='allowed' AND NEW.link_id='mounted-inv-link-inventory-transit') \
+                   EXECUTE FUNCTION mounted_inv_drift();",
+            ).execute(db).await.unwrap();
+            let before: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-inventory-transit' AND outcome='allowed'")
+                .fetch_one(db).await.unwrap();
+            check_error(router.clone().oneshot(read(DIRECT, "inventory-transit", "original")).await.unwrap(),
+                StatusCode::CONFLICT, "INVENTORY_FILE_READ_CHANGED").await;
+            let warehouse_name: String = sqlx::query_scalar("SELECT name FROM warehouses WHERE id='mounted-inv-wh1'")
+                .fetch_one(db).await.unwrap();
+            assert_eq!(warehouse_name, "Inventory Warehouse 1");
+            let after: i64 = sqlx::query_scalar("SELECT count(*) FROM attachment_access_events WHERE link_id='mounted-inv-link-inventory-transit' AND outcome='allowed'")
+                .fetch_one(db).await.unwrap();
+            assert_eq!(after, before);
+            sqlx::raw_sql(
+                "DROP TRIGGER mounted_inv_drift_trigger ON attachment_access_events; DROP FUNCTION mounted_inv_drift();",
+            ).execute(db).await.unwrap();
+            let generic = Request::builder()
+                .uri("/api/v1/holdings/acme/attachment-links/mounted-inv-link-inventory-transit/content?variant=original")
+                .header("host", "acme.example.test")
+                .header("x-erpx-context-company", "company")
+                .header("x-erpx-context-assignment", "finance-fixture-b")
+                .header("x-erpx-context-revision", "7")
+                .header("x-erpx-context-assignment-version", "3")
+                .header("cookie", format!("__Host-erpx-product={}", prepared.reviewer_token.expose()))
+                .body(Body::empty()).unwrap();
+            check_error(router.clone().oneshot(generic).await.unwrap(),
+                StatusCode::NOT_FOUND, "ATTACHMENT_LINK_NOT_FOUND").await;
+        }).await;
+    }).await;
+}
+
+#[cfg(feature = "files-scan-worker")]
+#[tokio::test]
 async fn mounted_shared_incident_content_reads_verified_bytes_and_audits() {
     use erpx_files_server::public::malware_scanner::{ClamAvConfig, ClamAvScanner, MalwareVerdict};
     use erpx_platform_shared_server::public::Clock;

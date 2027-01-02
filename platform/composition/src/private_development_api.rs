@@ -16078,6 +16078,33 @@ async fn assemble_checked(
                     },
                 );
                 files_service = files_service.with_generic_content_store(store.clone());
+                files_service = files_service.with_inventory_content(
+                    crate::inventory_attachment_content::InventoryAttachmentContentConfiguration {
+                        store: store.clone(),
+                        catalogue: catalogue.clone(),
+                        mode: match crate::work_probe::package_mode(
+                            "ERPX_COMMERCE_PACKAGE_ENFORCEMENT",
+                        ) {
+                            Ok(
+                                erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled,
+                            ) => Ok(
+                                erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Disabled,
+                            ),
+                            Ok(
+                                erpx_commercial_server::public::purchases::PackageEnforcementMode::Shadow,
+                            ) => Ok(
+                                erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Shadow,
+                            ),
+                            Ok(
+                                erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced,
+                            ) => Ok(
+                                erpx_inventory_server::public::flow_purchase_guard::InventoryEnforcementMode::Enforced,
+                            ),
+                            Err(error) => Err(error),
+                        },
+                        scheduled_release: config.environment != "development",
+                    },
+                );
                 files_service = files_service.with_supplier_bill_content(
                     crate::supplier_bill_attachment_content::SupplierBillAttachmentContentConfiguration {
                         store,

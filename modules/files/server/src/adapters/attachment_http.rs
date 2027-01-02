@@ -321,6 +321,12 @@ pub trait AttachmentReadHttpBackend: Send + Sync {
     ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
         Box::pin(async { Err(content_unavailable()) })
     }
+    fn shared_inventory_content<'a>(
+        &'a self,
+        _: AttachmentContentHttpByLinkRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, Option<AttachmentContentHttpReply>> {
+        Box::pin(async { Err(content_unavailable()) })
+    }
     /// Generic (non-Project, non-specialized) link content. Return `None`
     /// only when no native Generic authority is mounted behind this seam or
     /// the link is outside the Generic owner; the router maps `None` to
@@ -1219,6 +1225,9 @@ fn routes(
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-brand-content",
             get(shared_content::shared_brand_content),
+        ).route(
+            "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-inventory-content",
+            get(shared_content::shared_inventory_content),
         ).route(
             "/api/v1/holdings/{holding_slug}/attachment-links/{link_id}/shared-generic-content",
             get(shared_content::shared_generic_content),
