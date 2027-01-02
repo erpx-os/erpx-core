@@ -2,12 +2,18 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use super::client_config::{default_base, live_config, setting};
+use super::client_config::{default_base, live_config, origin_of, setting};
 use super::company_selector::stored_company_selector;
 use super::{
-    blocked_transport, client_transport, held_context, pct_decode, projects_bytes,
-    record_id_ok, with_selector_header,
+    Live, blocked_transport, client_transport, held_context, learn_upload_ok, pct_decode,
+    record_id_ok, upload_segment_ok, with_selector_header,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::visit_download_dir;
+
+#[cfg(target_arch = "wasm32")]
+use super::recruit_xhr_text;
 
 #[derive(Clone)]
 pub(super) struct ProjectsPort(pub(super) Arc<dyn erpx_projects_product_ui::ProjectsPort>);
@@ -2101,5 +2107,172 @@ pub(super) fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                 },
             }
         }
+    }
+}
+
+pub(super) fn evidence_upload_ok(base: &str, url: &str) -> bool {
+    learn_upload_ok(base, url)
+}
+
+pub(super) struct ProjectsBytes {
+    pub(super) inner: Live,
+    pub(super) base: String,
+}
+
+pub(super) fn project_attachment_download_ok(base: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if url.is_empty()
+        || url.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || ch == '\\' || ch == '@' || ch == '#'
+        })
+    {
+        return false;
+    }
+    let path = url
+        .strip_suffix("?variant=original")
+        .or_else(|| url.strip_suffix("?variant=preview"));
+    let Some(path) = path else {
+        return false;
+    };
+    let rest = if base.is_empty() {
+        path
+    } else {
+        let Some(rest) = path.strip_prefix(base) else {
+            return false;
+        };
+        if origin_of(path) != origin_of(base) {
+            return false;
+        }
+        rest
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    parts.len() == 10
+        && parts[0].is_empty()
+        && parts[1] == "api"
+        && parts[2] == "v1"
+        && parts[3] == "holdings"
+        && parts[5] == "projects"
+        && parts[7] == "attachment-links"
+        && parts[9] == "content"
+        && parts.iter().skip(1).all(|segment| upload_segment_ok(segment))
+}
+
+pub(super) fn projects_bytes(
+    inner: Live,
+    base: String,
+) -> Arc<dyn erpx_projects_product_ui::BytesTransport> {
+    Arc::new(ProjectsBytes { inner, base })
+}
+
+impl Live {
+    pub fn projects_upload_transport(
+        self,
+        base: &str,
+    ) -> Option<Arc<dyn erpx_projects_product_ui::BytesTransport>> {
+        let base = base.trim_end_matches('/');
+        self.blocked
+            .is_none()
+            .then(|| projects_bytes(self, base.to_owned()))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_projects_product_ui::BytesTransport for ProjectsBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !evidence_upload_ok(&self.base, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+
+    fn get_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<erpx_projects_product_ui::BinaryResponse, String> {
+        if !project_attachment_download_ok(&self.base, url) {
+            return Err("attachment download URL refused".to_owned());
+        }
+        let (status, headers, body) = self.inner.get_binary(url, headers, 10 * 1024 * 1024)?;
+        Ok(erpx_projects_product_ui::BinaryResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+
+    fn save_bytes(&self, name: &str, body: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        fn refused() -> String {
+            "attachment download refused".to_owned()
+        }
+        if erpx_projects_product_ui::attachment_download_name(name).is_none()
+            || body.is_empty()
+            || body.len() > 10 * 1024 * 1024
+        {
+            return Err(refused());
+        }
+        let dir = visit_download_dir().ok_or_else(refused)?;
+        let path = dir.join(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(|_| refused())?;
+        if file.write_all(body).is_err() {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(refused());
+        }
+        Ok(())
+    }
+
+    fn download_available(&self) -> bool {
+        self.inner.blocked.is_none() && visit_download_dir().is_some()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_projects_product_ui::BytesTransport for ProjectsBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !evidence_upload_ok(&self.base, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        let xhr = web_sys::XmlHttpRequest::new().map_err(recruit_xhr_text)?;
+        xhr.open_with_async("PUT", url, false)
+            .map_err(recruit_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(recruit_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(recruit_xhr_text)?;
+        Ok(erpx_client::TransportResponse {
+            status: xhr.status().map_err(recruit_xhr_text)?,
+            body: xhr
+                .response_text()
+                .map_err(recruit_xhr_text)?
+                .unwrap_or_default(),
+        })
     }
 }
